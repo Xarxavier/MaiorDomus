@@ -26,7 +26,10 @@ public sealed record AgentBridgeTurnFinishedFrame(string TabId, string Title, lo
 public sealed record AgentBridgeNeedsYouFrame(string TabId, string Title, string Reason, IReadOnlyList<BridgeOption> Options) : AgentFrame;
 
 /// <param name="Error">Already reduced to a known code by <see cref="BridgeRules.ErrorCodeOf"/>; null when <paramref name="Ok"/>.</param>
-public sealed record AgentBridgeResultFrame(string Id, bool Ok, string? Error) : AgentFrame;
+/// <param name="Path">A clone's folder (<c>result.path</c>), cleaned; also sent with <c>repo_exists</c>.</param>
+/// <param name="TabId">A new tab's id (<c>result.tabId</c>), when valid.</param>
+/// <param name="Exists">Whether the clone folder is already taken (<c>result.exists</c>).</param>
+public sealed record AgentBridgeResultFrame(string Id, bool Ok, string? Error, string? Path = null, string? TabId = null, bool Exists = false) : AgentFrame;
 
 /// <summary>
 /// The server side of the agent protocol. Hand-written JSON, mirroring the agent's serializer, so the
@@ -67,6 +70,31 @@ public static class AgentProtocol
     /// <summary>A terminal command for the agent; the caller has validated it with <see cref="BridgeRules.IsValid"/>.</summary>
     public static string Bridge(string id, BridgeCommand command)
     {
+        switch (command.Kind)
+        {
+            case BridgeCommandKind.OpenTab:
+                var open = new JsonObject { ["type"] = "bridge_open_tab", ["id"] = id, ["cwd"] = command.Cwd };
+                if (command.Title is not null)
+                {
+                    open["title"] = command.Title;
+                }
+
+                open["claude"] = true;
+                if (command.Text is not null)
+                {
+                    open["prompt"] = command.Text;
+                }
+
+                return open.ToJsonString(Options);
+            case BridgeCommandKind.ResolveClone or BridgeCommandKind.Clone:
+                return new JsonObject
+                {
+                    ["type"] = command.Kind == BridgeCommandKind.Clone ? "workspace_clone" : "workspace_resolve",
+                    ["id"] = id,
+                    ["url"] = command.Url,
+                }.ToJsonString(Options);
+        }
+
         var node = new JsonObject
         {
             ["type"] = command.Kind switch
@@ -158,13 +186,15 @@ public static class AgentProtocol
                 _ => BridgeTabState.None,
             };
             var reason = claude is null ? null : BridgeRules.Clean(ReadString(claude, "reason"), BridgeRules.MaxReasonLength);
+            var cwd = BridgeRules.Clean(ReadString(tab, "cwd"), BridgeRules.MaxPathLength);
             result.Add(new BridgeTab(
                 tabId,
                 BridgeRules.Clean(ReadString(tab, "title"), BridgeRules.MaxTitleLength),
                 state,
                 ReadBool(tab, "focused"),
                 ReadBool(tab, "remote"),
-                string.IsNullOrEmpty(reason) ? null : reason));
+                string.IsNullOrEmpty(reason) ? null : reason,
+                cwd.Length == 0 ? null : cwd));
         }
 
         return result;
@@ -226,7 +256,16 @@ public static class AgentProtocol
         }
 
         var ok = ReadBool(root, "ok");
-        return new AgentBridgeResultFrame(id, ok, ok ? null : BridgeRules.ErrorCodeOf(ReadString(root, "error")));
+        var result = root["result"] as JsonObject;
+        var path = result is null ? string.Empty : BridgeRules.Clean(ReadString(result, "path"), BridgeRules.MaxPathLength);
+        var tabId = result is null ? null : ReadString(result, "tabId");
+        return new AgentBridgeResultFrame(
+            id,
+            ok,
+            ok ? null : BridgeRules.ErrorCodeOf(ReadString(root, "error")),
+            path.Length == 0 ? null : path,
+            BridgeRules.IsValidTabId(tabId) ? tabId : null,
+            result is not null && ReadBool(result, "exists"));
     }
 
     private static string? Truncate(string? value) =>

@@ -34,6 +34,12 @@ internal interface IBridgeCommands
     Task HandleAsync(BridgeCommandFrame command, IAgentConnection server, CancellationToken ct);
 }
 
+/// <summary>Clones git repositories into this machine's projects folder. Every command gets exactly one result frame.</summary>
+internal interface IWorkspaceCommands
+{
+    Task HandleAsync(WorkspaceCommandFrame command, IAgentConnection server, CancellationToken ct);
+}
+
 internal sealed record ClaudeRunRequest(string Prompt, string? ResumeSessionId);
 
 internal enum ClaudeRunStatus

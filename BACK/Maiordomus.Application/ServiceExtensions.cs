@@ -10,6 +10,7 @@ using Maiordomus.Application.Features.Reminders;
 using Maiordomus.Application.Features.Finance;
 using Maiordomus.Application.Features.Notifications;
 using Maiordomus.Application.Features.Workspace;
+using Maiordomus.Application.Features.Terminal;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Maiordomus.Application;
@@ -32,6 +33,7 @@ public static class ServiceExtensions
         services.AddFinanceFeature();
         services.AddWorkspaceFeature();
         services.AddNotificationsFeature();
+        services.AddTerminalFeature();
         return services;
     }
 }

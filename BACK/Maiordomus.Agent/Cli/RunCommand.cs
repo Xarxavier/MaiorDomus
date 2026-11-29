@@ -4,6 +4,7 @@ using Maiordomus.Agent.Infrastructure.Bridge;
 using Maiordomus.Agent.Infrastructure.Claude;
 using Maiordomus.Agent.Infrastructure.Config;
 using Maiordomus.Agent.Infrastructure.Connection;
+using Maiordomus.Agent.Infrastructure.Workspace;
 using Maiordomus.Agent.Protocol;
 
 namespace Maiordomus.Agent.Cli;
@@ -42,7 +43,9 @@ internal static class RunCommand
         await using var bridge = new BridgeManager(BridgeDiscovery.ResolveDirectory(), machine, BridgeDiscovery.IsProcessAlive, ConsoleLog.Write);
         using var stopBridge = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var bridgeLoop = bridge.RunAsync(stopBridge.Token);
-        var session = new AgentSession(processor, bridge);
+        // Repositories the user confirms cloning from chat go under the local projects root only.
+        var workspace = new WorkspaceCloner(AgentConfigStore.ProjectsRoot(config), config.CloneLayout, new GitProcessRunner(), ConsoleLog.Write);
+        var session = new AgentSession(processor, bridge, workspace);
         var hello = new HelloFrame(AgentInfo.Version, claudeVersion, machine);
         var uri = AgentEndpoints.WebSocket(config.ServerUrl!);
         var backoff = new ReconnectBackoff();

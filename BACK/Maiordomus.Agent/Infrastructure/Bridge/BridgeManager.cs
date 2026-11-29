@@ -156,6 +156,11 @@ internal sealed class BridgeManager(
 
     private async Task<BridgeResultFrame> ExecuteAsync(BridgeCommandFrame command, CancellationToken ct)
     {
+        if (command.Kind == BridgeCommandKind.OpenTab)
+        {
+            return await OpenTabAsync(command, ct);
+        }
+
         // The server checks too, but the agent is the last stop before the user's terminal.
         var valid = BridgeRules.IsValidTabId(command.TabId) && command.Kind switch
         {
@@ -204,6 +209,71 @@ internal sealed class BridgeManager(
             return response["ok"] is JsonValue ok && ok.TryGetValue<bool>(out var success) && success
                 ? new BridgeResultFrame(command.Id, true, null)
                 : new BridgeResultFrame(command.Id, false, BridgeRules.ErrorCodeOf(BridgeClient.Str(response, "error")));
+        }
+        catch (TimeoutException)
+        {
+            return new BridgeResultFrame(command.Id, false, "timeout");
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        {
+            return new BridgeResultFrame(command.Id, false, "bridge_unavailable");
+        }
+    }
+
+    /// <summary>
+    /// Opens a tab with Claude in an existing folder of this machine, on the terminal window the user is
+    /// on: the one with the focused tab, else the most recently started (highest pid). The prompt follows
+    /// the same rules as typed text, so it can never run a shell command.
+    /// </summary>
+    private async Task<BridgeResultFrame> OpenTabAsync(BridgeCommandFrame command, CancellationToken ct)
+    {
+        var cwd = command.Cwd;
+        var valid = cwd is { Length: > 0 and <= BridgeRules.MaxPathLength } && !cwd.Any(char.IsControl) && Path.IsPathFullyQualified(cwd)
+            && BridgeRules.IsValidOpenTabTitle(command.Title) && (command.Text is null || BridgeRules.IsValidText(command.Text))
+            && (command.Claude || command.Text is null);
+        if (!valid)
+        {
+            return new BridgeResultFrame(command.Id, false, "invalid");
+        }
+
+        if (!Directory.Exists(cwd))
+        {
+            return new BridgeResultFrame(command.Id, false, "not_found");
+        }
+
+        BridgeClient? target;
+        lock (_gate)
+        {
+            target = _clients.Values.FirstOrDefault(c => c.Tabs.Any(t => t.Focused))
+                ?? _clients.Values.MaxBy(c => c.Endpoint.Pid);
+        }
+
+        if (target is null)
+        {
+            return new BridgeResultFrame(command.Id, false, "bridge_unavailable");
+        }
+
+        var request = new JsonObject { ["type"] = "open_tab", ["cwd"] = Path.GetFullPath(cwd!), ["claude"] = command.Claude };
+        if (command.Title is not null)
+        {
+            request["title"] = command.Title;
+        }
+
+        if (command.Text is not null)
+        {
+            request["prompt"] = command.Text;
+        }
+
+        try
+        {
+            var response = await target.RequestAsync(request, _requestTimeout, ct);
+            if (response["ok"] is not JsonValue ok || !ok.TryGetValue<bool>(out var success) || !success)
+            {
+                return new BridgeResultFrame(command.Id, false, BridgeRules.ErrorCodeOf(BridgeClient.Str(response, "error")));
+            }
+
+            var tabId = response["result"] is JsonObject result ? BridgeClient.Str(result, "tabId") : null;
+            return new BridgeResultFrame(command.Id, true, null, TabId: BridgeRules.IsValidTabId(tabId) ? tabId : null);
         }
         catch (TimeoutException)
         {

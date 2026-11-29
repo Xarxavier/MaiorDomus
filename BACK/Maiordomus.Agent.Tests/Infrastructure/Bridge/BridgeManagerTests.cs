@@ -59,7 +59,7 @@ public sealed class BridgeManagerTests : IAsyncDisposable
         Assert.Equal("desk", tabs.Machine);
         Assert.Equal(1, tabs.Bridges);
         var tab = Assert.Single(tabs.Tabs);
-        Assert.Equal(new TerminalTab("1-1", "api", "working", false, true, null), tab);
+        Assert.Equal(new TerminalTab("1-1", "api", "working", false, true, null, "/work/api"), tab);
         Assert.Equal(1, bridge.Hellos);
     }
 
@@ -272,6 +272,61 @@ public sealed class BridgeManagerTests : IAsyncDisposable
         Assert.Equal(Path.Combine("local", "maiordomus", "bridges"), BridgeDiscovery.ResolveDirectory(n => n == "LOCALAPPDATA" ? "local" : null, isWindows: true, home: "h"));
         Assert.Equal(Path.Combine("state", "maiordomus", "bridges"), BridgeDiscovery.ResolveDirectory(n => n == "XDG_STATE_HOME" ? "state" : null, isWindows: false, home: "h"));
         Assert.Equal(Path.Combine("h", ".local", "state", "maiordomus", "bridges"), BridgeDiscovery.ResolveDirectory(_ => null, isWindows: false, home: "h"));
+    }
+
+    private static BridgeCommandFrame OpenTab(string? cwd, string? title = null, string? prompt = null) =>
+        new("o-1", BridgeCommandKind.OpenTab, string.Empty, prompt, null, cwd, title, Claude: true);
+
+    [Fact]
+    public async Task Open_tab_goes_to_the_terminal_with_the_focused_tab_and_returns_the_new_tab()
+    {
+        var other = Bridge(FakeBridgeServer.Tab("1-1"));
+        var focused = Bridge(new { tabId = "2-1", title = "web", cwd = "/work/web", focused = true, claude = new { state = "idle" }, remote = true });
+        other.WriteDiscoveryFile(_dir, AlivePid + 1);
+        focused.WriteDiscoveryFile(_dir, AlivePid);
+        await _manager.ScanAsync(Ct);
+        var folder = Directory.CreateDirectory(Path.Combine(_dir, "rocket")).FullName;
+
+        await _manager.HandleAsync(OpenTab(folder, "rocket", "/init\nA rocket launcher."), _server, Ct);
+
+        var request = Assert.Single(focused.Requests, r => r.GetProperty("type").GetString() == "open_tab");
+        Assert.Equal(folder, request.GetProperty("cwd").GetString());
+        Assert.Equal("rocket", request.GetProperty("title").GetString());
+        Assert.True(request.GetProperty("claude").GetBoolean());
+        Assert.Equal("/init\nA rocket launcher.", request.GetProperty("prompt").GetString());
+        Assert.DoesNotContain(other.Requests, r => r.GetProperty("type").GetString() == "open_tab");
+        Assert.Equal(new BridgeResultFrame("o-1", true, null, TabId: "9-1"), Assert.Single(_server.Sent.OfType<BridgeResultFrame>()));
+    }
+
+    [Theory]
+    [InlineData("relative/folder", null, null)]
+    [InlineData(null, null, "!rm -rf ~")]
+    [InlineData(null, null, "/init\n  !whoami")]
+    [InlineData(null, "this title is far too long for a terminal tab title, over sixty-four", null)]
+    public async Task Open_tab_requests_that_break_the_rules_never_reach_the_terminal(string? cwd, string? title, string? prompt)
+    {
+        var bridge = Bridge(FakeBridgeServer.Tab("1-1"));
+        bridge.WriteDiscoveryFile(_dir, AlivePid);
+        await _manager.ScanAsync(Ct);
+        var folder = cwd ?? Directory.CreateDirectory(Path.Combine(_dir, "ok")).FullName;
+
+        await _manager.HandleAsync(OpenTab(folder, title, prompt), _server, Ct);
+
+        Assert.Equal(new BridgeResultFrame("o-1", false, "invalid"), Assert.Single(_server.Sent.OfType<BridgeResultFrame>()));
+        Assert.DoesNotContain(bridge.Requests, r => r.GetProperty("type").GetString() == "open_tab");
+    }
+
+    [Fact]
+    public async Task Open_tab_in_a_missing_folder_is_not_found_and_without_a_terminal_is_unavailable()
+    {
+        var missing = Path.Combine(_dir, "missing");
+
+        await _manager.HandleAsync(OpenTab(missing), _server, Ct);
+        await _manager.HandleAsync(OpenTab(Directory.CreateDirectory(Path.Combine(_dir, "ok")).FullName), _server, Ct);
+
+        Assert.Equal(
+            [new BridgeResultFrame("o-1", false, "not_found"), new BridgeResultFrame("o-1", false, "bridge_unavailable")],
+            _server.Sent.OfType<BridgeResultFrame>());
     }
 
     public async ValueTask DisposeAsync()

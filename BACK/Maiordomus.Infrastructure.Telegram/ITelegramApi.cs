@@ -23,7 +23,13 @@ public interface ITelegramApi
 
     /// <summary>Replaces the bot's reaction on a message with one standard emoji (bots may set only one).</summary>
     Task SetReactionAsync(long chatId, int messageId, string emoji, CancellationToken ct);
+
+    /// <summary>Sets the command menu Telegram clients show for the bot (<c>setMyCommands</c>).</summary>
+    Task SetMyCommandsAsync(IReadOnlyList<TelegramCommand> commands, CancellationToken ct);
 }
+
+/// <summary>One entry of the bot's command menu: <see cref="Command"/> without the slash.</summary>
+public sealed record TelegramCommand(string Command, string Description);
 
 /// <summary>An inline button; <see cref="Data"/> comes back in the callback query (at most 64 bytes).</summary>
 public sealed record TelegramButton(string Text, string Data);

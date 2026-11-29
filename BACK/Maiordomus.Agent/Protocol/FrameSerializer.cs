@@ -95,6 +95,12 @@ internal static class FrameSerializer
             "bridge_clear" => ReadBridgeCommand(root, BridgeCommandKind.Clear),
             "bridge_answer" => ReadBridgeCommand(root, BridgeCommandKind.Answer),
             "bridge_focus" => ReadBridgeCommand(root, BridgeCommandKind.Focus),
+            "bridge_open_tab" => ReadString(root, "id") is { } openId && ReadString(root, "cwd") is { } cwd
+                ? new BridgeCommandFrame(openId, BridgeCommandKind.OpenTab, string.Empty, ReadString(root, "prompt"), null, cwd, ReadString(root, "title"),
+                    root["claude"] is JsonValue claude && claude.TryGetValue<bool>(out var start) && start)
+                : null,
+            "workspace_resolve" => ReadWorkspaceCommand(root, WorkspaceCommandKind.Resolve),
+            "workspace_clone" => ReadWorkspaceCommand(root, WorkspaceCommandKind.Clone),
             _ => null,
         };
     }
@@ -123,7 +129,7 @@ internal static class FrameSerializer
             claude["reason"] = tab.Reason;
         }
 
-        return new JsonObject
+        var node = new JsonObject
         {
             ["tabId"] = tab.TabId,
             ["title"] = tab.Title,
@@ -131,6 +137,12 @@ internal static class FrameSerializer
             ["remote"] = tab.Remote,
             ["claude"] = claude,
         };
+        if (tab.Cwd is not null)
+        {
+            node["cwd"] = tab.Cwd;
+        }
+
+        return node;
     }
 
     private static JsonObject Result(BridgeResultFrame result)
@@ -141,6 +153,27 @@ internal static class FrameSerializer
             node["error"] = result.Error;
         }
 
+        if (result.Path is not null || result.TabId is not null || result.Exists is not null)
+        {
+            var details = new JsonObject();
+            if (result.Path is not null)
+            {
+                details["path"] = result.Path;
+            }
+
+            if (result.Exists is { } exists)
+            {
+                details["exists"] = exists;
+            }
+
+            if (result.TabId is not null)
+            {
+                details["tabId"] = result.TabId;
+            }
+
+            node["result"] = details;
+        }
+
         return node;
     }
 
@@ -148,6 +181,9 @@ internal static class FrameSerializer
         ReadString(root, "id") is { } id && ReadString(root, "tabId") is { } tabId
             ? new BridgeCommandFrame(id, kind, tabId, ReadString(root, "text"), ReadString(root, "choice"))
             : null;
+
+    private static WorkspaceCommandFrame? ReadWorkspaceCommand(JsonObject root, WorkspaceCommandKind kind) =>
+        ReadString(root, "id") is { } id && ReadString(root, "url") is { } url ? new WorkspaceCommandFrame(id, kind, url) : null;
 
     private static PromptFrame? ReadPrompt(JsonObject root)
     {

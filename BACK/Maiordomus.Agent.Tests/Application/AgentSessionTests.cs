@@ -34,6 +34,33 @@ public class AgentSessionTests
     }
 
     [Fact]
+    public async Task Clone_commands_go_to_the_workspace_and_get_a_result_without_one()
+    {
+        var clone = new WorkspaceCommandFrame("w-1", WorkspaceCommandKind.Clone, "https://github.com/acme/rocket");
+        var withWorkspace = new ScriptedConnection(keepOpen: false, clone);
+        var withoutWorkspace = new ScriptedConnection(keepOpen: false, clone);
+        var workspace = new RecordingWorkspace();
+        var processor = new PromptProcessor(new FakeClaudeRunner(), TimeProvider.System, TimeSpan.FromMinutes(1));
+
+        await new AgentSession(processor, workspace: workspace).RunAsync(withWorkspace, new HelloFrame("0.3.0", "2"), CancellationToken.None);
+        await new AgentSession(processor).RunAsync(withoutWorkspace, new HelloFrame("0.3.0", "2"), CancellationToken.None);
+
+        Assert.Equal([clone], workspace.Handled);
+        Assert.Equal(new BridgeResultFrame("w-1", false, "internal"), withoutWorkspace.Sent[1]);
+    }
+
+    private sealed class RecordingWorkspace : IWorkspaceCommands
+    {
+        public List<WorkspaceCommandFrame> Handled { get; } = [];
+
+        public Task HandleAsync(WorkspaceCommandFrame command, IAgentConnection server, CancellationToken ct)
+        {
+            Handled.Add(command);
+            return Task.CompletedTask;
+        }
+    }
+
+    [Fact]
     public async Task Ping_is_answered_while_a_prompt_is_still_running()
     {
         var release = new TaskCompletionSource<ClaudeRunResult>();

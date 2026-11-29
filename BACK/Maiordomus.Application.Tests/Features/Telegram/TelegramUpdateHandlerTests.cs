@@ -8,6 +8,7 @@ using Maiordomus.Application.Features.Conversations.ResetConversation;
 using Maiordomus.Application.Features.Telegram.CreateLinkCode;
 using Maiordomus.Application.Features.Telegram.LinkTelegramChat;
 using Maiordomus.Application.Features.Telegram.ResolveTelegramChat;
+using Maiordomus.Application.Features.Terminal;
 using Maiordomus.Application.Tests.Support;
 using Maiordomus.Infrastructure.Telegram;
 using Microsoft.Extensions.DependencyInjection;
@@ -30,6 +31,7 @@ public class TelegramUpdateHandlerTests
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     private TelegramWorkspace? _workspace;
+    private TerminalActions? _terminal;
 
     private TelegramUpdateHandler Handler(string? publicBaseUrl = "https://maiordomus.example.com") =>
         new(
@@ -40,6 +42,7 @@ public class TelegramUpdateHandlerTests
             _relay,
             _telegram,
             _workspace ??= Workspace(_db, _clock, _telegram, _relay),
+            _terminal ??= Terminal(_db, _clock, _telegram, _relay),
             Options.Create(new AppOptions { PublicBaseUrl = publicBaseUrl }),
             NullLogger<TelegramUpdateHandler>.Instance);
 
@@ -52,6 +55,18 @@ public class TelegramUpdateHandlerTests
         services.AddScoped<IMaiordomusDb>(_ => db.New());
         return new TelegramWorkspace(telegram, relay, services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(), clock,
             NullLogger<TelegramWorkspace>.Instance);
+    }
+
+    /// <summary>The real terminal actions over the test database, confirming and reporting through the given fake Telegram.</summary>
+    public static TerminalActions Terminal(TestDb db, TimeProvider clock, ITelegramApi telegram, IAgentRelay relay)
+    {
+        var services = new ServiceCollection();
+        services.AddMaiordomusApplication();
+        services.AddSingleton(clock);
+        services.AddScoped<IMaiordomusDb>(_ => db.New());
+        var scopes = services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>();
+        var notifier = new TelegramUserNotifier(scopes, new TelegramChatChannel(telegram, NullLogger<TelegramChatChannel>.Instance));
+        return new TerminalActions(relay, new TelegramTerminalConfirmations(telegram, scopes), notifier, scopes, clock, NullLogger<TerminalActions>.Instance);
     }
 
     private Task Send(long chat, int messageId, string? text, string? publicBaseUrl = "https://maiordomus.example.com") =>
@@ -341,6 +356,20 @@ public class TelegramUpdateHandlerTests
             Answers.Add((callbackQueryId, text));
             return Task.CompletedTask;
         }
+
+        public List<IReadOnlyList<TelegramCommand>> CommandMenus { get; } = [];
+        public Exception? CommandMenuFailure { get; set; }
+
+        public Task SetMyCommandsAsync(IReadOnlyList<TelegramCommand> commands, CancellationToken ct)
+        {
+            if (CommandMenuFailure is { } failure)
+            {
+                return Task.FromException(failure);
+            }
+
+            CommandMenus.Add(commands);
+            return Task.CompletedTask;
+        }
     }
 
     public sealed class FakeAgentRelay : IAgentRelay
@@ -369,6 +398,27 @@ public class TelegramUpdateHandlerTests
                 : known is not { Online: true } ? BridgeCommandOutcome.MachineOffline
                 : !known.BridgeAvailable ? BridgeCommandOutcome.NoBridge
                 : BridgeCommandOutcome.Sent));
+        }
+
+        /// <summary>Commands sent with <see cref="RequestAsync"/>, in order.</summary>
+        public List<(Guid UserId, string Machine, BridgeCommand Command, TimeSpan Timeout)> Requests { get; } = [];
+
+        /// <summary>Answers for <see cref="RequestAsync"/> by command kind; ok with no fields when missing.</summary>
+        public Dictionary<BridgeCommandKind, BridgeCommandResult> Results { get; } = [];
+
+        public Task<BridgeCommandResult> RequestAsync(Guid userId, string machine, BridgeCommand command, TimeSpan timeout, CancellationToken ct)
+        {
+            lock (Requests)
+            {
+                Requests.Add((userId, machine, command, timeout));
+            }
+
+            var known = GetMachines(userId).FirstOrDefault(m => m.Name == machine);
+            return Task.FromResult(!BridgeRules.IsValid(command) ? BridgeCommandResult.NotSent(BridgeCommandOutcome.Invalid)
+                : known is not { Online: true } ? BridgeCommandResult.NotSent(BridgeCommandOutcome.MachineOffline)
+                : command.NeedsTerminal && !known.BridgeAvailable ? BridgeCommandResult.NotSent(BridgeCommandOutcome.NoBridge)
+                : Results.TryGetValue(command.Kind, out var result) ? result
+                : new BridgeCommandResult(BridgeCommandOutcome.Sent, true));
         }
 
         public Task<bool> PromptQueuedAsync(Guid userId, CancellationToken ct)

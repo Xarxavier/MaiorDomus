@@ -17,11 +17,17 @@ internal static class BridgeRules
     public const int MaxTabs = 50;
     public const int MaxMachineNameLength = 64;
     public const string EscapeChoice = "escape";
+    public const int MaxPathLength = 1024;
+    public const int MaxOpenTabTitleLength = 64;
 
     public static readonly IReadOnlySet<string> TerminalErrors = new HashSet<string>(StringComparer.Ordinal)
     {
-        "unknown_tab", "remote_disabled", "no_claude", "busy", "invalid", "internal",
+        "unknown_tab", "remote_disabled", "no_claude", "busy", "invalid", "internal", "not_found",
     };
+
+    /// <summary>Optional; when given, 1-64 characters, not blank, no control characters.</summary>
+    public static bool IsValidOpenTabTitle(string? title) =>
+        title is null || (title.Length <= MaxOpenTabTitleLength && !string.IsNullOrWhiteSpace(title) && !title.Any(char.IsControl));
 
     public static readonly IReadOnlySet<string> States = new HashSet<string>(StringComparer.Ordinal) { "none", "idle", "working", "waiting" };
 

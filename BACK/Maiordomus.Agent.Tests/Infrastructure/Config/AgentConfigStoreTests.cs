@@ -55,6 +55,27 @@ public sealed class AgentConfigStoreTests : IDisposable
     }
 
     [Fact]
+    public void Projects_root_and_clone_layout_are_saved_checked_and_defaulted()
+    {
+        var store = new AgentConfigStore(_dir);
+        var root = Path.Combine(_dir, "projects");
+
+        Assert.Equal(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "dev"), AgentConfigStore.ProjectsRoot(store.Load()));
+        store.Set("projectsRoot", root);
+        store.Set("cloneLayout", "{root}/{host}/{owner}/{repo}");
+        Assert.Throws<AgentConfigException>(() => store.Set("projectsRoot", "relative"));
+        Assert.Throws<AgentConfigException>(() => store.Set("cloneLayout", "{root}/{owner}"));
+        Assert.Throws<AgentConfigException>(() => store.Set("cloneLayout", "/elsewhere/{repo}"));
+        Assert.Throws<AgentConfigException>(() => store.Set("cloneLayout", "{root}/{user}/{repo}"));
+
+        var config = new AgentConfigStore(_dir).Load();
+        Assert.Equal(root, config.ProjectsRoot);
+        Assert.Equal(root, AgentConfigStore.ProjectsRoot(config));
+        Assert.Equal("{root}/{host}/{owner}/{repo}", config.CloneLayout);
+        Assert.Contains($"projectsRoot: {root}", AgentConfigStore.Show(config));
+    }
+
+    [Fact]
     public void Set_rejects_unknown_keys()
     {
         var error = Assert.Throws<AgentConfigException>(() => new AgentConfigStore(_dir).Set("password", "x"));

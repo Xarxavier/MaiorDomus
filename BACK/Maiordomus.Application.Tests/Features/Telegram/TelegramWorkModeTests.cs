@@ -50,6 +50,7 @@ public class TelegramWorkModeTests
             _relay,
             _telegram,
             _workspace,
+            TelegramUpdateHandlerTests.Terminal(_db, _clock, _telegram, _relay),
             Options.Create(new AppOptions()),
             NullLogger<TelegramUpdateHandler>.Instance);
 

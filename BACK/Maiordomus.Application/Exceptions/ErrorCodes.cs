@@ -74,4 +74,20 @@ public static class ErrorCodes
     // Notifications pushed by local tools through POST /api/notify.
     public const string NotifyTextRequired = "msnNotifyTextRequired";
     public const string NotifyTextTooLong = "msnNotifyTextTooLong";
+
+    // Terminal tools (MCP): which machine, which tab, what to type, what to clone, and the confirmation step.
+    public const string TerminalNoMachine = "msnTerminalNoMachine";
+    public const string TerminalMachineNotFound = "msnTerminalMachineNotFound";
+    public const string TerminalMachineOffline = "msnTerminalMachineOffline";
+    public const string TerminalNoTerminal = "msnTerminalNoTerminal";
+    public const string TerminalTabNotFound = "msnTerminalTabNotFound";
+    public const string TerminalTextInvalid = "msnTerminalTextInvalid";
+    public const string TerminalShellModeNotAllowed = "msnTerminalShellModeNotAllowed";
+    public const string TerminalPathInvalid = "msnTerminalPathInvalid";
+    public const string TerminalTitleInvalid = "msnTerminalTitleInvalid";
+    public const string TerminalAgentUnavailable = "msnTerminalAgentUnavailable";
+    public const string TerminalConfirmationUnavailable = "msnTerminalConfirmationUnavailable";
+    public const string TerminalTooManyPending = "msnTerminalTooManyPending";
+    public const string RepoUrlInvalid = "msnRepoUrlInvalid";
+    public const string RepoAlreadyExists = "msnRepoAlreadyExists";
 }

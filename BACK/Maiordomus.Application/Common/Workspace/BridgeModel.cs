@@ -13,10 +13,11 @@ public enum BridgeTabState
 }
 
 /// <summary>
-/// One terminal tab as the server keeps it: only what the dashboard shows. The working directory the
-/// terminal reports stays on the user's machine.
+/// One terminal tab as the server keeps it. <see cref="Cwd"/> is the tab's working directory on the
+/// user's machine (cut to <see cref="BridgeRules.MaxPathLength"/>): it is never shown on the dashboard,
+/// only returned to the user's own Claude by the <c>terminal_tabs</c> tool. Null from agents that do not report it.
 /// </summary>
-public sealed record BridgeTab(string TabId, string Title, BridgeTabState State, bool Focused, bool Remote, string? Reason);
+public sealed record BridgeTab(string TabId, string Title, BridgeTabState State, bool Focused, bool Remote, string? Reason, string? Cwd = null);
 
 /// <summary>
 /// One of the user's machines as the relay sees it. <see cref="BridgeAvailable"/> is true once the
@@ -36,10 +37,30 @@ public enum BridgeCommandKind
     Clear,
     Answer,
     Focus,
+
+    /// <summary>Open a new terminal tab in a folder, with Claude started and an optional first prompt (<see cref="BridgeCommand.Text"/>).</summary>
+    OpenTab,
+
+    /// <summary>Ask the agent where it would clone a repository and whether that folder is taken; changes nothing.</summary>
+    ResolveClone,
+
+    /// <summary>Clone a git repository into the agent's projects folder.</summary>
+    Clone,
 }
 
-/// <summary>A request for a terminal tab, sent through the agent of one machine.</summary>
-public sealed record BridgeCommand(BridgeCommandKind Kind, string TabId, string? Text = null, string? Choice = null)
+/// <summary>
+/// A request sent through the agent of one machine: for a terminal tab (<see cref="TabId"/>), for a new
+/// tab (<see cref="Cwd"/>, <see cref="Title"/>, first prompt in <see cref="Text"/>) or for a repository
+/// (<see cref="Url"/>). Commands that do not target an existing tab carry an empty <see cref="TabId"/>.
+/// </summary>
+public sealed record BridgeCommand(
+    BridgeCommandKind Kind,
+    string TabId,
+    string? Text = null,
+    string? Choice = null,
+    string? Cwd = null,
+    string? Title = null,
+    string? Url = null)
 {
     public static BridgeCommand SendText(string tabId, string text) => new(BridgeCommandKind.SendText, tabId, Text: text);
 
@@ -48,6 +69,16 @@ public sealed record BridgeCommand(BridgeCommandKind Kind, string TabId, string?
     public static BridgeCommand Answer(string tabId, string choice) => new(BridgeCommandKind.Answer, tabId, Choice: choice);
 
     public static BridgeCommand Focus(string tabId) => new(BridgeCommandKind.Focus, tabId);
+
+    public static BridgeCommand OpenTab(string cwd, string? title, string? prompt) =>
+        new(BridgeCommandKind.OpenTab, string.Empty, Text: prompt, Cwd: cwd, Title: title);
+
+    public static BridgeCommand ResolveClone(string url) => new(BridgeCommandKind.ResolveClone, string.Empty, Url: url);
+
+    public static BridgeCommand CloneRepository(string url) => new(BridgeCommandKind.Clone, string.Empty, Url: url);
+
+    /// <summary>True for commands a terminal carries out (so the machine needs one); clones are the agent's own work.</summary>
+    public bool NeedsTerminal => Kind is not (BridgeCommandKind.ResolveClone or BridgeCommandKind.Clone);
 }
 
 public enum BridgeCommandOutcome
@@ -61,6 +92,26 @@ public enum BridgeCommandOutcome
 
     /// <summary>The command breaks the protocol limits (tab id, text, choice); nothing was sent.</summary>
     Invalid,
+}
+
+/// <summary>
+/// What came back for a command the caller waited for. An <see cref="Outcome"/> other than
+/// <see cref="BridgeCommandOutcome.Sent"/> means nothing was sent. When sent, <see cref="Ok"/> and
+/// <see cref="Error"/> (one of <see cref="BridgeRules.ErrorCodes"/>) are the agent's answer, or <c>timeout</c>
+/// / <c>bridge_unavailable</c> when none came. <see cref="Path"/> is a clone's folder (also with
+/// <c>repo_exists</c>), <see cref="Exists"/> whether that folder is already taken, <see cref="TabId"/> a new tab.
+/// </summary>
+public sealed record BridgeCommandResult(
+    BridgeCommandOutcome Outcome,
+    bool Ok,
+    string? Error = null,
+    string? Path = null,
+    string? TabId = null,
+    bool Exists = false)
+{
+    public static BridgeCommandResult NotSent(BridgeCommandOutcome outcome) => new(outcome, false);
+
+    public static BridgeCommandResult Failed(string error) => new(BridgeCommandOutcome.Sent, false, error);
 }
 
 /// <summary>A Claude turn ended in a tab (<c>working</c> → <c>idle</c>); <see cref="Text"/> is its last assistant text.</summary>

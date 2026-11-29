@@ -76,6 +76,8 @@ maiordomus-agent config set workingDirectory <folder Claude runs in>
 maiordomus-agent config set claudePath claude                  # optional, default "claude"
 maiordomus-agent config set model sonnet                       # optional; empty value clears it
 maiordomus-agent config set agentName desk                     # optional; how this PC is called in chat
+maiordomus-agent config set projectsRoot <folder>              # optional; where repositories cloned from chat go
+maiordomus-agent config set cloneLayout "{root}/{host}/{owner}/{repo}"   # optional; folder layout under projectsRoot
 maiordomus-agent config show                                   # token is masked
 maiordomus-agent doctor                                        # checks config, Claude, server
 ```
@@ -87,6 +89,8 @@ The config file is `maiordomus-agent.json` in the per-user application data fold
 `agentName` names this machine in chat (`/pcs`, `/pc <name>`, the dashboard), so you can run the agent on several PCs with the same token or one token each: 1-64 characters of `A-Z a-z 0-9 . _ -`. Without it the agent uses the computer name with other characters turned into `-`. Two agents with the same name replace each other on the server; give each PC its own.
 
 `workingDirectory` is the folder Claude Code starts in. Use an empty folder dedicated to the agent; Claude can read files there.
+
+`projectsRoot` is the folder repositories cloned from chat go into (absolute path; default `dev` in your user profile folder, e.g. `%USERPROFILE%\dev`). `cloneLayout` decides the folder under it: by default `{root}/github/{owner}/{repo}` for github.com and `{root}/{host}/{path}` for any other host; a configured layout applies to every host, must start with `{root}`, contain `{repo}` and use only `{root}`, `{host}`, `{owner}` (first path segment), `{repo}` (last segment, `.git` removed) and `{path}` (every segment). See "Repositories from chat" below.
 
 On Windows, if Claude Code was installed through npm, `claude` resolves to a `claude.cmd` shim. Windows starts `.cmd` and `.bat` files through `cmd.exe`, which re-parses their arguments as shell syntax, so chat text could inject commands. The agent therefore refuses such a `claudePath`: `doctor` reports it and `run` stops with a message. Set `claudePath` to the full path of the native Claude Code executable instead (the native installer provides `claude.exe`).
 
@@ -112,7 +116,17 @@ claude -p --output-format json [--resume <sessionId>] --mcp-config <temp file> -
 
 ### Terminal tabs (Work mode)
 
-If you use a terminal that implements the [terminal bridge](TERMINAL-BRIDGE.md), `run` also drives its tabs from chat: no configuration needed. The agent watches the bridges directory (`%LOCALAPPDATA%\maiordomus\bridges` on Windows, `${XDG_STATE_HOME:-~/.local/state}/maiordomus/bridges` elsewhere; `MAIORDOMUS_BRIDGES_DIR` overrides it), connects over `127.0.0.1` to every terminal whose process is running (files of dead processes are deleted), and reconnects when a terminal restarts. It forwards the tab list (title, state, focus, remote flag; never the working directory), finished turns and waiting prompts to the server, and types into a tab only what the server sends for it: text, `/clear`, a prompt answer or a focus request. A tab whose `remote` flag is off refuses all of them. The bridge token is never logged.
+If you use a terminal that implements the [terminal bridge](TERMINAL-BRIDGE.md), `run` also drives its tabs from chat: no configuration needed. The agent watches the bridges directory (`%LOCALAPPDATA%\maiordomus\bridges` on Windows, `${XDG_STATE_HOME:-~/.local/state}/maiordomus/bridges` elsewhere; `MAIORDOMUS_BRIDGES_DIR` overrides it), connects over `127.0.0.1` to every terminal whose process is running (files of dead processes are deleted), and reconnects when a terminal restarts. It forwards the tab list (title, state, focus, remote flag and working directory, which only your own Claude sees through the `terminal_tabs` tool; never the Claude session id), finished turns and waiting prompts to the server, and types into a tab only what the server sends for it: text, `/clear`, a prompt answer or a focus request. It also opens a new tab with Claude in an existing folder (`bridge_open_tab`) on the terminal window you are on (the one with the focused tab, else the most recently started), after you confirmed it in chat. A tab whose `remote` flag is off refuses all of them. The bridge token is never logged.
+
+### Repositories from chat
+
+Your Claude can ask to clone a repository on one of your machines (the `repo_clone` tool), typically followed by opening a tab with Claude in it. Nothing happens until you press `✅ Hacer` on the confirmation the bot sends you. The agent:
+
+- accepts only plain `https://host/owner/repo[.git]` URLs: no credentials, port, query, fragment, percent-encoding or backslash, every path segment made of `A-Z a-z 0-9 . _ -`, never `.` or `..`, never starting with `-`;
+- computes the destination itself from `projectsRoot` and `cloneLayout` (the server only sends the URL) and refuses one that, after full path normalization, is not inside `projectsRoot`;
+- never touches a folder that already exists and is not empty: it answers `repo_exists` with its path, so Claude can open a tab there instead;
+- runs `git clone <url> <destination>` without a shell (arguments as a list), with `GIT_TERMINAL_PROMPT=0` so a repository that needs credentials fails instead of waiting for input, and stops it after 10 minutes. git uses your own credential helper for private repositories.
+
 
 ### Notifications
 
@@ -201,4 +215,5 @@ The tool result contains the exit code, stdout and stderr (each truncated to 16 
 - **Hooks are local by design.** Only you define them, on your machine; the server cannot add, change or trigger anything that is not in your `hooks.json`. A compromised server can at most call the hooks you exposed, with string arguments.
 - Hooks never run through a shell. On Windows a `.cmd` or `.bat` file always runs through `cmd.exe`, even when started without a shell, and `cmd.exe` interprets characters such as `&` inside a quoted argument; so a hook `command` that resolves to one, by path or through `PATH`/`PATHEXT`, makes the whole `hooks.json` invalid, and the same check runs again right before any process (hook or Claude) starts. Expose a native executable instead of a batch script. Each `args` entry is exactly one process argument and values are substituted once (a value cannot add arguments or expand other placeholders); values containing NUL are rejected. Still, a value is passed to the program as-is: a value starting with `-` may be read as an option by that program, so put `"--"` before placeholders when the command supports it, and do not expose commands that are dangerous with arbitrary input (`sh -c`, `cmd /c`, interpreters, `rm`, ...).
 - Chat text is untrusted input to Claude. Keep the agent's `workingDirectory` free of secrets, and expose only hooks you would be comfortable running with any argument.
+- Cloning a repository, opening a terminal tab and typing into one from the terminal tools always wait for your button press in chat; read the confirmation (machine, URL, folder, first lines of the prompt) before pressing `✅ Hacer`.
 - The token is stored in the config file and written to a temporary MCP config for each run (deleted afterwards). Revoke it in the panel if the machine is lost.

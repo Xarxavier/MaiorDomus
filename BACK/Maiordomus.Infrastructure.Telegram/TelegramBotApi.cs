@@ -53,6 +53,9 @@ public sealed class TelegramBotApi(ITelegramBotClient client, ILogger<TelegramBo
     public Task SetReactionAsync(long chatId, int messageId, string emoji, CancellationToken ct) =>
         client.SetMessageReaction(chatId, messageId, [new ReactionTypeEmoji { Emoji = emoji }], cancellationToken: ct);
 
+    public Task SetMyCommandsAsync(IReadOnlyList<TelegramCommand> commands, CancellationToken ct) =>
+        client.SetMyCommands(commands.Select(c => new BotCommand { Command = c.Command, Description = c.Description }), cancellationToken: ct);
+
     public async Task<string?> GetUsernameAsync(CancellationToken ct)
     {
         if (_username is not null)

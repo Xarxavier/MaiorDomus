@@ -52,4 +52,37 @@ public class BridgeFrameSerializerTests
     {
         Assert.Null(FrameSerializer.Deserialize(json));
     }
+
+    [Fact]
+    public void Open_tab_and_workspace_commands_deserialize()
+    {
+        Assert.Equal(
+            new BridgeCommandFrame("c-2", BridgeCommandKind.OpenTab, string.Empty, "/init\nbrief", null, "/work/rocket", "rocket", Claude: true),
+            FrameSerializer.Deserialize("""{"type":"bridge_open_tab","id":"c-2","cwd":"/work/rocket","title":"rocket","claude":true,"prompt":"/init\nbrief"}"""));
+        Assert.Equal(
+            new WorkspaceCommandFrame("c-3", WorkspaceCommandKind.Resolve, "https://github.com/acme/rocket"),
+            FrameSerializer.Deserialize("""{"type":"workspace_resolve","id":"c-3","url":"https://github.com/acme/rocket"}"""));
+        Assert.Equal(
+            new WorkspaceCommandFrame("c-4", WorkspaceCommandKind.Clone, "https://github.com/acme/rocket"),
+            FrameSerializer.Deserialize("""{"type":"workspace_clone","id":"c-4","url":"https://github.com/acme/rocket"}"""));
+        Assert.Null(FrameSerializer.Deserialize("""{"type":"bridge_open_tab","id":"c-2"}"""));
+        Assert.Null(FrameSerializer.Deserialize("""{"type":"workspace_clone","id":"c-4"}"""));
+    }
+
+    [Fact]
+    public void Results_carry_their_details_and_tabs_their_working_directory()
+    {
+        Assert.Equal(
+            """{"type":"bridge_result","id":"c-1","ok":false,"error":"repo_exists","result":{"path":"/work/rocket"}}""",
+            FrameSerializer.Serialize(new BridgeResultFrame("c-1", false, "repo_exists", "/work/rocket")));
+        Assert.Equal(
+            """{"type":"bridge_result","id":"c-1","ok":true,"result":{"path":"/work/rocket","exists":false}}""",
+            FrameSerializer.Serialize(new BridgeResultFrame("c-1", true, null, "/work/rocket", Exists: false)));
+        Assert.Equal(
+            """{"type":"bridge_result","id":"c-1","ok":true,"result":{"tabId":"9-1"}}""",
+            FrameSerializer.Serialize(new BridgeResultFrame("c-1", true, null, TabId: "9-1")));
+        Assert.Contains(
+            "\"cwd\":\"/work/api\"",
+            FrameSerializer.Serialize(new BridgeTabsFrame("desk", 1, [new TerminalTab("1-1", "api", "idle", false, true, null, "/work/api")])));
+    }
 }

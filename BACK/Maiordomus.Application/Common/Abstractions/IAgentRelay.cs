@@ -34,6 +34,14 @@ public interface IAgentRelay
     Task<BridgeCommandOutcome> SendBridgeCommandAsync(Guid userId, string machine, BridgeCommand command, CancellationToken ct);
 
     /// <summary>
+    /// Sends a command to the agent of one of the user's machines and waits for its answer, at most
+    /// <paramref name="timeout"/> (then the result is <c>timeout</c>). Invalid commands are refused before
+    /// they reach any agent. Results are not reported as <see cref="IWorkspaceEvents.CommandFailedAsync"/>:
+    /// the caller handles them.
+    /// </summary>
+    Task<BridgeCommandResult> RequestAsync(Guid userId, string machine, BridgeCommand command, TimeSpan timeout, CancellationToken ct);
+
+    /// <summary>
     /// Closes every live agent connection that authenticated with this personal access token. Revoking a
     /// token must cut off an agent that is already connected, not only stop new sign-ins with it.
     /// </summary>

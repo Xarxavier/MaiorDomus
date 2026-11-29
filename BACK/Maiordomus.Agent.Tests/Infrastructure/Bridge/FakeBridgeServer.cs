@@ -35,6 +35,9 @@ internal sealed class FakeBridgeServer : IAsyncDisposable
     /// <summary>Error code to answer write requests with; null answers ok.</summary>
     public string? FailWith { get; set; }
 
+    /// <summary>Tab id an <c>open_tab</c> request answers with.</summary>
+    public string OpenedTabId { get; set; } = "9-1";
+
     /// <summary>When true requests get no response at all (to test the agent's timeout).</summary>
     public bool Silent { get; set; }
 
@@ -151,9 +154,12 @@ internal sealed class FakeBridgeServer : IAsyncDisposable
                 }
 
                 var id = request.GetProperty("id").GetInt32();
-                object response = request.GetProperty("type").GetString() == "list"
+                var type = request.GetProperty("type").GetString();
+                object response = type == "list"
                     ? new { id, ok = true, result = new { tabs = Tabs } }
-                    : FailWith is { } error ? new { id, ok = false, error } : new { id, ok = true, result = new { } };
+                    : FailWith is { } error ? new { id, ok = false, error }
+                    : type == "open_tab" ? new { id, ok = true, result = (object)new { tabId = OpenedTabId } }
+                    : new { id, ok = true, result = new { } };
                 await writer.WriteLineAsync(JsonSerializer.Serialize(response));
             }
         }

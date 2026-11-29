@@ -18,10 +18,17 @@ public enum TelegramCallbackAction
 
     /// <summary>Answer a waiting tab's prompt.</summary>
     Answer,
+
+    /// <summary>Confirm an action the user's Claude requested (clone, open a tab, type into one).</summary>
+    ConfirmAction,
+
+    /// <summary>Cancel such an action.</summary>
+    CancelAction,
 }
 
 /// <param name="MachineKey">Short key of a machine name (<see cref="TelegramCallbacks.Key"/>), never the name itself.</param>
-public sealed record TelegramCallbackData(TelegramCallbackAction Action, string? MachineKey = null, string? TabKey = null, string? Choice = null);
+/// <param name="ActionKey">Key of a pending terminal action (12 lowercase hex characters), resolved among the pressing user's own.</param>
+public sealed record TelegramCallbackData(TelegramCallbackAction Action, string? MachineKey = null, string? TabKey = null, string? Choice = null, string? ActionKey = null);
 
 /// <summary>
 /// Callback data of the bot's inline buttons. Telegram caps it at 64 bytes and the client can send
@@ -51,6 +58,10 @@ public static class TelegramCallbacks
 
     public static string Answer(string machine, string tabId, string choice) => $"a:{Key(machine)}:{Key(tabId)}:{choice}";
 
+    public static string ConfirmAction(string actionKey) => $"ok:{actionKey}";
+
+    public static string CancelAction(string actionKey) => $"no:{actionKey}";
+
     /// <summary>Null for anything the bot did not produce.</summary>
     public static TelegramCallbackData? Parse(string? data)
     {
@@ -71,9 +82,13 @@ public static class TelegramCallbacks
             ["g", var m, var t] when IsKey(m) && IsKey(t) => new TelegramCallbackData(TelegramCallbackAction.GoTo, m, t),
             ["a", var m, var t, var c] when IsKey(m) && IsKey(t) && BridgeRules.IsValidChoice(c) =>
                 new TelegramCallbackData(TelegramCallbackAction.Answer, m, t, c),
+            ["ok", var k] when IsActionKey(k) => new TelegramCallbackData(TelegramCallbackAction.ConfirmAction, ActionKey: k),
+            ["no", var k] when IsActionKey(k) => new TelegramCallbackData(TelegramCallbackAction.CancelAction, ActionKey: k),
             _ => null,
         };
     }
 
     private static bool IsKey(string value) => value.Length == KeyLength && value.All(char.IsAsciiHexDigitLower);
+
+    private static bool IsActionKey(string value) => value.Length == 12 && value.All(char.IsAsciiHexDigitLower);
 }

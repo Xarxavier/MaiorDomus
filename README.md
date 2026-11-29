@@ -14,6 +14,8 @@ Two chat modes, switched with `/work` and `/home` or the buttons of the live das
 - **Assistant** (default) — finances, notes, reminders and memory through a restricted Claude.
 - **Work** — with a terminal that implements the [terminal bridge](docs/TERMINAL-BRIDGE.md), drive its Claude tabs from Telegram: pick a PC and a tab, type into it, `/clear` it, answer its permission prompts with buttons, and get its answer when a turn finishes. Users without such a terminal only see Assistant mode.
 
+From Assistant mode you can also ask Maiordomus to clone a repository on one of your PCs (under the agent's `projectsRoot`, `%USERPROFILE%\dev` by default) and open a terminal tab with Claude there, starting with `/init` and a brief of what you discussed. Every such action waits for your `✅ Hacer` on a confirmation the bot sends you.
+
 Local tools can ping your chat with `maiordomus-agent notify "<text>"`.
 
 ## Quick start

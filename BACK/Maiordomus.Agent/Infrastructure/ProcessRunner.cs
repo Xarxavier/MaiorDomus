@@ -27,7 +27,8 @@ internal static class ProcessRunner
         TimeSpan? timeout,
         CancellationToken ct,
         int? maxCapturedChars = null,
-        int? maxStdoutChars = null)
+        int? maxStdoutChars = null,
+        IReadOnlyDictionary<string, string>? environment = null)
     {
         // Checked again here, not only when hooks.json is loaded: the file on disk can change, and this
         // is the one place every process start goes through. The resolved path is what gets started.
@@ -50,6 +51,11 @@ internal static class ProcessRunner
         if (!string.IsNullOrWhiteSpace(workingDirectory))
         {
             startInfo.WorkingDirectory = workingDirectory;
+        }
+
+        foreach (var (name, value) in environment ?? new Dictionary<string, string>())
+        {
+            startInfo.Environment[name] = value;
         }
 
         using var process = new Process { StartInfo = startInfo };

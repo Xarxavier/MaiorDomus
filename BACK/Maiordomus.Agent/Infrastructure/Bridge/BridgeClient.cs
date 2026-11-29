@@ -106,7 +106,7 @@ internal sealed class BridgeClient : IAsyncDisposable
         }
     }
 
-    /// <summary>Tabs as the agent forwards them: valid ids only, no duplicates, lengths cut, working directory dropped.</summary>
+    /// <summary>Tabs as the agent forwards them: valid ids only, no duplicates, lengths cut (working directory included), session id dropped.</summary>
     public static IReadOnlyList<TerminalTab> ParseTabs(JsonArray tabs)
     {
         var result = new List<TerminalTab>();
@@ -125,13 +125,15 @@ internal sealed class BridgeClient : IAsyncDisposable
             var claude = tab["claude"] as JsonObject;
             var state = claude is null ? null : Str(claude, "state");
             var reason = claude is null ? null : BridgeRules.Clean(Str(claude, "reason"), BridgeRules.MaxReasonLength);
+            var cwd = BridgeRules.Clean(Str(tab, "cwd"), BridgeRules.MaxPathLength);
             result.Add(new TerminalTab(
                 tabId,
                 BridgeRules.Clean(Str(tab, "title"), BridgeRules.MaxTitleLength),
                 state is not null && BridgeRules.States.Contains(state) ? state : "none",
                 Bool(tab, "focused"),
                 Bool(tab, "remote"),
-                string.IsNullOrEmpty(reason) ? null : reason));
+                string.IsNullOrEmpty(reason) ? null : reason,
+                cwd.Length == 0 ? null : cwd));
         }
 
         return result;

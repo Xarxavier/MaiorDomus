@@ -21,6 +21,7 @@ public static class ServiceExtensions
         {
             services.AddSingleton<ITelegramBotInfo, DisabledTelegramBotInfo>();
             services.AddSingleton<IUserNotifier, DisabledUserNotifier>();
+            services.AddSingleton<ITerminalConfirmations, DisabledTerminalConfirmations>();
             return services;
         }
 
@@ -33,8 +34,10 @@ public static class ServiceExtensions
         services.AddSingleton<IUserNotifier, TelegramUserNotifier>();
         services.AddSingleton<TelegramWorkspace>();
         services.AddSingleton<IWorkspaceEvents>(sp => sp.GetRequiredService<TelegramWorkspace>());
+        services.AddSingleton<ITerminalConfirmations, TelegramTerminalConfirmations>();
         services.AddScoped<TelegramUpdateHandler>();
         services.AddHostedService<TelegramPollingService>();
+        services.AddHostedService<TelegramCommandMenuService>();
         return services;
     }
 }

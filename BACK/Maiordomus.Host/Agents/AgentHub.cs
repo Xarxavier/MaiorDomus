@@ -35,7 +35,7 @@ public sealed class AgentHub(
     /// <summary>Upgrade header carrying the machine name, so replacement is decided before any frame arrives.</summary>
     public const string MachineHeader = "X-Maiordomus-Machine";
 
-    /// <summary>A terminal command the agent never answers is forgotten after this; the user just sees no failure.</summary>
+    /// <summary>A terminal command nobody waits for and the agent never answers is forgotten after this; the user just sees no failure.</summary>
     public static readonly TimeSpan CommandTimeout = TimeSpan.FromMinutes(2);
 
     private readonly ConcurrentDictionary<Guid, UserAgents> _users = new();
@@ -195,15 +195,53 @@ public sealed class AgentHub(
             return BridgeCommandOutcome.MachineOffline;
         }
 
-        if (connection.Tabs is null)
+        if (command.NeedsTerminal && connection.Tabs is null)
         {
             return BridgeCommandOutcome.NoBridge;
         }
 
         var id = Guid.CreateVersion7(time.GetUtcNow()).ToString();
-        _commands[id] = new PendingCommand(userId, connection, command.Kind, command.TabId, time.GetUtcNow());
+        var now = time.GetUtcNow();
+        _commands[id] = new PendingCommand(userId, connection, command.Kind, command.TabId, now + CommandTimeout, Waiter: null);
         await SendQuietlyAsync(userId, connection.Socket, AgentProtocol.Bridge(id, command), ct);
         return BridgeCommandOutcome.Sent;
+    }
+
+    public async Task<BridgeCommandResult> RequestAsync(Guid userId, string machine, BridgeCommand command, TimeSpan timeout, CancellationToken ct)
+    {
+        if (!BridgeRules.IsValid(command))
+        {
+            return BridgeCommandResult.NotSent(BridgeCommandOutcome.Invalid);
+        }
+
+        var connection = LiveConnections(userId).FirstOrDefault(c => c.Machine == machine);
+        if (connection is null)
+        {
+            return BridgeCommandResult.NotSent(BridgeCommandOutcome.MachineOffline);
+        }
+
+        if (command.NeedsTerminal && connection.Tabs is null)
+        {
+            return BridgeCommandResult.NotSent(BridgeCommandOutcome.NoBridge);
+        }
+
+        var id = Guid.CreateVersion7(time.GetUtcNow()).ToString();
+        var waiter = new TaskCompletionSource<BridgeCommandResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _commands[id] = new PendingCommand(userId, connection, command.Kind, command.TabId, time.GetUtcNow() + timeout, waiter);
+        try
+        {
+            // A connection that left between the lookup and this point never answers: the wait times out.
+            await SendQuietlyAsync(userId, connection.Socket, AgentProtocol.Bridge(id, command), ct);
+            return await waiter.Task.WaitAsync(timeout, time, ct);
+        }
+        catch (TimeoutException)
+        {
+            return BridgeCommandResult.Failed("timeout");
+        }
+        finally
+        {
+            _commands.TryRemove(id, out _);
+        }
     }
 
     /// <summary>
@@ -255,12 +293,12 @@ public sealed class AgentHub(
             await PumpAsync(userId, ct);
         }
 
-        var expired = time.GetUtcNow() - CommandTimeout;
+        var now = time.GetUtcNow();
         foreach (var (id, command) in _commands.ToArray())
         {
-            if (command.SentAt <= expired)
+            if (command.ExpiresAt <= now && _commands.TryRemove(id, out _))
             {
-                _commands.TryRemove(id, out _);
+                command.Waiter?.TrySetResult(BridgeCommandResult.Failed("timeout"));
             }
         }
     }
@@ -322,9 +360,9 @@ public sealed class AgentHub(
     {
         foreach (var (id, command) in _commands.ToArray())
         {
-            if (ReferenceEquals(command.Connection, connection))
+            if (ReferenceEquals(command.Connection, connection) && _commands.TryRemove(id, out _))
             {
-                _commands.TryRemove(id, out _);
+                command.Waiter?.TrySetResult(BridgeCommandResult.Failed("bridge_unavailable"));
             }
         }
     }
@@ -426,6 +464,12 @@ public sealed class AgentHub(
         if (!_commands.TryGetValue(result.Id, out var command) || command.UserId != userId || !ReferenceEquals(command.Connection, connection)
             || !_commands.TryRemove(result.Id, out _))
         {
+            return;
+        }
+
+        if (command.Waiter is { } waiter)
+        {
+            waiter.TrySetResult(new BridgeCommandResult(BridgeCommandOutcome.Sent, result.Ok, result.Error, result.Path, result.TabId, result.Exists));
             return;
         }
 
@@ -663,5 +707,12 @@ public sealed class AgentHub(
 
     private sealed record KnownMachine(DateTimeOffset LastSeenAt, string? AgentVersion);
 
-    private sealed record PendingCommand(Guid UserId, Connection Connection, BridgeCommandKind Kind, string TabId, DateTimeOffset SentAt);
+    /// <param name="Waiter">Set when a caller waits for the answer (<see cref="RequestAsync"/>); then the result goes to it instead of the chat.</param>
+    private sealed record PendingCommand(
+        Guid UserId,
+        Connection Connection,
+        BridgeCommandKind Kind,
+        string TabId,
+        DateTimeOffset ExpiresAt,
+        TaskCompletionSource<BridgeCommandResult>? Waiter);
 }

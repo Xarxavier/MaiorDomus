@@ -5,6 +5,7 @@ using Maiordomus.Application.Common.Options;
 using Maiordomus.Application.Features.Conversations;
 using Maiordomus.Application.Features.Conversations.ReceiveInboundMessage;
 using Maiordomus.Application.Features.Conversations.ResetConversation;
+using Maiordomus.Application.Features.Terminal;
 using Maiordomus.Application.Features.Telegram.LinkTelegramChat;
 using Maiordomus.Application.Features.Telegram.ResolveTelegramChat;
 using Maiordomus.Application.Features.Workspace;
@@ -37,6 +38,7 @@ public sealed class TelegramUpdateHandler(
     IAgentRelay relay,
     ITelegramApi telegram,
     TelegramWorkspace workspace,
+    TerminalActions terminalActions,
     IOptions<AppOptions> appOptions,
     ILogger<TelegramUpdateHandler> logger)
 {
@@ -183,6 +185,9 @@ public sealed class TelegramUpdateHandler(
                 return view.Machine is { } current && TelegramWorkspace.FindTab(current, data.TabKey!) is { } tab
                     ? await workspace.SelectTabAsync(user, current, tab, ct)
                     : TelegramBotTexts.UnknownTab;
+            case TelegramCallbackAction.ConfirmAction or TelegramCallbackAction.CancelAction:
+                // Runs in the background (a clone can take minutes); its result is posted to the chat.
+                return terminalActions.Decide(user, data.ActionKey!, data.Action == TelegramCallbackAction.ConfirmAction).Text;
             case TelegramCallbackAction.GoTo or TelegramCallbackAction.Answer:
                 if (workspace.FindMachine(user, data.MachineKey!) is not { } target || TelegramWorkspace.FindTab(target, data.TabKey!) is not { } targetTab)
                 {

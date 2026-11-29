@@ -16,7 +16,7 @@ namespace Maiordomus.Agent.Application;
 /// A prompt id already running, queued or answered is ignored: the server may send a prompt again
 /// after a reconnect race, and running it twice would answer the chat twice.
 /// </remarks>
-internal sealed class AgentSession(PromptProcessor processor, IBridgeCommands? bridge = null)
+internal sealed class AgentSession(PromptProcessor processor, IBridgeCommands? bridge = null, IWorkspaceCommands? workspace = null)
 {
     private readonly RecentPrompts _recent = new();
 
@@ -47,6 +47,13 @@ internal sealed class AgentSession(PromptProcessor processor, IBridgeCommands? b
                         commands.Add(bridge is null
                             ? connection.SendAsync(new BridgeResultFrame(command.Id, false, "bridge_unavailable"), stop.Token)
                             : bridge.HandleAsync(command, connection, stop.Token));
+                        break;
+                    case WorkspaceCommandFrame clone:
+                        // A clone can take minutes: like terminal commands it runs beside the prompt queue.
+                        commands.RemoveAll(t => t.IsCompleted);
+                        commands.Add(workspace is null
+                            ? connection.SendAsync(new BridgeResultFrame(clone.Id, false, "internal"), stop.Token)
+                            : workspace.HandleAsync(clone, connection, stop.Token));
                         break;
                     case PromptFrame prompt when !_recent.TryBegin(prompt.Id):
                         break;

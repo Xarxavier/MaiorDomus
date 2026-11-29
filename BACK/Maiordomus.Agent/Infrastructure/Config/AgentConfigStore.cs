@@ -11,7 +11,7 @@ internal sealed class AgentConfigStore(string directory)
     public const string FileName = "maiordomus-agent.json";
     public const string HooksFileName = "hooks.json";
 
-    public static readonly IReadOnlyList<string> Keys = ["serverUrl", "token", "claudePath", "workingDirectory", "model", "agentName"];
+    public static readonly IReadOnlyList<string> Keys = ["serverUrl", "token", "claudePath", "workingDirectory", "model", "agentName", "projectsRoot", "cloneLayout"];
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
@@ -47,7 +47,9 @@ internal sealed class AgentConfigStore(string directory)
                 Blank(file.ClaudePath) ?? AgentConfig.DefaultClaudePath,
                 Blank(file.WorkingDirectory),
                 Blank(file.Model),
-                Blank(file.AgentName));
+                Blank(file.AgentName),
+                Blank(file.ProjectsRoot),
+                Blank(file.CloneLayout));
         }
         catch (JsonException ex)
         {
@@ -71,6 +73,12 @@ internal sealed class AgentConfigStore(string directory)
             "agentName" when trimmed is not null && !BridgeRules.IsValidMachineName(trimmed) =>
                 throw new AgentConfigException("agentName must be 1-64 characters of A-Z a-z 0-9 . _ - (it names this machine in chat)."),
             "agentName" => config with { AgentName = trimmed },
+            "projectsRoot" when trimmed is not null && !Path.IsPathFullyQualified(trimmed) =>
+                throw new AgentConfigException("projectsRoot must be an absolute folder path (repositories are cloned under it)."),
+            "projectsRoot" => config with { ProjectsRoot = trimmed is null ? null : Path.TrimEndingDirectorySeparator(Path.GetFullPath(trimmed)) },
+            "cloneLayout" when trimmed is not null && (!trimmed.StartsWith("{root}", StringComparison.Ordinal) || !Workspace.CloneLayout.IsValidLayout(trimmed)) =>
+                throw new AgentConfigException("cloneLayout must start with {root}, contain {repo} and use only {root} {host} {owner} {repo} {path}, e.g. {root}/{host}/{owner}/{repo}."),
+            "cloneLayout" => config with { CloneLayout = trimmed },
             _ => throw new AgentConfigException($"Unknown key '{key}'. Valid keys: {string.Join(", ", Keys)}."),
         };
 
@@ -88,6 +96,8 @@ internal sealed class AgentConfigStore(string directory)
             WorkingDirectory = config.WorkingDirectory,
             Model = config.Model,
             AgentName = config.AgentName,
+            ProjectsRoot = config.ProjectsRoot,
+            CloneLayout = config.CloneLayout,
         };
 
         // Write then move so a crash never leaves a half-written file holding the token.
@@ -104,7 +114,13 @@ internal sealed class AgentConfigStore(string directory)
         yield return $"workingDirectory: {config.WorkingDirectory ?? "(not set)"}";
         yield return $"model: {config.Model ?? "(not set)"}";
         yield return $"agentName: {config.AgentName ?? $"(not set, using {MachineName(config)})"}";
+        yield return $"projectsRoot: {config.ProjectsRoot ?? $"(not set, using {ProjectsRoot(config)})"}";
+        yield return $"cloneLayout: {config.CloneLayout ?? $"(not set, using {Workspace.CloneLayout.GitHubLayout} for github.com, {Workspace.CloneLayout.OtherHostsLayout} otherwise)"}";
     }
+
+    /// <summary>Where repositories cloned from chat go: <c>projectsRoot</c>, else <c>dev</c> in the user's profile folder.</summary>
+    public static string ProjectsRoot(AgentConfig config) =>
+        config.ProjectsRoot ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "dev");
 
     /// <summary>Keeps the public <c>mdt_</c> prefix and last four characters so users can tell tokens apart.</summary>
     public static string MaskToken(string? token) => token switch
@@ -156,5 +172,9 @@ internal sealed class AgentConfigStore(string directory)
         public string? Model { get; set; }
 
         public string? AgentName { get; set; }
+
+        public string? ProjectsRoot { get; set; }
+
+        public string? CloneLayout { get; set; }
     }
 }
