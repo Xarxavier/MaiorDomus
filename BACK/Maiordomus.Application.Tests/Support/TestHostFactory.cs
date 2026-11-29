@@ -14,6 +14,7 @@ using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Maiordomus.Application.Tests.Support;
@@ -51,6 +52,9 @@ public sealed class TestHostFactory : WebApplicationFactory<Program>
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment(EnvironmentName);
+        // On Windows the default host also logs warnings to the Windows Event Log; hundreds of
+        // test hosts would flood it. Tests assert on behavior, not on log output.
+        builder.ConfigureLogging(logging => logging.ClearProviders());
         foreach (var (key, value) in Settings)
         {
             builder.UseSetting(key, value);
