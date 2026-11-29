@@ -8,6 +8,9 @@ public interface ITelegramApi
 {
     /// <summary>Sends one message of at most <see cref="TelegramText.MaxLength"/> characters.</summary>
     Task SendMessageAsync(long chatId, string text, CancellationToken ct);
+
+    /// <summary>Replaces the bot's reaction on a message with one standard emoji (bots may set only one).</summary>
+    Task SetReactionAsync(long chatId, int messageId, string emoji, CancellationToken ct);
 }
 
 /// <summary>What the Host needs to build deep links.</summary>

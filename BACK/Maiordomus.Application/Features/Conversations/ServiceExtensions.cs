@@ -1,4 +1,5 @@
 using Maiordomus.Application.Features.Conversations.GetNextPendingPrompt;
+using Maiordomus.Application.Features.Conversations.ReactToCurrentMessage;
 using Maiordomus.Application.Features.Conversations.ReceiveInboundMessage;
 using Maiordomus.Application.Features.Conversations.RecordAgentError;
 using Maiordomus.Application.Features.Conversations.RecordAgentReply;
@@ -16,6 +17,7 @@ public static class ServiceExtensions
         services.AddScoped<IRecordAgentReplyHandler, RecordAgentReplyHandler>();
         services.AddScoped<IRecordAgentErrorHandler, RecordAgentErrorHandler>();
         services.AddScoped<IResetConversationHandler, ResetConversationHandler>();
+        services.AddScoped<IReactToCurrentMessageHandler, ReactToCurrentMessageHandler>();
         return services;
     }
 }

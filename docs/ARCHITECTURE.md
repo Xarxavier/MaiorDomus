@@ -81,6 +81,7 @@ Bot behavior:
 - Text from a linked chat becomes an inbound message for that user (see Conversations).
 - Bot commands: `/new` (start a fresh Claude session), `/status` (agent online/offline and last seen), `/help`. Unknown commands answer `/help`; non-text messages are not relayed.
 - Replies longer than 4096 characters are split into several messages (at a line break when possible). Message bodies are never logged.
+- Message reactions: the chat channel port (`IChatChannel.ReactAsync`) sets one emoji reaction on a user's message through the Bot API `setMessageReaction`. Only Telegram's standard reaction emoji are accepted (bots cannot use custom or paid reactions); the stored id `<chatId>:<messageId>` must belong to the conversation's chat. A refused or failed reaction returns false and never fails the turn.
 
 ## Conversations and the agent relay
 
@@ -130,6 +131,7 @@ Streamable HTTP MCP endpoint (official C# SDK) in **stateless** mode: agent runs
 | `mem_pin` | Pin or unpin an observation so `mem_context` always returns it first. |
 | `note_save`, `note_search` | Free-form notes. |
 | `reminder_create`, `reminder_list`, `reminder_complete` | Reminders; due reminders are pushed to the user's channel by the server. |
+| `message_react` | React with one standard Telegram reaction emoji on the user's current message: the one in flight to the agent, else the one answered last within 10 minutes. Takes no chat or message id. `msnReactionEmojiNotAllowed`, `msnReactionNoMessage`; `reacted=false` when the channel refused it. |
 | `finance_account_upsert`, `finance_account_list` | Accounts (name, type, currency). |
 | `finance_transaction_add`, `finance_transaction_query` | Movements (amount in minor units, category, description, date). |
 | `finance_budget_set`, `finance_budget_status` | Monthly budgets per category and their consumption. |

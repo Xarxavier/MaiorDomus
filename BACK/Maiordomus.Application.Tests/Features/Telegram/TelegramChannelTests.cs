@@ -40,6 +40,35 @@ public class TelegramChannelTests
     }
 
     [Fact]
+    public async Task Reacts_on_the_message_its_channel_message_id_names()
+    {
+        Assert.True(await Channel().ReactAsync("100", "100:42", "👍", Ct));
+        Assert.True(await Channel().ReactAsync("-100", "-100:7", "❤", Ct));
+
+        Assert.Equal([(100L, 42, "👍"), (-100L, 7, "❤")], _telegram.Reactions);
+    }
+
+    [Theory]
+    [InlineData("100", "42")]
+    [InlineData("100", "200:42")]
+    [InlineData("100", "100:")]
+    [InlineData("100", "100:x")]
+    [InlineData("chat", "chat:42")]
+    public async Task A_malformed_or_foreign_message_id_is_refused(string chatId, string messageId)
+    {
+        Assert.False(await Channel().ReactAsync(chatId, messageId, "👍", Ct));
+        Assert.Empty(_telegram.Reactions);
+    }
+
+    [Fact]
+    public async Task A_Bot_API_failure_is_reported_as_not_reacted()
+    {
+        _telegram.ReactionFailure = new InvalidOperationException("REACTION_INVALID");
+
+        Assert.False(await Channel().ReactAsync("100", "100:42", "👍", Ct));
+    }
+
+    [Fact]
     public async Task The_notifier_pushes_to_the_linked_chat_and_reports_unlinked_users()
     {
         await _db.AddAsync(new TelegramLink { UserId = Ana, ChatId = 100, LinkedAt = TestClock.DefaultStart });

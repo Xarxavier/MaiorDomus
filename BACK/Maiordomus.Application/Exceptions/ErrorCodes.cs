@@ -63,4 +63,8 @@ public static class ErrorCodes
     public const string FinanceDateRangeInvalid = "msnFinanceDateRangeInvalid";
     public const string FinanceBudgetLimitInvalid = "msnFinanceBudgetLimitInvalid";
     public const string FinanceMonthInvalid = "msnFinanceMonthInvalid";
+
+    // Message reactions: the emoji is not a standard Telegram reaction, or the user has no message to react to.
+    public const string ReactionEmojiNotAllowed = "msnReactionEmojiNotAllowed";
+    public const string ReactionNoMessage = "msnReactionNoMessage";
 }

@@ -17,6 +17,9 @@ public sealed class TelegramBotApi(ITelegramBotClient client, ILogger<TelegramBo
         // No parse mode: agent text is shown as typed and can never break Markdown/HTML parsing.
         client.SendMessage(chatId, text, cancellationToken: ct);
 
+    public Task SetReactionAsync(long chatId, int messageId, string emoji, CancellationToken ct) =>
+        client.SetMessageReaction(chatId, messageId, [new ReactionTypeEmoji { Emoji = emoji }], cancellationToken: ct);
+
     public async Task<string?> GetUsernameAsync(CancellationToken ct)
     {
         if (_username is not null)

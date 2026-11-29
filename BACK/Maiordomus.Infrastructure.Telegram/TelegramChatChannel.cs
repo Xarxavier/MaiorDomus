@@ -12,7 +12,7 @@ public sealed class TelegramChatChannel(ITelegramApi telegram, ILogger<TelegramC
 
     public async Task<bool> SendAsync(string externalChatId, string text, CancellationToken ct)
     {
-        if (!long.TryParse(externalChatId, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var chatId))
+        if (!TryParseChatId(externalChatId, out var chatId))
         {
             logger.LogWarning("Refused to send to a malformed Telegram chat id.");
             return false;
@@ -34,4 +34,35 @@ public sealed class TelegramChatChannel(ITelegramApi telegram, ILogger<TelegramC
             return false;
         }
     }
+
+    /// <summary>
+    /// Inbound messages are stored as <c>&lt;chatId&gt;:&lt;messageId&gt;</c> (Telegram message ids are unique
+    /// per chat only). The chat part must be <paramref name="externalChatId"/>, so a reaction never lands in
+    /// another chat than the conversation's.
+    /// </summary>
+    public async Task<bool> ReactAsync(string externalChatId, string channelMessageId, string emoji, CancellationToken ct)
+    {
+        var prefix = externalChatId + ":";
+        if (!TryParseChatId(externalChatId, out var chatId)
+            || !channelMessageId.StartsWith(prefix, StringComparison.Ordinal)
+            || !int.TryParse(channelMessageId.AsSpan(prefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out var messageId))
+        {
+            logger.LogWarning("Refused to react on a malformed Telegram message id.");
+            return false;
+        }
+
+        try
+        {
+            await telegram.SetReactionAsync(chatId, messageId, emoji, ct);
+            return true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Reacting on Telegram message {MessageId} in chat {ChatId} failed.", messageId, chatId);
+            return false;
+        }
+    }
+
+    private static bool TryParseChatId(string externalChatId, out long chatId) =>
+        long.TryParse(externalChatId, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out chatId);
 }

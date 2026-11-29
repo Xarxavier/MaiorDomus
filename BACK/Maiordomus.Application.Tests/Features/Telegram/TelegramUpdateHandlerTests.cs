@@ -263,10 +263,23 @@ public class TelegramUpdateHandlerTests
     public sealed class FakeTelegramApi : ITelegramApi
     {
         public List<(long ChatId, string Text)> Sent { get; } = [];
+        public List<(long ChatId, int MessageId, string Emoji)> Reactions { get; } = [];
+        public Exception? ReactionFailure { get; set; }
 
         public Task SendMessageAsync(long chatId, string text, CancellationToken ct)
         {
             Sent.Add((chatId, text));
+            return Task.CompletedTask;
+        }
+
+        public Task SetReactionAsync(long chatId, int messageId, string emoji, CancellationToken ct)
+        {
+            if (ReactionFailure is { } failure)
+            {
+                return Task.FromException(failure);
+            }
+
+            Reactions.Add((chatId, messageId, emoji));
             return Task.CompletedTask;
         }
     }

@@ -355,6 +355,9 @@ public class AgentHubTests
 
             return Task.FromResult(true);
         }
+
+        public Task<bool> ReactAsync(string externalChatId, string channelMessageId, string emoji, CancellationToken ct) =>
+            Task.FromResult(true);
     }
 
     public sealed class CapturingLogger : ILogger<AgentHub>
