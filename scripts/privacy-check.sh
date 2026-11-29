@@ -101,6 +101,11 @@ case "$mode" in
       '
     touch "$work/locs" "$work/texts"
     scan_batch "$work/locs" "$work/texts"
+    # Commit metadata is published too: the author email must be a no-reply address.
+    author_email="$(git var GIT_AUTHOR_IDENT | sed -E 's/.*<([^>]*)>.*/\1/')"
+    if ! grep -qE -- '(^|[.+])noreply@|@users\.noreply\.github\.com$|@example\.(com|org|net)$' <<< "$author_email"; then
+      report "git config user.email" "author-email-not-noreply"
+    fi
     # Staged file names can leak too.
     while IFS= read -r name; do scan_line "path:$name" "$name"; done \
       < <(git diff --cached --name-only --diff-filter=ACR)

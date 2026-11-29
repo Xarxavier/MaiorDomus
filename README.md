@@ -30,7 +30,7 @@ This repository is public. Before your first commit, enable the privacy hooks:
 git config core.hooksPath .githooks
 ```
 
-They block commits whose diff or message contains absolute user paths, emails, phone numbers, IP addresses or private keys. Add any extra private terms (your project names, domains, usernames) to a `.privacy-denylist` file at the repository root, one per line — it is gitignored. Install [gitleaks](https://github.com/gitleaks/gitleaks) locally to add secret scanning to the hook; CI always runs both checks.
+They block commits whose diff or message contains absolute user paths, emails, phone numbers, IP addresses or private keys, and commits whose author email is not a no-reply address (set `git config user.email <id>+<login>@users.noreply.github.com`). Add any extra private terms (your project names, domains, usernames) to a `.privacy-denylist` file at the repository root, one per line — it is gitignored. Install [gitleaks](https://github.com/gitleaks/gitleaks) locally to add secret scanning to the hook; CI always runs both checks.
 
 Audit the whole tree at any time:
 
