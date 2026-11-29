@@ -116,7 +116,7 @@ Agent → server:
 
 ## MCP server: `/api/mcp`
 
-Streamable HTTP MCP endpoint (official C# SDK), authenticated with the personal access token. Every tool acts only on the token owner's data. Tools:
+Streamable HTTP MCP endpoint (official C# SDK) in **stateless** mode: agent runs are short, so no MCP session is kept in server memory and restarts are harmless (the trade-off is no server-to-client requests). It accepts only the personal access token; the browser session cookie is rejected with 401. Every tool acts only on the token owner's data. Business errors come back as tool errors whose text is the `msn*` code. Tool classes live in `Host/Mcp/Tools/` and are discovered by assembly scanning. Tools:
 
 | Tool | Purpose |
 |---|---|
@@ -125,6 +125,7 @@ Streamable HTTP MCP endpoint (official C# SDK), authenticated with the personal 
 | `mem_get` | Full observation by id. |
 | `mem_context` | Recent and pinned observations for the start of a session. |
 | `mem_delete` | Soft-delete an observation. |
+| `mem_pin` | Pin or unpin an observation so `mem_context` always returns it first. |
 | `note_save`, `note_search` | Free-form notes. |
 | `reminder_create`, `reminder_list`, `reminder_complete` | Reminders; due reminders are pushed to the user's channel by the server. |
 | `finance_account_upsert`, `finance_account_list` | Accounts (name, type, currency). |
@@ -137,6 +138,7 @@ Streamable HTTP MCP endpoint (official C# SDK), authenticated with the personal 
 
 - Types: `decision, preference, fact, person, finance, task, learning, other`.
 - Save: strip `<private>…</private>` (→ `[REDACTED]`); if `topic_key` matches a live row of the user, snapshot it into `observation_versions` and update it (`revision_count + 1`); else if a live row with the same `normalized_hash` (sha256 of lowercased, whitespace-collapsed content), type and title was created in the last 15 minutes, bump `duplicate_count` and `last_seen_at`; else insert. Content capped at 50 000 characters.
+- Extensions: `unaccent` and `pg_trgm` must exist in the database; migration `0.0.4.sql` creates them when the app role may, otherwise create them once as a superuser.
 - Search: weighted `tsvector` (title A, topic_key B, content C, `simple` config + `unaccent`) with GIN index, `pg_trgm` fallback for terms under 3 characters; rank `ts_rank_cd × (1 + 0.1·pinned + 0.06·recency + 0.04·stability)`; max 20 results; previews only.
 - `review_after` by type: preference/finance 3 months, fact/person 12 months, others 6 months.
 

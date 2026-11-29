@@ -50,6 +50,18 @@ public class VerifyLoginCodeHandlerTests
     }
 
     [Fact]
+    public async Task Signing_in_reports_a_linked_Telegram_account()
+    {
+        var user = await StoreUser("ana@example.com");
+        await _db.AddAsync(new TelegramLink { UserId = user.Id, ChatId = 42, LinkedAt = TestClock.DefaultStart });
+        await StoreCode("ana@example.com");
+
+        var result = await Verify("ana@example.com", Code);
+
+        Assert.True(result.User.TelegramLinked);
+    }
+
+    [Fact]
     public async Task A_correct_code_proves_the_user_and_is_consumed()
     {
         var user = await StoreUser("ana@example.com");

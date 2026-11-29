@@ -18,10 +18,7 @@ public sealed class GetMeHandler(IMaiordomusDb db) : IGetMeHandler
         return ToMe(user, telegramLinked);
     }
 
-    /// <summary>
-    /// Shared with the verify step so both answers have the same shape. Verify passes no link state:
-    /// the panel reads <c>/api/me</c> right after signing in, which reports the real value.
-    /// </summary>
+    /// <summary>Shared with the verify step so both answers have the same shape.</summary>
     public static GetMeResponse ToMe(User user, bool telegramLinked = false) =>
         new(user.Id, user.Email, user.DisplayName, user.IsAdmin, telegramLinked, user.CreatedAt);
 }

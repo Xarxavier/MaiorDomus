@@ -61,7 +61,8 @@ public sealed class VerifyLoginCodeHandler(
         // or parallel sign-ups through one invitation, end with exactly one success.
         await SaveOrRejectAsync(ct);
 
-        return new VerifyLoginCodeResponse(GetMeHandler.ToMe(user));
+        var telegramLinked = await db.Set<TelegramLink>().AnyAsync(l => l.UserId == user.Id, ct);
+        return new VerifyLoginCodeResponse(GetMeHandler.ToMe(user, telegramLinked));
     }
 
     /// <summary>
