@@ -219,8 +219,9 @@ public class AgentHubDeliveryTests
                 if (random.Next(2) == 0)
                 {
                     var socket = new AutoSocket(OnPrompt);
-                    current[name] = socket;
                     await _hub.ConnectAsync(Ana, Guid.NewGuid(), name, socket, Ct);
+                    // Like the real endpoint, a socket can only be dropped once its connect has returned.
+                    current[name] = socket;
                 }
                 else if (current.TryRemove(name, out var socket))
                 {

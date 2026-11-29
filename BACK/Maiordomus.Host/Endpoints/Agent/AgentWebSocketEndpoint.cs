@@ -32,9 +32,11 @@ public static class AgentWebSocketEndpoint
 
                 // The name only tells this user's machines apart; an invalid one counts as "default".
                 var machine = context.Request.Headers[AgentHub.MachineHeader].ToString();
-                await hub.ConnectAsync(userId, tokenId, string.IsNullOrEmpty(machine) ? null : machine, socket, stop.Token);
                 try
                 {
+                    // Inside the try: a connect cancelled after registering must still be disconnected,
+                    // or a ghost live connection could carry a prompt until the in-flight timeout.
+                    await hub.ConnectAsync(userId, tokenId, string.IsNullOrEmpty(machine) ? null : machine, socket, stop.Token);
                     await foreach (var frame in socket.ReceiveAsync(stop.Token))
                     {
                         await hub.HandleFrameAsync(userId, socket, frame, stop.Token);
