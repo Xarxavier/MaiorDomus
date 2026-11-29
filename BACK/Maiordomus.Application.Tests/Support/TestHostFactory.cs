@@ -1,4 +1,5 @@
 using Maiordomus.Application.Common.Db;
+using Maiordomus.Host.Reminders;
 using Maiordomus.Infrastructure.Email;
 using Maiordomus.Infrastructure.EntityFramework.Postgres;
 using Maiordomus.Infrastructure.EntityFramework.Postgres.Migrations;
@@ -54,6 +55,11 @@ public sealed class TestHostFactory : WebApplicationFactory<Program>
             services.AddSingleton<DataBaseInitializer>(new NoopInitializer());
             // Queued emails stay in the outbox, where tests read the codes they must type.
             foreach (var worker in services.Where(d => d.ServiceType == typeof(IHostedService) && d.ImplementationType == typeof(EmailOutboxWorker)).ToList())
+            {
+                services.Remove(worker);
+            }
+            // Reminders are dispatched by tests calling the handler, never by a background tick.
+            foreach (var worker in services.Where(d => d.ServiceType == typeof(IHostedService) && d.ImplementationType == typeof(ReminderDispatchWorker)).ToList())
             {
                 services.Remove(worker);
             }

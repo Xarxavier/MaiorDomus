@@ -10,6 +10,8 @@
     <ItemGroup>
         <!-- Only for the Development-only DB_PROVIDER=InMemory switch. -->
         <PackageReference Include="Microsoft.EntityFrameworkCore.InMemory" Version="10.0.13" />
+        <!-- /api/mcp: typed tools for each user's Claude. Same SDK line as the agent's hooks server. -->
+        <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.4.0" />
     </ItemGroup>
 
     <ItemGroup>
