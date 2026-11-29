@@ -1,0 +1,192 @@
+---
+import Base from '../layouts/Base.astro';
+---
+
+<Base title="Admin" nav="app" noindex>
+  <div class="container page">
+    <h1>Admin</h1>
+    <p class="muted" data-loading role="status">Loading&hellip;</p>
+    <p class="alert alert-error" data-page-error role="alert"></p>
+    <p class="alert alert-warning" data-forbidden role="status" hidden>
+      This area is only available to administrators. <a href="/app">Back to your panel</a>.
+    </p>
+
+    <section class="card" aria-labelledby="invitations-title" data-admin hidden>
+      <h2 id="invitations-title">Invitations</h2>
+      <p class="muted">
+        An invitation code lets a new person create an account the first time they sign in. Each
+        code works once.
+      </p>
+      <p class="alert alert-error" data-invite-error role="alert"></p>
+
+      <form class="invite-form" data-invite-form novalidate>
+        <div class="field">
+          <label for="invite-email">Email <span class="muted">(optional)</span></label>
+          <input id="invite-email" name="email" type="email" autocomplete="off" placeholder="friend@example.com" />
+        </div>
+        <div class="field">
+          <label for="invite-note">Note <span class="muted">(optional)</span></label>
+          <input id="invite-note" name="note" type="text" maxlength="200" autocomplete="off" />
+        </div>
+        <button class="btn btn-primary" type="submit">Create invitation</button>
+      </form>
+
+      <div class="stack created" data-invite-created hidden>
+        <p class="alert alert-success" role="status">
+          Invitation created. Share this code; it expires <span data-invite-expires></span>.
+        </p>
+        <div class="secret">
+          <code data-invite-code></code>
+          <button class="btn btn-secondary btn-small" type="button" data-invite-copy>Copy</button>
+        </div>
+      </div>
+
+      <h3 class="list-title">All invitations</h3>
+      <ul class="data-list" data-invite-list aria-live="polite"></ul>
+    </section>
+  </div>
+</Base>
+
+<script>
+  import { api, describeError, errorMessage } from '../lib/api';
+  import type { InvitationSummary } from '../lib/api';
+  import { formatDateTime } from '../lib/format';
+
+  const $ = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
+
+  const inviteError = $('[data-invite-error]');
+  const list = $<HTMLUListElement>('[data-invite-list]');
+
+  function renderInvitations(invitations: InvitationSummary[]) {
+    list.replaceChildren();
+    if (invitations.length === 0) {
+      const empty = document.createElement('li');
+      empty.className = 'empty';
+      empty.textContent = 'No invitations yet.';
+      list.append(empty);
+      return;
+    }
+    for (const invitation of invitations) {
+      const item = document.createElement('li');
+      const info = document.createElement('div');
+      const code = document.createElement('code');
+      code.textContent = invitation.code;
+      const meta = document.createElement('div');
+      meta.className = 'muted small';
+      meta.textContent = [
+        invitation.email,
+        invitation.note,
+        invitation.expiresAt ? `expires ${formatDateTime(invitation.expiresAt)}` : null,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      info.append(code, meta);
+
+      const status = document.createElement('span');
+      status.className = invitation.usedAt ? 'badge' : 'badge badge-ok';
+      status.textContent = invitation.usedAt ? `Used ${formatDateTime(invitation.usedAt)}` : 'Unused';
+
+      item.append(info, status);
+      list.append(item);
+    }
+  }
+
+  async function loadInvitations() {
+    renderInvitations(await api.listInvitations());
+  }
+
+  const form = $<HTMLFormElement>('[data-invite-form]');
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    inviteError.textContent = '';
+    const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    const email = $<HTMLInputElement>('#invite-email');
+    const note = $<HTMLInputElement>('#invite-note');
+    if (email.value.trim() && !email.checkValidity()) {
+      inviteError.textContent = errorMessage('msnInvalidEmail');
+      email.focus();
+      return;
+    }
+    submit.disabled = true;
+    try {
+      const created = await api.createInvitation(email.value.trim() || undefined, note.value.trim() || undefined);
+      $('[data-invite-code]').textContent = created.code;
+      $('[data-invite-expires]').textContent = formatDateTime(created.expiresAt);
+      $('[data-invite-created]').hidden = false;
+      form.reset();
+      await loadInvitations();
+    } catch (error) {
+      inviteError.textContent = describeError(error);
+    } finally {
+      submit.disabled = false;
+    }
+  });
+
+  $<HTMLButtonElement>('[data-invite-copy]').addEventListener('click', async (event) => {
+    const button = event.currentTarget as HTMLButtonElement;
+    try {
+      await navigator.clipboard.writeText($('[data-invite-code]').textContent ?? '');
+      button.textContent = 'Copied';
+    } catch {
+      button.textContent = 'Copy failed';
+    }
+    window.setTimeout(() => (button.textContent = 'Copy'), 2000);
+  });
+
+  (async () => {
+    try {
+      const me = await api.me();
+      $('[data-loading]').hidden = true;
+      const adminLink = document.querySelector<HTMLElement>('[data-admin-link]');
+      if (adminLink) adminLink.hidden = !me.isAdmin;
+      if (!me.isAdmin) {
+        $('[data-forbidden]').hidden = false;
+        return;
+      }
+      $('[data-admin]').hidden = false;
+      try {
+        await loadInvitations();
+      } catch (error) {
+        inviteError.textContent = describeError(error);
+      }
+    } catch (error) {
+      $('[data-loading]').hidden = true;
+      $('[data-page-error]').textContent = describeError(error);
+    }
+  })();
+</script>
+
+<style>
+  .page {
+    padding: 2.5rem 1.25rem;
+  }
+
+  h1 {
+    font-size: 1.75rem;
+  }
+
+  h2 {
+    font-size: 1.3rem;
+  }
+
+  .invite-form {
+    display: grid;
+    gap: 0 1rem;
+    align-items: end;
+    grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  }
+
+  .invite-form .btn {
+    margin-bottom: 1rem;
+    justify-self: start;
+  }
+
+  .created {
+    margin: 0.5rem 0 1.5rem;
+  }
+
+  .list-title {
+    font-size: 1rem;
+    margin-top: 1.5rem;
+  }
+</style>

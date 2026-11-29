@@ -1,0 +1,37 @@
+---
+import Base from '../layouts/Base.astro';
+---
+
+<Base title="Page not found" noindex>
+  <div class="container narrow page">
+    <p class="code" aria-hidden="true">404</p>
+    <h1>Page not found</h1>
+    <p class="muted">The page you are looking for does not exist or has moved.</p>
+    <p class="actions">
+      <a class="btn btn-primary" href="/">Go to the home page</a>
+      <a class="btn btn-secondary" href="/app">Open your panel</a>
+    </p>
+  </div>
+</Base>
+
+<style>
+  .page {
+    padding: 5rem 1.25rem;
+    text-align: center;
+  }
+
+  .code {
+    margin: 0;
+    font-size: 4rem;
+    font-weight: 800;
+    color: var(--accent);
+  }
+
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.75rem;
+    margin-top: 2rem;
+  }
+</style>

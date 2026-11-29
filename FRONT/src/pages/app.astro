@@ -1,0 +1,373 @@
+---
+import Base from '../layouts/Base.astro';
+---
+
+<Base title="Your panel" nav="app" noindex>
+  <div class="container page">
+    <p class="muted" data-loading role="status">Loading your panel&hellip;</p>
+    <p class="alert alert-error" data-page-error role="alert"></p>
+
+    <div class="layout" data-panel hidden>
+      <section class="card" aria-labelledby="profile-title">
+        <h1 id="profile-title" class="h2">Hello, <span data-me-name></span></h1>
+        <dl class="facts">
+          <div><dt>Email</dt><dd data-me-email></dd></div>
+          <div><dt>Member since</dt><dd data-me-created></dd></div>
+          <div><dt>Telegram</dt><dd data-me-telegram></dd></div>
+        </dl>
+      </section>
+
+      <section class="card" aria-labelledby="telegram-title">
+        <h2 id="telegram-title">Telegram</h2>
+        <p class="alert alert-error" data-telegram-error role="alert"></p>
+
+        <div data-telegram-unlinked hidden>
+          <p class="muted">
+            Link your Telegram account to chat with your assistant. The link code is valid for 15
+            minutes and works once.
+          </p>
+          <button class="btn btn-primary" type="button" data-telegram-create>Get a link code</button>
+
+          <div class="link-result stack" data-telegram-result hidden>
+            <p>
+              <a class="btn btn-secondary" data-telegram-deeplink href="#" target="_blank" rel="noopener"
+                >Open in Telegram</a
+              >
+            </p>
+            <p class="muted">
+              Or send <code data-telegram-command></code> to the bot. Expires <span
+                data-telegram-expires></span>.
+            </p>
+          </div>
+        </div>
+
+        <div data-telegram-linked hidden>
+          <p><span class="badge badge-ok">Linked</span> Your Telegram chat is connected.</p>
+          <button class="btn btn-danger" type="button" data-telegram-unlink>Unlink Telegram</button>
+        </div>
+      </section>
+
+      <section class="card wide" aria-labelledby="tokens-title">
+        <h2 id="tokens-title">Personal access tokens</h2>
+        <p class="muted">
+          Tokens let the Maiordomus agent on your machine connect to this server. Create one per
+          device and revoke any you no longer use.
+        </p>
+        <p class="alert alert-error" data-tokens-error role="alert"></p>
+
+        <form class="inline-form" data-token-form novalidate>
+          <div class="field grow">
+            <label for="token-name">Token name</label>
+            <input id="token-name" name="name" type="text" maxlength="100" placeholder="Laptop" autocomplete="off" />
+          </div>
+          <button class="btn btn-primary" type="submit">Create token</button>
+        </form>
+
+        <div class="new-token stack" data-token-created hidden>
+          <p class="alert alert-warning" role="status">
+            Copy this token now. It will not be shown again. Anyone holding it can act as you through
+            the agent.
+          </p>
+          <div class="secret">
+            <code data-token-value></code>
+            <button class="btn btn-secondary btn-small" type="button" data-token-copy>Copy</button>
+          </div>
+          <p class="muted small" data-token-copy-status role="status" aria-live="polite"></p>
+        </div>
+
+        <h3 class="list-title">Your tokens</h3>
+        <ul class="data-list" data-token-list aria-live="polite"></ul>
+      </section>
+
+      <section class="card wide" aria-labelledby="agent-title">
+        <h2 id="agent-title">Install the agent</h2>
+        <p class="muted">
+          The agent runs on your computer and uses the Claude Code you already have installed and
+          signed in. Create a token above, then configure and start the agent:
+        </p>
+        <pre class="terminal" tabindex="0" aria-label="Agent setup commands"><code data-agent-commands></code></pre>
+        <p class="muted small">
+          Run <code>maiordomus-agent doctor</code> to check your setup, and
+          <code>maiordomus-agent config path</code> to find the config file.
+        </p>
+      </section>
+    </div>
+  </div>
+</Base>
+
+<script>
+  import { api, describeError } from '../lib/api';
+  import type { Me, TokenSummary } from '../lib/api';
+  import { formatDateTime, isSafeHttpsUrl } from '../lib/format';
+
+  const $ = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
+
+  const panel = $('[data-panel]');
+  const loading = $('[data-loading]');
+  const pageError = $('[data-page-error]');
+  const telegramError = $('[data-telegram-error]');
+  const tokensError = $('[data-tokens-error]');
+
+  let tokenPlaceholder = '<your token>';
+
+  function renderAgentCommands() {
+    $('[data-agent-commands]').textContent = [
+      `maiordomus-agent config set serverUrl ${window.location.origin}`,
+      `maiordomus-agent config set token ${tokenPlaceholder}`,
+      'maiordomus-agent run',
+    ].join('\n');
+  }
+
+  function renderMe(me: Me) {
+    $('[data-me-name]').textContent = me.displayName || me.email;
+    $('[data-me-email]').textContent = me.email;
+    $('[data-me-created]').textContent = formatDateTime(me.createdAt);
+    $('[data-me-telegram]').textContent = me.telegramLinked ? 'Linked' : 'Not linked';
+    $('[data-telegram-linked]').hidden = !me.telegramLinked;
+    $('[data-telegram-unlinked]').hidden = me.telegramLinked;
+    $('[data-telegram-result]').hidden = true;
+    const adminLink = document.querySelector<HTMLElement>('[data-admin-link]');
+    if (adminLink) adminLink.hidden = !me.isAdmin;
+  }
+
+  async function refreshMe() {
+    renderMe(await api.me());
+  }
+
+  // Telegram
+  const createLinkButton = $<HTMLButtonElement>('[data-telegram-create]');
+  createLinkButton.addEventListener('click', async () => {
+    telegramError.textContent = '';
+    createLinkButton.disabled = true;
+    try {
+      const link = await api.createTelegramLinkCode();
+      const anchor = $<HTMLAnchorElement>('[data-telegram-deeplink]');
+      if (isSafeHttpsUrl(link.deepLink)) {
+        anchor.href = link.deepLink;
+        anchor.hidden = false;
+      } else {
+        anchor.hidden = true;
+      }
+      $('[data-telegram-command]').textContent = `/start ${link.code}`;
+      $('[data-telegram-expires]').textContent = formatDateTime(link.expiresAt);
+      $('[data-telegram-result]').hidden = false;
+      createLinkButton.textContent = 'Get a new link code';
+    } catch (error) {
+      telegramError.textContent = describeError(error);
+    } finally {
+      createLinkButton.disabled = false;
+    }
+  });
+
+  const unlinkButton = $<HTMLButtonElement>('[data-telegram-unlink]');
+  unlinkButton.addEventListener('click', async () => {
+    if (!window.confirm('Unlink your Telegram chat? Messages from it will no longer reach your assistant.')) return;
+    telegramError.textContent = '';
+    unlinkButton.disabled = true;
+    try {
+      await api.unlinkTelegram();
+      await refreshMe();
+    } catch (error) {
+      telegramError.textContent = describeError(error);
+    } finally {
+      unlinkButton.disabled = false;
+    }
+  });
+
+  // Tokens
+  const tokenList = $<HTMLUListElement>('[data-token-list]');
+
+  function renderTokens(tokens: TokenSummary[]) {
+    tokenList.replaceChildren();
+    if (tokens.length === 0) {
+      const empty = document.createElement('li');
+      empty.className = 'empty';
+      empty.textContent = 'No tokens yet.';
+      tokenList.append(empty);
+      return;
+    }
+    for (const token of tokens) {
+      const item = document.createElement('li');
+
+      const info = document.createElement('div');
+      const name = document.createElement('strong');
+      name.textContent = token.name;
+      const meta = document.createElement('div');
+      meta.className = 'muted small';
+      meta.textContent = `Created ${formatDateTime(token.createdAt)} · ${
+        token.lastUsedAt ? `last used ${formatDateTime(token.lastUsedAt)}` : 'never used'
+      }`;
+      info.append(name, meta);
+
+      const revoke = document.createElement('button');
+      revoke.type = 'button';
+      revoke.className = 'btn btn-danger btn-small';
+      revoke.textContent = 'Revoke';
+      revoke.setAttribute('aria-label', `Revoke token ${token.name}`);
+      revoke.addEventListener('click', async () => {
+        if (!window.confirm(`Revoke "${token.name}"? Agents using it will be disconnected.`)) return;
+        tokensError.textContent = '';
+        revoke.disabled = true;
+        try {
+          await api.revokeToken(token.id);
+          await loadTokens();
+        } catch (error) {
+          tokensError.textContent = describeError(error);
+          revoke.disabled = false;
+        }
+      });
+
+      item.append(info, revoke);
+      tokenList.append(item);
+    }
+  }
+
+  async function loadTokens() {
+    renderTokens(await api.listTokens());
+  }
+
+  const tokenForm = $<HTMLFormElement>('[data-token-form]');
+  const tokenName = $<HTMLInputElement>('#token-name');
+  tokenForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    tokensError.textContent = '';
+    const submit = tokenForm.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    submit.disabled = true;
+    try {
+      const created = await api.createToken(tokenName.value.trim());
+      $('[data-token-value]').textContent = created.token;
+      $('[data-token-copy-status]').textContent = '';
+      $('[data-token-created]').hidden = false;
+      tokenPlaceholder = created.token;
+      renderAgentCommands();
+      tokenName.value = '';
+      await loadTokens();
+    } catch (error) {
+      tokensError.textContent = describeError(error);
+    } finally {
+      submit.disabled = false;
+    }
+  });
+
+  $<HTMLButtonElement>('[data-token-copy]').addEventListener('click', async () => {
+    const value = $('[data-token-value]').textContent ?? '';
+    const status = $('[data-token-copy-status]');
+    try {
+      await navigator.clipboard.writeText(value);
+      status.textContent = 'Copied to the clipboard.';
+    } catch {
+      const range = document.createRange();
+      range.selectNodeContents($('[data-token-value]'));
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      status.textContent = 'Press Ctrl+C (or Cmd+C) to copy the selected token.';
+    }
+  });
+
+  // Start
+  renderAgentCommands();
+  (async () => {
+    try {
+      await refreshMe();
+      panel.hidden = false;
+      loading.hidden = true;
+      try {
+        await loadTokens();
+      } catch (error) {
+        tokensError.textContent = describeError(error);
+      }
+    } catch (error) {
+      loading.hidden = true;
+      pageError.textContent = describeError(error);
+    }
+  })();
+</script>
+
+<style>
+  .page {
+    padding: 2.5rem 1.25rem;
+  }
+
+  .layout {
+    display: grid;
+    gap: 1.25rem;
+  }
+
+  @media (min-width: 56rem) {
+    .layout {
+      grid-template-columns: 1fr 1fr;
+    }
+
+    .wide {
+      grid-column: 1 / -1;
+    }
+  }
+
+  .h2 {
+    font-size: 1.5rem;
+  }
+
+  h2 {
+    font-size: 1.3rem;
+  }
+
+  .facts {
+    display: grid;
+    gap: 0.75rem;
+    margin: 0;
+  }
+
+  .facts div {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding-bottom: 0.5rem;
+    border-bottom: 1px solid var(--border);
+  }
+
+  dt {
+    color: var(--text-muted);
+  }
+
+  dd {
+    margin: 0;
+    font-weight: 600;
+    word-break: break-word;
+  }
+
+  .inline-form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 0.75rem;
+    margin-bottom: 1rem;
+  }
+
+  .inline-form .field {
+    margin-bottom: 0;
+  }
+
+  .grow {
+    flex: 1 1 16rem;
+  }
+
+  .new-token {
+    margin-bottom: 1.5rem;
+  }
+
+  .list-title {
+    font-size: 1rem;
+    margin-top: 1.5rem;
+  }
+
+  .link-result {
+    margin-top: 1rem;
+  }
+
+  .link-result p {
+    margin: 0;
+  }
+
+</style>

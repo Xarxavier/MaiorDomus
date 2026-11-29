@@ -1,0 +1,97 @@
+---
+import Logo from './Logo.astro';
+
+interface Props {
+  variant: 'marketing' | 'app';
+}
+
+const { variant } = Astro.props;
+---
+
+<header class="site-header">
+  <div class="container bar">
+    <Logo />
+    <nav aria-label="Main">
+      {
+        variant === 'marketing' ? (
+          <ul>
+            <li class="hide-sm"><a href="/#how-it-works">How it works</a></li>
+            <li class="hide-sm"><a href="/#features">Features</a></li>
+            <li class="hide-sm"><a href="/#privacy">Privacy</a></li>
+            <li><a class="btn btn-primary btn-small" href="/login">Sign in</a></li>
+          </ul>
+        ) : (
+          <ul>
+            <li><a href="/app">Panel</a></li>
+            <li data-admin-link hidden><a href="/admin">Admin</a></li>
+            <li>
+              <button type="button" class="btn btn-secondary btn-small" data-logout>
+                Sign out
+              </button>
+            </li>
+          </ul>
+        )
+      }
+    </nav>
+  </div>
+</header>
+
+<script>
+  import { api } from '../lib/api';
+
+  for (const button of document.querySelectorAll<HTMLButtonElement>('[data-logout]')) {
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      try {
+        await api.logout();
+      } catch {
+        // Signing out locally is still the right outcome.
+      }
+      window.location.assign('/login');
+    });
+  }
+</script>
+
+<style>
+  .site-header {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    background: color-mix(in srgb, var(--bg) 85%, transparent);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 4rem;
+    gap: 1rem;
+  }
+
+  ul {
+    display: flex;
+    align-items: center;
+    gap: 1.25rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  a:not(.btn) {
+    color: var(--text-muted);
+    text-decoration: none;
+    font-weight: 500;
+  }
+
+  a:not(.btn):hover {
+    color: var(--text);
+  }
+
+  @media (max-width: 40rem) {
+    .hide-sm {
+      display: none;
+    }
+  }
+</style>

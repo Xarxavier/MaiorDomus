@@ -1,0 +1,301 @@
+---
+import Base from '../layouts/Base.astro';
+import FeatureIcon from '../components/FeatureIcon.astro';
+import { features, privacyPoints, site, steps } from '../content/site';
+---
+
+<Base>
+  <section class="hero" aria-labelledby="hero-title">
+    <div class="container hero-grid">
+      <div>
+        <p class="eyebrow">Open source &middot; Self-powered</p>
+        <h1 id="hero-title">{site.tagline}</h1>
+        <p class="lead">
+          {site.name} turns Telegram into a front door for the Claude Code already running on your
+          computer. Manage money, notes, reminders and a long-term memory just by chatting &mdash;
+          while Claude, and your credentials, stay with you.
+        </p>
+        <div class="actions">
+          <a class="btn btn-primary" href="/login">Sign in</a>
+          <a class="btn btn-secondary" href="/login?invite=1">Request access</a>
+        </div>
+        <p class="muted small">
+          Invitation only for now. Have a code? Use <a href="/login?invite=1">Request access</a>.
+        </p>
+      </div>
+
+      <figure class="chat" aria-label="Example conversation in Telegram">
+        <div class="bubble in">How much did I spend on groceries this month?</div>
+        <div class="bubble out">
+          You have spent 312.40 on groceries in November &mdash; 78% of your 400.00 budget.
+        </div>
+        <div class="bubble in">Remind me to pay rent on the 1st at 9am.</div>
+        <div class="bubble out">Done. I will remind you on December 1 at 09:00.</div>
+        <figcaption class="muted">Answered by your own Claude Code, on your machine.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section id="how-it-works" class="section" aria-labelledby="how-title">
+    <div class="container">
+      <h2 id="how-title">How it works</h2>
+      <p class="muted section-lead">Three steps, a few minutes, no servers to run.</p>
+      <ol class="steps">
+        {
+          steps.map((step, index) => (
+            <li class="card">
+              <span class="step-number" aria-hidden="true">
+                {index + 1}
+              </span>
+              <h3>{step.title}</h3>
+              <p class="muted">{step.body}</p>
+            </li>
+          ))
+        }
+      </ol>
+    </div>
+  </section>
+
+  <section id="features" class="section alt" aria-labelledby="features-title">
+    <div class="container">
+      <h2 id="features-title">What you can do</h2>
+      <p class="muted section-lead">Typed tools give Claude a structured, reliable place for your data.</p>
+      <ul class="grid">
+        {
+          features.map((feature) => (
+            <li class="card">
+              <FeatureIcon name={feature.icon} />
+              <h3>{feature.title}</h3>
+              <p class="muted">{feature.body}</p>
+            </li>
+          ))
+        }
+      </ul>
+    </div>
+  </section>
+
+  <section id="privacy" class="section" aria-labelledby="privacy-title">
+    <div class="container">
+      <h2 id="privacy-title">Privacy and security by design</h2>
+      <p class="muted section-lead">The server relays messages and stores your data. It never thinks for you.</p>
+      <ul class="grid two">
+        {
+          privacyPoints.map((point) => (
+            <li class="point">
+              <svg
+                viewBox="0 0 24 24"
+                width="22"
+                height="22"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z" />
+                <path d="M9 12l2 2 4-4" />
+              </svg>
+              <div>
+                <h3>{point.title}</h3>
+                <p class="muted">{point.body}</p>
+              </div>
+            </li>
+          ))
+        }
+      </ul>
+    </div>
+  </section>
+
+  <section id="open-source" class="section alt" aria-labelledby="oss-title">
+    <div class="container oss card">
+      <div>
+        <h2 id="oss-title">Open source, end to end</h2>
+        <p class="muted">
+          The server, the local agent and the Claude skills are all in one public repository under the
+          {site.license} license. Read the code, self-host it, or help shape what comes next.
+        </p>
+      </div>
+      <a class="btn btn-primary" href={site.repositoryUrl} rel="noopener">View the source</a>
+    </div>
+  </section>
+</Base>
+
+<style>
+  .hero {
+    padding: 4.5rem 0 3rem;
+    background:
+      radial-gradient(60rem 30rem at 85% -10%, var(--accent-soft), transparent 70%),
+      var(--bg);
+  }
+
+  .hero-grid {
+    display: grid;
+    gap: 3rem;
+    align-items: center;
+  }
+
+  @media (min-width: 56rem) {
+    .hero-grid {
+      grid-template-columns: 1.15fr 1fr;
+    }
+  }
+
+  .eyebrow {
+    display: inline-block;
+    padding: 0.2rem 0.75rem;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 600;
+    font-size: 0.85rem;
+  }
+
+  h1 {
+    font-size: clamp(2.2rem, 5vw, 3.4rem);
+    font-weight: 800;
+  }
+
+  .lead {
+    font-size: 1.15rem;
+    color: var(--text-muted);
+    max-width: 38rem;
+  }
+
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin: 1.75rem 0 1rem;
+  }
+
+  .small {
+    font-size: 0.9rem;
+  }
+
+  .chat {
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    padding: 1.5rem;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: 1.5rem;
+    box-shadow: var(--shadow);
+  }
+
+  .bubble {
+    max-width: 85%;
+    padding: 0.65rem 0.95rem;
+    border-radius: 1.1rem;
+    font-size: 0.95rem;
+  }
+
+  .bubble.in {
+    align-self: flex-end;
+    background: var(--accent);
+    color: var(--accent-contrast);
+    border-bottom-right-radius: 0.3rem;
+  }
+
+  .bubble.out {
+    align-self: flex-start;
+    background: var(--bg-muted);
+    border-bottom-left-radius: 0.3rem;
+  }
+
+  .chat figcaption {
+    font-size: 0.85rem;
+    text-align: center;
+  }
+
+  .section {
+    padding: 4rem 0;
+  }
+
+  .section.alt {
+    background: var(--bg-muted);
+  }
+
+  .section h2 {
+    font-size: clamp(1.6rem, 3vw, 2.2rem);
+  }
+
+  .section-lead {
+    max-width: 40rem;
+    margin-bottom: 2rem;
+  }
+
+  .steps,
+  .grid {
+    display: grid;
+    gap: 1.25rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .steps {
+    grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  }
+
+  .grid {
+    grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+  }
+
+  .grid.two {
+    grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr));
+  }
+
+  .step-number {
+    display: inline-grid;
+    place-items: center;
+    width: 2.25rem;
+    height: 2.25rem;
+    margin-bottom: 0.75rem;
+    border-radius: 50%;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 800;
+  }
+
+  .card h3,
+  .point h3 {
+    font-size: 1.1rem;
+    margin-top: 0.5rem;
+  }
+
+  .card p,
+  .point p {
+    margin: 0;
+  }
+
+  .point {
+    display: flex;
+    gap: 0.9rem;
+    align-items: flex-start;
+  }
+
+  .point svg {
+    flex: none;
+    margin-top: 0.5rem;
+    color: var(--success);
+  }
+
+  .oss {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1.5rem;
+  }
+
+  .oss > div {
+    flex: 1 1 24rem;
+  }
+
+  .oss p {
+    margin: 0;
+  }
+</style>

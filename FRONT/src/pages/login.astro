@@ -1,0 +1,238 @@
+---
+import Base from '../layouts/Base.astro';
+---
+
+<Base title="Sign in" noindex>
+  <div class="container narrow page">
+    <div class="card">
+      <h1>Sign in</h1>
+
+      <p class="alert alert-warning" data-session-notice role="status" hidden>
+        Your session has ended. Please sign in again.
+      </p>
+      <p class="alert alert-error" data-error role="alert"></p>
+
+      <form data-step="email" novalidate>
+        <p class="muted">We will email you a 6-digit code. No password needed.</p>
+        <div class="field">
+          <label for="email">Email</label>
+          <input
+            id="email"
+            name="email"
+            type="email"
+            autocomplete="email"
+            inputmode="email"
+            required
+            placeholder="you@example.com"
+          />
+        </div>
+
+        <details data-invite>
+          <summary>I have an invitation code</summary>
+          <div class="field">
+            <label for="invitation">Invitation code</label>
+            <input id="invitation" name="invitationCode" type="text" autocomplete="off" spellcheck="false" />
+            <p class="hint">Only needed the first time you sign in.</p>
+          </div>
+        </details>
+
+        <button class="btn btn-primary full" type="submit">Send code</button>
+      </form>
+
+      <form data-step="code" novalidate hidden>
+        <p class="alert alert-success" role="status" data-sent-notice></p>
+        <div class="field">
+          <label for="code">6-digit code</label>
+          <input
+            id="code"
+            name="code"
+            class="code-input"
+            type="text"
+            inputmode="numeric"
+            autocomplete="one-time-code"
+            pattern="[0-9]{6}"
+            maxlength="6"
+            required
+          />
+          <p class="hint">The code is valid for 10 minutes and works once.</p>
+        </div>
+        <button class="btn btn-primary full" type="submit">Verify and continue</button>
+        <div class="links">
+          <button class="link" type="button" data-resend>Send a new code</button>
+          <button class="link" type="button" data-change-email>Use a different email</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</Base>
+
+<script>
+  import { ApiError, api, describeError, errorMessage } from '../lib/api';
+  import type { Me } from '../lib/api';
+
+  const emailForm = document.querySelector<HTMLFormElement>('form[data-step="email"]')!;
+  const codeForm = document.querySelector<HTMLFormElement>('form[data-step="code"]')!;
+  const errorBox = document.querySelector<HTMLElement>('[data-error]')!;
+  const sentNotice = document.querySelector<HTMLElement>('[data-sent-notice]')!;
+  const emailInput = document.querySelector<HTMLInputElement>('#email')!;
+  const invitationInput = document.querySelector<HTMLInputElement>('#invitation')!;
+  const codeInput = document.querySelector<HTMLInputElement>('#code')!;
+  const params = new URLSearchParams(window.location.search);
+
+  if (params.get('reason') === 'session-ended') {
+    document.querySelector<HTMLElement>('[data-session-notice]')!.hidden = false;
+  }
+  if (params.has('invite')) {
+    document.querySelector<HTMLDetailsElement>('[data-invite]')!.open = true;
+  }
+
+  // Already signed in? Go straight to the panel.
+  api
+    .request<Me>('/api/me', { redirectOnUnauthorized: false })
+    .then(() => window.location.replace('/app'))
+    .catch(() => undefined);
+
+  let currentEmail = '';
+
+  function showError(message: string) {
+    errorBox.textContent = message;
+  }
+
+  function clearError() {
+    errorBox.textContent = '';
+  }
+
+  async function withBusy(form: HTMLFormElement, work: () => Promise<void>) {
+    const buttons = form.querySelectorAll<HTMLButtonElement>('button');
+    buttons.forEach((b) => (b.disabled = true));
+    try {
+      await work();
+    } finally {
+      buttons.forEach((b) => (b.disabled = false));
+    }
+  }
+
+  async function sendCode() {
+    await api.requestCode(currentEmail, invitationInput.value.trim() || undefined);
+    // Same message whether or not the address exists.
+    sentNotice.textContent = `If ${currentEmail} can sign in, a code is on its way. Check your inbox.`;
+    emailForm.hidden = true;
+    codeForm.hidden = false;
+    codeInput.value = '';
+    codeInput.focus();
+  }
+
+  emailForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    clearError();
+    const email = emailInput.value.trim();
+    if (!email || !emailInput.checkValidity()) {
+      showError(errorMessage('msnInvalidEmail'));
+      emailInput.focus();
+      return;
+    }
+    currentEmail = email;
+    void withBusy(emailForm, async () => {
+      try {
+        await sendCode();
+      } catch (error) {
+        showError(describeError(error));
+      }
+    });
+  });
+
+  codeForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    clearError();
+    const code = codeInput.value.replace(/\s+/g, '');
+    if (!/^\d{6}$/.test(code)) {
+      showError('Enter the 6-digit code from the email.');
+      codeInput.focus();
+      return;
+    }
+    void withBusy(codeForm, async () => {
+      try {
+        await api.verify(currentEmail, code);
+        window.location.assign('/app');
+      } catch (error) {
+        showError(
+          error instanceof ApiError && error.status === 401
+            ? errorMessage('msnInvalidCode')
+            : describeError(error),
+        );
+        codeInput.select();
+      }
+    });
+  });
+
+  codeInput.addEventListener('input', () => {
+    codeInput.value = codeInput.value.replace(/\D/g, '').slice(0, 6);
+  });
+
+  document.querySelector<HTMLButtonElement>('[data-resend]')!.addEventListener('click', () => {
+    clearError();
+    void withBusy(codeForm, async () => {
+      try {
+        await sendCode();
+      } catch (error) {
+        showError(describeError(error));
+      }
+    });
+  });
+
+  document.querySelector<HTMLButtonElement>('[data-change-email]')!.addEventListener('click', () => {
+    clearError();
+    codeForm.hidden = true;
+    emailForm.hidden = false;
+    emailInput.focus();
+  });
+</script>
+
+<style>
+  .page {
+    padding: 4rem 1.25rem;
+  }
+
+  h1 {
+    font-size: 1.75rem;
+  }
+
+  details {
+    margin-bottom: 1.25rem;
+  }
+
+  summary {
+    cursor: pointer;
+    color: var(--accent);
+    font-weight: 600;
+    margin-bottom: 0.75rem;
+  }
+
+  .full {
+    width: 100%;
+  }
+
+  .links {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin-top: 1rem;
+  }
+
+  .link {
+    padding: 0.25rem 0;
+    border: 0;
+    background: none;
+    color: var(--accent);
+    font: inherit;
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+    cursor: pointer;
+  }
+
+  .link:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+</style>
