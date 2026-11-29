@@ -40,12 +40,20 @@ public static class StaticSiteExtensions
     /// <summary>
     /// Each deploy replaces the previous build's /_astro files, so pages always revalidate (a cheap
     /// 304 when unchanged); /_astro files carry a content hash in their name and are kept a year.
+    /// /downloads (the packaged agent) always revalidates: the zip name only carries the version,
+    /// so a rebuild of the same version replaces its bytes, and a cached copy would then fail the
+    /// installer's SHA-256 check against the fresh agent.json.
     /// </summary>
     public static string CacheControlFor(string? path)
     {
         if (path is not null && path.StartsWith("/_astro/", StringComparison.Ordinal))
         {
             return "public, max-age=31536000, immutable";
+        }
+
+        if (path is not null && path.StartsWith("/downloads/", StringComparison.Ordinal))
+        {
+            return "no-cache";
         }
 
         return path is null || path.EndsWith(".html", StringComparison.OrdinalIgnoreCase)

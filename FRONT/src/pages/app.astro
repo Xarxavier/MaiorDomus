@@ -73,6 +73,15 @@ import Base from '../layouts/Base.astro';
             <button class="btn btn-secondary btn-small" type="button" data-token-copy>Copy</button>
           </div>
           <p class="muted small" data-token-copy-status role="status" aria-live="polite"></p>
+          <p class="muted small">
+            On Windows, this command installs the agent already configured with this token (it is
+            saved in your PowerShell history; the plain command below asks for the token instead):
+          </p>
+          <div class="secret">
+            <code data-token-install></code>
+            <button class="btn btn-secondary btn-small" type="button" data-token-install-copy>Copy</button>
+          </div>
+          <p class="muted small" data-token-install-copy-status role="status" aria-live="polite"></p>
         </div>
 
         <h3 class="list-title">Your tokens</h3>
@@ -83,13 +92,31 @@ import Base from '../layouts/Base.astro';
         <h2 id="agent-title">Install the agent</h2>
         <p class="muted">
           The agent runs on your computer and uses the Claude Code you already have installed and
-          signed in. Create a token above, then configure and start the agent:
+          signed in. Create a token above, then run this in PowerShell on Windows (no administrator
+          rights needed). It asks for the token, starts the agent at logon and adds the Maiordomus
+          plugin to Claude Code; run it again to update.
         </p>
-        <pre class="terminal" tabindex="0" aria-label="Agent setup commands"><code data-agent-commands></code></pre>
+        <div class="secret">
+          <code data-install-command></code>
+          <button class="btn btn-secondary btn-small" type="button" data-install-copy>Copy</button>
+        </div>
+        <p class="muted small" data-install-copy-status role="status" aria-live="polite"></p>
         <p class="muted small">
-          Run <code>maiordomus-agent doctor</code> to check your setup, and
-          <code>maiordomus-agent config path</code> to find the config file.
+          To remove it: <code data-uninstall-command></code>
         </p>
+
+        <details class="manual">
+          <summary>Manual install (Linux, macOS, or without the installer)</summary>
+          <p class="muted small">
+            Build or download <code>maiordomus-agent</code>, put it on your <code>PATH</code>, then
+            configure and start it:
+          </p>
+          <pre class="terminal" tabindex="0" aria-label="Agent setup commands"><code data-agent-commands></code></pre>
+          <p class="muted small">
+            Run <code>maiordomus-agent doctor</code> to check your setup, and
+            <code>maiordomus-agent config path</code> to find the config file.
+          </p>
+        </details>
       </section>
     </div>
   </div>
@@ -99,6 +126,7 @@ import Base from '../layouts/Base.astro';
   import { api, describeError } from '../lib/api';
   import type { Me, TokenSummary } from '../lib/api';
   import { formatDateTime, isSafeHttpsUrl } from '../lib/format';
+  import { installCommand, installCommandWithToken } from '../lib/install';
 
   const $ = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
 
@@ -116,6 +144,31 @@ import Base from '../layouts/Base.astro';
       `maiordomus-agent config set token ${tokenPlaceholder}`,
       'maiordomus-agent run',
     ].join('\n');
+  }
+
+  function renderInstallCommands() {
+    $('[data-install-command]').textContent = installCommand(window.location.origin);
+    $('[data-uninstall-command]').textContent =
+      `& ([scriptblock]::Create((irm ${window.location.origin}/install.ps1))) -Uninstall`;
+  }
+
+  /** Copies an element's text; falls back to selecting it when the clipboard API is unavailable. */
+  function wireCopy(buttonSelector: string, sourceSelector: string, statusSelector: string, what: string) {
+    $<HTMLButtonElement>(buttonSelector).addEventListener('click', async () => {
+      const source = $(sourceSelector);
+      const status = $(statusSelector);
+      try {
+        await navigator.clipboard.writeText(source.textContent ?? '');
+        status.textContent = 'Copied to the clipboard.';
+      } catch {
+        const range = document.createRange();
+        range.selectNodeContents(source);
+        const selection = window.getSelection();
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+        status.textContent = `Press Ctrl+C (or Cmd+C) to copy the selected ${what}.`;
+      }
+    });
   }
 
   function renderMe(me: Me) {
@@ -237,6 +290,8 @@ import Base from '../layouts/Base.astro';
       const created = await api.createToken(tokenName.value.trim());
       $('[data-token-value]').textContent = created.token;
       $('[data-token-copy-status]').textContent = '';
+      $('[data-token-install]').textContent = installCommandWithToken(window.location.origin, created.token);
+      $('[data-token-install-copy-status]').textContent = '';
       $('[data-token-created]').hidden = false;
       tokenPlaceholder = created.token;
       renderAgentCommands();
@@ -249,24 +304,13 @@ import Base from '../layouts/Base.astro';
     }
   });
 
-  $<HTMLButtonElement>('[data-token-copy]').addEventListener('click', async () => {
-    const value = $('[data-token-value]').textContent ?? '';
-    const status = $('[data-token-copy-status]');
-    try {
-      await navigator.clipboard.writeText(value);
-      status.textContent = 'Copied to the clipboard.';
-    } catch {
-      const range = document.createRange();
-      range.selectNodeContents($('[data-token-value]'));
-      const selection = window.getSelection();
-      selection?.removeAllRanges();
-      selection?.addRange(range);
-      status.textContent = 'Press Ctrl+C (or Cmd+C) to copy the selected token.';
-    }
-  });
+  wireCopy('[data-token-copy]', '[data-token-value]', '[data-token-copy-status]', 'token');
+  wireCopy('[data-token-install-copy]', '[data-token-install]', '[data-token-install-copy-status]', 'command');
+  wireCopy('[data-install-copy]', '[data-install-command]', '[data-install-copy-status]', 'command');
 
   // Start
   renderAgentCommands();
+  renderInstallCommands();
   (async () => {
     try {
       await refreshMe();
@@ -368,6 +412,15 @@ import Base from '../layouts/Base.astro';
 
   .link-result p {
     margin: 0;
+  }
+
+  .manual {
+    margin-top: 1.25rem;
+  }
+
+  .manual summary {
+    cursor: pointer;
+    font-weight: 600;
   }
 
 </style>

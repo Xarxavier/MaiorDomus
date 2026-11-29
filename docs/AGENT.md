@@ -8,17 +8,63 @@ The wire contract is in [ARCHITECTURE.md](ARCHITECTURE.md) ("Agent WebSocket" an
 
 Requirements:
 
-- [.NET 10 SDK](https://dotnet.microsoft.com/) (to build) or runtime (to run a published build).
 - Claude Code installed and logged in (`claude --version` works, and `claude -p "hi"` answers).
 - A personal access token created in the Maiordomus panel (shown once; starts with `mdt_`).
 
-Build a self-contained executable from the repository root:
+### Windows: one-line installer
+
+Every Maiordomus server publishes the agent build that matches it, plus an installer. In PowerShell (Windows PowerShell 5.1 or PowerShell 7, no administrator rights):
+
+```powershell
+irm https://maiordomus.example.com/install.ps1 | iex
+```
+
+The panel shows this command with your server filled in and, right after you create a token, a variant that passes it (`-Token`). Options need the script-block form:
+
+```powershell
+& ([scriptblock]::Create((irm https://maiordomus.example.com/install.ps1))) -NoAutostart -NoPlugin
+```
+
+| Option | Effect |
+|---|---|
+| `-Token <mdt_...>` | Configure this token. Without it the script asks for it with hidden input, unless a token is already configured. A token typed on the command line stays in your PowerShell history; prefer the prompt. |
+| `-WorkingDirectory <folder>` | Folder Claude runs in. Default `%USERPROFILE%\maiordomus-work`, applied when none is configured yet (an update keeps your setting). |
+| `-NoAutostart` | Do not start the agent at logon nor now. |
+| `-NoPlugin` | Do not add the Maiordomus plugin to Claude Code. |
+| `-Uninstall` | Remove the agent (see below). |
+
+What it does, in order:
+
+1. Downloads `/downloads/agent.json` from the same server (https only; plain http only for `localhost`), then the zip it names, and checks its SHA-256. A mismatch aborts before anything is changed.
+2. Stops a running agent, but only a `maiordomus-agent` process started from the install folder (with its process tree, so a Claude run in progress ends too).
+3. Extracts `maiordomus-agent.exe` (self-contained: no .NET needed), `hooks.example.json` and `README.txt` to `%LOCALAPPDATA%\Programs\maiordomus-agent`, and adds that folder once to your **user** `PATH`.
+4. Configures the agent through its own `config set` command: `serverUrl` (this server), `token`, `workingDirectory` (created if missing). The token is not written anywhere else.
+5. Runs `maiordomus-agent doctor` and reports problems without failing the install.
+6. Autostart (unless `-NoAutostart`): the value `MaiordomusAgent` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` runs `conhost.exe --headless "<install-dir>\maiordomus-agent.exe" run` at logon, which starts the console agent with no window at all (Windows 10 1809 or later). It is also started right away when a token is configured. A headless console shows no output: to watch the logs, stop it and run `maiordomus-agent run` in a terminal.
+7. Plugin (unless `-NoPlugin`, and only when `claude` is on `PATH` and the server sets `APP_REPOSITORY_URL`): `claude plugin marketplace add <repository>` and `claude plugin install maiordomus@maiordomus` (or `update` when already present).
+
+Running the command again updates the agent and the plugin and keeps your configuration. The script only changes the current user's profile and does not touch the execution policy. On failure it stops with an error (exit code 1 when run with `powershell -File`).
+
+To uninstall:
+
+```powershell
+& ([scriptblock]::Create((irm https://maiordomus.example.com/install.ps1))) -Uninstall
+```
+
+It stops the agent, removes the `Run` value, the install folder and the `PATH` entry, and asks before deleting the configuration folder (which holds the token) and the working directory. Revoke the token in the panel if you keep neither.
+
+### From source (any OS)
+
+Requires the [.NET 10 SDK](https://dotnet.microsoft.com/). From the repository root:
 
 ```sh
-dotnet publish BACK/Maiordomus.Agent -c Release -o <install-dir>
+dotnet publish BACK/Maiordomus.Agent -c Release -o <install-dir>                # needs the .NET 10 runtime to run
+dotnet publish BACK/Maiordomus.Agent -c Release -r linux-x64 -o <install-dir>   # self-contained single file (also osx-arm64, win-x64, ...)
 ```
 
 `<install-dir>` now contains `maiordomus-agent` (`maiordomus-agent.exe` on Windows) and `hooks.example.json`. Add `<install-dir>` to your `PATH` or call the executable by its full path.
+
+`scripts/package-agent.sh <out-dir>` builds the Windows package a server distributes (`maiordomus-agent-<version>-win-x64.zip` and `agent.json` with its SHA-256); CI runs it into the Host's `wwwroot/downloads`. The version is `<Version>` in `BACK/Maiordomus.Agent/Maiordomus.Agent.csproj`.
 
 ## Configure
 
@@ -90,7 +136,7 @@ The service runs as you, so it uses your Claude Code login.
 
 ### On Windows
 
-Claude Code's login belongs to your user account, so run the agent as your user, not as a system service:
+The one-line installer already starts the agent at logon. For a manual install, note that Claude Code's login belongs to your user account, so run the agent as your user, not as a system service:
 
 - **Task Scheduler** (recommended): create a task "At log on" for your user, action "Start a program" `<install-dir>\maiordomus-agent.exe` with argument `run`, and enable "If the task fails, restart every 1 minute".
 - `sc create` registers a service under LocalSystem by default, which has no Claude login; only use it with "Log on as" set to your own account.

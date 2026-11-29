@@ -9,6 +9,27 @@
         <InvariantGlobalization>true</InvariantGlobalization>
     </PropertyGroup>
 
+    <!--
+        Release packaging (scripts/package-agent.sh publishes with -r win-x64): one self-contained
+        executable, so the target machine needs no .NET install. Only applies when a runtime is
+        given, so plain builds and the test project stay framework-dependent. Trimming stays off:
+        the MCP SDK and System.Text.Json resolve types by reflection, which trimming would break.
+    -->
+    <PropertyGroup Condition="'$(RuntimeIdentifier)' != ''">
+        <SelfContained>true</SelfContained>
+        <PublishSingleFile>true</PublishSingleFile>
+        <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+        <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+        <PublishTrimmed>false</PublishTrimmed>
+        <DebugType>embedded</DebugType>
+        <!--
+            IL3000 (Assembly.Location is empty in a single-file app): its only use,
+            HooksServerCommand.ForCurrentProcess, reads it for "dotnet maiordomus-agent.dll"
+            launches; a single-file exe is its own process path and never takes that branch.
+        -->
+        <NoWarn>$(NoWarn);IL3000</NoWarn>
+    </PropertyGroup>
+
     <ItemGroup>
         <PackageReference Include="ModelContextProtocol" Version="2.4.0" />
     </ItemGroup>

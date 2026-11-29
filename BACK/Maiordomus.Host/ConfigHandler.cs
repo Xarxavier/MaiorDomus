@@ -23,6 +23,8 @@ public static class ConfigHandler
         // Bootstrap admin: may always request a sign-in code and is admin on every sign-in.
         ("ADMIN_EMAIL", "Auth:AdminEmail"),
         ("APP_PUBLIC_BASE_URL", "App:PublicBaseUrl"),
+        // Optional: repository whose marketplace the agent installer adds to Claude Code.
+        ("APP_REPOSITORY_URL", "App:RepositoryUrl"),
         // Outgoing mail for sign-in codes; without SMTP_HOST, Development logs the code instead.
         ("SMTP_HOST", "Smtp:Host"),
         ("SMTP_PORT", "Smtp:Port"),

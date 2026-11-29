@@ -13,6 +13,8 @@ public static class MapEndpoints
     public static WebApplication MapApiEndpoints(this WebApplication app)
     {
         app.MapHealth();
+        // Outside /api: users paste "irm <server>/install.ps1 | iex", so the path stays short.
+        app.MapAgentInstallScript();
 
         var api = app.MapGroup("/api");
         api.MapAuth();

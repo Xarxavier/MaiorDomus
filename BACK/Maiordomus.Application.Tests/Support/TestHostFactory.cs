@@ -46,12 +46,20 @@ public sealed class TestHostFactory : WebApplicationFactory<Program>
     /// <summary>False simulates a database the host cannot reach.</summary>
     public bool DatabaseReachable { get; set; } = true;
 
+    /// <summary>Static files folder; null keeps the Host's own wwwroot (absent unless CI copied the site there).</summary>
+    public string? WebRoot { get; set; }
+
     /// <summary>Last-word service overrides (fakes of external systems), applied after the app's own registrations.</summary>
     public Action<IServiceCollection>? TestServices { get; set; }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment(EnvironmentName);
+        if (WebRoot is not null)
+        {
+            builder.UseWebRoot(WebRoot);
+        }
+
         // On Windows the default host also logs warnings to the Windows Event Log; hundreds of
         // test hosts would flood it. Tests assert on behavior, not on log output.
         builder.ConfigureLogging(logging => logging.ClearProviders());

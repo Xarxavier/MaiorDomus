@@ -9,6 +9,18 @@ Open-source personal assistant that lets you drive **your own** Claude Code from
 - **Server** — a multi-tenant web app (.NET + Astro + PostgreSQL) that stores each user's data, serves the landing page and user panel, exposes `/api` and an MCP endpoint, and runs the Telegram bot. It never runs Claude and never sees Claude credentials.
 - **Agent** — a small worker you run on your own machine. It connects out to the server, receives your messages and runs them through your locally installed, logged-in Claude Code.
 
+## Quick start
+
+1. Sign in to your Maiordomus server's panel and create a personal access token.
+2. On Windows, with Claude Code installed and logged in, run in PowerShell (the panel shows it with your server filled in):
+
+   ```powershell
+   irm https://maiordomus.example.com/install.ps1 | iex
+   ```
+
+   It installs the agent, asks for the token, starts the agent at logon and adds the Maiordomus plugin to Claude Code. Run it again to update. Other systems and details: [docs/AGENT.md](docs/AGENT.md).
+3. Link Telegram from the panel and start chatting.
+
 ## Development
 
 Requirements: .NET SDK 10, Node 24 (frontend), PostgreSQL (optional for local runs). Frontend: `cd FRONT && npm install && npm run dev` (proxies `/api` to the host). Agent: see [docs/AGENT.md](docs/AGENT.md). Server: see [infra/README.md](infra/README.md).

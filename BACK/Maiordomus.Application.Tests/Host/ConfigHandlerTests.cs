@@ -54,6 +54,7 @@ public class ConfigHandlerTests
     [Theory]
     [InlineData("ADMIN_EMAIL", "Auth:AdminEmail", "admin@example.com")]
     [InlineData("APP_PUBLIC_BASE_URL", "App:PublicBaseUrl", "https://maiordomus.example.com")]
+    [InlineData("APP_REPOSITORY_URL", "App:RepositoryUrl", "https://github.com/OWNER/REPO.git")]
     [InlineData("SMTP_HOST", "Smtp:Host", "smtp.example.com")]
     [InlineData("SMTP_PORT", "Smtp:Port", "465")]
     [InlineData("SMTP_USER", "Smtp:User", "mailer@example.com")]

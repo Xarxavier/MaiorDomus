@@ -21,6 +21,12 @@ Generic templates for running the server on a Linux VPS with systemd, nginx and 
 
 The app migrates its schema at startup and exposes `/health/live` (process up) and `/health` (database reachable).
 
+## Agent installer
+
+The server distributes the Windows agent: CI runs `scripts/package-agent.sh` into `wwwroot/downloads` (`agent.json` plus the versioned zip), and `GET /install.ps1` serves the installer with `APP_PUBLIC_BASE_URL` filled in (the request origin when it is unset or not a plain http(s) URL), so users run `irm https://<your domain>/install.ps1 | iex`. Without `downloads/agent.json` (a build without that step) the script stops with a clear message.
+
+Optional `APP_REPOSITORY_URL` (for example `https://github.com/OWNER/REPO.git`, https only) is the repository whose Claude Code marketplace the installer adds, so a fork can ship its own plugin. When unset, the installer skips the plugin step.
+
 ## Telegram
 
 Create a bot with @BotFather, put its token in `TELEGRAM_BOT_TOKEN`, restart. The bot uses long polling, so no webhook or extra port is needed.

@@ -1,5 +1,5 @@
-# Example CI for Azure Pipelines: builds the Astro site into the .NET host, runs the tests and
-# publishes the "web" artifact. A release then unzips it on the server and runs deploy.sh.
+# Example CI for Azure Pipelines: builds the Astro site and the Windows agent package into the
+# .NET host, runs the tests and publishes the "web" artifact. A release then unzips it on the server and runs deploy.sh.
 # No pool here on purpose: the pipeline definition's default agent pool is used, so no
 # organization-specific name lives in this public repository.
 
@@ -33,6 +33,11 @@ steps:
       rm -rf BACK/Maiordomus.Host/wwwroot
       cp -r FRONT/dist BACK/Maiordomus.Host/wwwroot
     displayName: Copy site into Host wwwroot
+
+  # The server distributes the Windows agent itself (/downloads, used by /install.ps1), so every
+  # instance installs the agent build that matches it.
+  - bash: bash scripts/package-agent.sh BACK/Maiordomus.Host/wwwroot/downloads
+    displayName: Package Windows agent into Host wwwroot
 
   - script: dotnet test
     displayName: BACK tests
