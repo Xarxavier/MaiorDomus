@@ -37,6 +37,8 @@ internal static class AgentEndpoints
 
     public static Uri Mcp(string serverUrl) => Combine(serverUrl, "api/mcp");
 
+    public static Uri Notify(string serverUrl) => Combine(serverUrl, "api/notify");
+
     public static Uri HealthLive(string serverUrl) => Combine(serverUrl, "health/live");
 
     private static Uri Combine(string serverUrl, string relative)

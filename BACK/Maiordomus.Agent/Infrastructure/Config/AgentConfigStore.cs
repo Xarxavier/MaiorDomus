@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Maiordomus.Agent.Infrastructure.Bridge;
 using Maiordomus.Agent.Infrastructure.Connection;
 
 namespace Maiordomus.Agent.Infrastructure.Config;
@@ -10,7 +11,7 @@ internal sealed class AgentConfigStore(string directory)
     public const string FileName = "maiordomus-agent.json";
     public const string HooksFileName = "hooks.json";
 
-    public static readonly IReadOnlyList<string> Keys = ["serverUrl", "token", "claudePath", "workingDirectory", "model"];
+    public static readonly IReadOnlyList<string> Keys = ["serverUrl", "token", "claudePath", "workingDirectory", "model", "agentName"];
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
@@ -45,7 +46,8 @@ internal sealed class AgentConfigStore(string directory)
                 Blank(file.Token),
                 Blank(file.ClaudePath) ?? AgentConfig.DefaultClaudePath,
                 Blank(file.WorkingDirectory),
-                Blank(file.Model));
+                Blank(file.Model),
+                Blank(file.AgentName));
         }
         catch (JsonException ex)
         {
@@ -66,6 +68,9 @@ internal sealed class AgentConfigStore(string directory)
             "claudePath" => config with { ClaudePath = trimmed ?? AgentConfig.DefaultClaudePath },
             "workingDirectory" => config with { WorkingDirectory = trimmed },
             "model" => config with { Model = trimmed },
+            "agentName" when trimmed is not null && !BridgeRules.IsValidMachineName(trimmed) =>
+                throw new AgentConfigException("agentName must be 1-64 characters of A-Z a-z 0-9 . _ - (it names this machine in chat)."),
+            "agentName" => config with { AgentName = trimmed },
             _ => throw new AgentConfigException($"Unknown key '{key}'. Valid keys: {string.Join(", ", Keys)}."),
         };
 
@@ -82,6 +87,7 @@ internal sealed class AgentConfigStore(string directory)
             ClaudePath = config.ClaudePath,
             WorkingDirectory = config.WorkingDirectory,
             Model = config.Model,
+            AgentName = config.AgentName,
         };
 
         // Write then move so a crash never leaves a half-written file holding the token.
@@ -97,6 +103,7 @@ internal sealed class AgentConfigStore(string directory)
         yield return $"claudePath: {config.ClaudePath}";
         yield return $"workingDirectory: {config.WorkingDirectory ?? "(not set)"}";
         yield return $"model: {config.Model ?? "(not set)"}";
+        yield return $"agentName: {config.AgentName ?? $"(not set, using {MachineName(config)})"}";
     }
 
     /// <summary>Keeps the public <c>mdt_</c> prefix and last four characters so users can tell tokens apart.</summary>
@@ -106,6 +113,12 @@ internal sealed class AgentConfigStore(string directory)
         { Length: <= 8 } => "****",
         _ => $"{token[..4]}****{token[^4..]}",
     };
+
+    /// <summary>
+    /// The name this agent reports to the server, which tells the user's machines apart: <c>agentName</c>,
+    /// else the computer name reduced to the characters the server accepts.
+    /// </summary>
+    public static string MachineName(AgentConfig config) => config.AgentName ?? BridgeRules.ToMachineName(Environment.MachineName);
 
     public static IReadOnlyList<string> MissingRequired(AgentConfig config)
     {
@@ -141,5 +154,7 @@ internal sealed class AgentConfigStore(string directory)
         public string? WorkingDirectory { get; set; }
 
         public string? Model { get; set; }
+
+        public string? AgentName { get; set; }
     }
 }

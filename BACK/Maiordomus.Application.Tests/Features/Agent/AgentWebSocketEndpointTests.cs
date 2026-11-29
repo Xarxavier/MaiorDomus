@@ -103,6 +103,40 @@ public class AgentWebSocketEndpointTests
     }
 
     [Fact]
+    public async Task Agents_of_two_machines_stay_connected_and_the_machine_header_names_them()
+    {
+        using var factory = new TestHostFactory();
+        var token = await TokenAsync(factory, "ana@example.com");
+        Guid userId;
+        await using (var db = factory.Db())
+        {
+            userId = db.Set<User>().Single(u => u.Email == "ana@example.com").Id;
+        }
+
+        async Task<WebSocket> ConnectAsMachineAsync(string machine)
+        {
+            var client = factory.Server.CreateWebSocketClient();
+            client.ConfigureRequest = request =>
+            {
+                request.Headers.Authorization = $"Bearer {token}";
+                request.Headers[AgentHub.MachineHeader] = machine;
+            };
+            var socket = await client.ConnectAsync(new Uri(factory.Server.BaseAddress, "api/agent/ws"), Ct);
+            await SendAsync(socket, new { type = "hello", agentVersion = "0.2.0", claudeVersion = "2", machine });
+            return socket;
+        }
+
+        using var desk = await ConnectAsMachineAsync("desk");
+        using var laptop = await ConnectAsMachineAsync("laptop");
+        var relay = factory.Services.GetRequiredService<IAgentRelay>();
+        await WaitUntilAsync(() => relay.GetMachines(userId).Count(m => m.Online) == 2);
+
+        Assert.Equal(["desk", "laptop"], relay.GetMachines(userId).Where(m => m.Online).Select(m => m.Name));
+        Assert.Equal(WebSocketState.Open, desk.State);
+        Assert.Equal(WebSocketState.Open, laptop.State);
+    }
+
+    [Fact]
     public async Task A_bad_token_is_rejected_with_401()
     {
         using var factory = new TestHostFactory();

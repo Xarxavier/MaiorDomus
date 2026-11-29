@@ -68,6 +68,13 @@ Error codes: `unknown_tab`, `remote_disabled`, `no_claude`, `busy` (Claude is `w
 | `turn_finished` | `tabId`, `title`, `durationMs`, `text` (last assistant text, ≤ 16 000 chars) | A Claude turn ends (`working` → `idle`), for every tab, focused or not |
 | `needs_you` | `tabId`, `title`, `reason`, `options` (optional list of `{ "choice":"1", "label":"Yes" }`) | Claude starts waiting for the user |
 
+## Agent behavior
+
+- The agent rescans `<bridges dir>` on every change it sees and every 5 seconds, so a terminal that starts, restarts on a new port or exits is picked up without restarting the agent.
+- After hello it sends `list`, then relies on `tabs` events. It forwards only `tabId`, `title`, `focused`, `remote`, `claude.state` and `claude.reason`; `cwd` and `sessionId` stay on the machine.
+- A request without a response within 10 seconds is reported to the server as `timeout`.
+- `turn_finished` already reaches the user's chat; a terminal should not also call `maiordomus-agent notify` for the same turn.
+
 ## Security
 
 - Loopback only, per-process random token, discovery file readable only by the user: other OS users and remote hosts cannot connect.

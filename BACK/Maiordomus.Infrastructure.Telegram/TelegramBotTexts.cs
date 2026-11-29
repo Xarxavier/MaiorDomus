@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.Text;
 using Maiordomus.Application.Common.Abstractions;
+using Maiordomus.Application.Common.Workspace;
 
 namespace Maiordomus.Infrastructure.Telegram;
 
@@ -16,10 +18,30 @@ public static class TelegramBotTexts
 
     public const string OnlyText = "I can only read text messages for now.";
 
+    public const string WorkUnavailable = "Work mode needs a terminal with the Maiordomus bridge on one of your PCs, and none is online.";
+
+    public const string AssistantMode = "🏠 Assistant mode: your messages go to the assistant (finances, notes, reminders, memory).";
+
+    public const string PickTab = "Pick a tab first: /tabs or the dashboard buttons (/panel).";
+
+    public const string TextTooLongForTerminal = "That message is too long for a terminal (16 000 characters at most).";
+
+    public const string UnknownPc = "I don't know that PC. /pcs lists yours.";
+
+    public const string UnknownTab = "I don't know that tab. /tabs lists the tabs of the selected PC.";
+
+    public const string UnknownButton = "That button is no longer valid. /panel shows a fresh dashboard.";
+
     public const string Help =
-        "Send any text and your agent answers it.\n" +
+        "Send any text: in Assistant mode your agent answers it; in Work mode it is typed into the selected terminal tab.\n" +
+        "/panel - live dashboard with buttons\n" +
+        "/pcs - your PCs, /pc <name> - select one\n" +
+        "/tabs - terminal tabs, /tab <number|title> - select one\n" +
+        "/work - Work mode (drive a terminal tab)\n" +
+        "/home - Assistant mode\n" +
+        "/clear - clear the selected tab (Work) or start a fresh conversation (Assistant)\n" +
         "/new - start a fresh conversation\n" +
-        "/status - is your agent online?\n" +
+        "/status - are your agents online?\n" +
         "/help - this message";
 
     public static string NotLinked(string? publicBaseUrl) =>
@@ -38,8 +60,30 @@ public static class TelegramBotTexts
             ? presence.AgentVersion is { Length: > 0 } version ? $"Your agent is online (version {version})." : "Your agent is online."
             : "Your agent is offline.";
         var seen = presence.LastSeenAt is { } lastSeen
-            ? $" Last seen {lastSeen.UtcDateTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)} UTC."
+            ? $" Last seen {Time(lastSeen)} UTC."
             : " It has not connected since the server started.";
         return state + seen;
     }
+
+    /// <summary>The overall line, then one line per machine when the user has more than the unnamed default one.</summary>
+    public static string Status(AgentPresence presence, IReadOnlyList<MachinePresence> machines)
+    {
+        var text = new StringBuilder(Status(presence));
+        if (machines is [{ Name: BridgeRules.DefaultMachine, BridgeAvailable: false }] or [])
+        {
+            return text.ToString();
+        }
+
+        foreach (var machine in machines)
+        {
+            text.Append('\n').Append(machine.Online ? "🟢 " : "⚪ ").Append(machine.Name)
+                .Append(machine.Online ? " online" : $" offline since {Time(machine.LastSeenAt)} UTC")
+                .Append(machine.AgentVersion is { Length: > 0 } version ? $", agent {version}" : string.Empty)
+                .Append(machine.BridgeAvailable ? $", terminal with {machine.Tabs.Count} tab(s)" : string.Empty);
+        }
+
+        return text.ToString();
+    }
+
+    private static string Time(DateTimeOffset at) => at.UtcDateTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
 }

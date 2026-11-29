@@ -75,6 +75,7 @@ maiordomus-agent config set token mdt_<your-token>
 maiordomus-agent config set workingDirectory <folder Claude runs in>
 maiordomus-agent config set claudePath claude                  # optional, default "claude"
 maiordomus-agent config set model sonnet                       # optional; empty value clears it
+maiordomus-agent config set agentName desk                     # optional; how this PC is called in chat
 maiordomus-agent config show                                   # token is masked
 maiordomus-agent doctor                                        # checks config, Claude, server
 ```
@@ -82,6 +83,8 @@ maiordomus-agent doctor                                        # checks config, 
 `serverUrl` must use `https://`: the token is sent as a bearer header on every request (the WebSocket upgrade and each MCP call), so plain `http://` would expose it. `config set serverUrl`, `run` and `doctor` refuse `http://` unless the host is `localhost`, `127.0.0.1` or `[::1]` (local development against a server on the same machine).
 
 The config file is `maiordomus-agent.json` in the per-user application data folder (`<AppData>/maiordomus` on Windows, `~/.config/maiordomus` on Linux and macOS). Set the environment variable `MAIORDOMUS_AGENT_CONFIG_DIR` to use another folder. The file holds your token: on Linux and macOS it is created readable only by you.
+
+`agentName` names this machine in chat (`/pcs`, `/pc <name>`, the dashboard), so you can run the agent on several PCs with the same token or one token each: 1-64 characters of `A-Z a-z 0-9 . _ -`. Without it the agent uses the computer name with other characters turned into `-`. Two agents with the same name replace each other on the server; give each PC its own.
 
 `workingDirectory` is the folder Claude Code starts in. Use an empty folder dedicated to the agent; Claude can read files there.
 
@@ -106,6 +109,18 @@ claude -p --output-format json [--resume <sessionId>] --mcp-config <temp file> -
 - `--strict-mcp-config` ignores your other MCP servers; `--permission-mode dontAsk` denies every tool that would ask for approval (Bash, file edits, web access), so Claude only acts through the two MCP servers. Tools that need no approval in Claude Code (such as reading files inside `workingDirectory`) remain available.
 - The prompt text is passed after `--` as a single argument, so chat text can never be read as a CLI option.
 - A run that exceeds 10 minutes is killed (whole process tree) and answered with `msnAgentClaudeTimeout`. A run whose output passes 256 KiB (262 144 characters) is killed the same way and answered with `msnAgentClaudeOutputTooLarge`, so a runaway run never fills memory or sends a giant frame. Any other failure is answered with `msnAgentClaudeFailed`.
+
+### Terminal tabs (Work mode)
+
+If you use a terminal that implements the [terminal bridge](TERMINAL-BRIDGE.md), `run` also drives its tabs from chat: no configuration needed. The agent watches the bridges directory (`%LOCALAPPDATA%\maiordomus\bridges` on Windows, `${XDG_STATE_HOME:-~/.local/state}/maiordomus/bridges` elsewhere; `MAIORDOMUS_BRIDGES_DIR` overrides it), connects over `127.0.0.1` to every terminal whose process is running (files of dead processes are deleted), and reconnects when a terminal restarts. It forwards the tab list (title, state, focus, remote flag; never the working directory), finished turns and waiting prompts to the server, and types into a tab only what the server sends for it: text, `/clear`, a prompt answer or a focus request. A tab whose `remote` flag is off refuses all of them. The bridge token is never logged.
+
+### Notifications
+
+```sh
+maiordomus-agent notify "Build finished"
+```
+
+Sends `🔔 Build finished` to your linked chat through `POST /api/notify` with the configured token. At most 1000 characters and 30 notifications per hour. Exit code 0 when delivered, 1 otherwise (no linked chat, rate limited, refused or unreachable), 2 when `serverUrl` or `token` is missing. Use it from build scripts or tools; a terminal on the bridge does not need it for finished Claude turns, which already notify.
 
 ### As a Linux service (systemd user unit)
 

@@ -1,0 +1,188 @@
+using System.Globalization;
+using System.Text;
+using Maiordomus.Application.Common.Entities;
+using Maiordomus.Application.Common.Workspace;
+using Maiordomus.Application.Features.Workspace;
+
+namespace Maiordomus.Infrastructure.Telegram;
+
+/// <summary>
+/// Renders the live dashboard (one pinned message per user, edited in place) and the bot's other
+/// workspace messages. Pure functions of the resolved <see cref="WorkspaceView"/>, so what the user sees
+/// is tested without Telegram. Plain text: titles come from the user's terminal and are never parsed.
+/// </summary>
+public static class TelegramDashboard
+{
+    public const string WorkButton = "🛠️ Trabajo";
+    public const string HomeButton = "🏠 Asistente";
+    public const string ClearButton = "🧹 Clear";
+    public const string RefreshButton = "🔄";
+    public const string GoToButton = "▶ Ir a esta pestaña";
+    public const string EscapeButton = "✖ Esc";
+
+    private const int MachinesPerRow = 3;
+    private const int TabsPerRow = 2;
+    private const int OptionsPerRow = 3;
+    private const int MaxButtonTitle = 24;
+
+    public static string StateIcon(BridgeTabState state) => state switch
+    {
+        BridgeTabState.Working => "⏳",
+        BridgeTabState.Idle => "✅",
+        BridgeTabState.Waiting => "❗",
+        _ => "💤",
+    };
+
+    public static (string Text, TelegramKeyboard Keyboard) Render(WorkspaceView view) => (Text(view), Keyboard(view));
+
+    public static string Text(WorkspaceView view)
+    {
+        var text = new StringBuilder();
+        text.Append("🖥️ Maiordomus · ").AppendLine(view.Mode == WorkspaceMode.Work ? "🛠️ Work mode" : "🏠 Assistant mode");
+        if (view.Machines.Count == 0)
+        {
+            text.Append("No agent has connected yet. Install it from your Maiordomus panel.");
+            return text.ToString();
+        }
+
+        text.AppendLine().AppendLine("PCs:");
+        foreach (var machine in view.Machines)
+        {
+            text.Append(Selected(view.Machine?.Name == machine.Name))
+                .Append(machine.Online ? "🟢 " : "⚪ ")
+                .Append(machine.Name)
+                .AppendLine(machine.Online ? machine.BridgeAvailable ? " (terminal)" : string.Empty : " (offline)");
+        }
+
+        if (view.Machine is { BridgeAvailable: true } current)
+        {
+            text.AppendLine().Append("Tabs on ").Append(current.Name).AppendLine(":");
+            if (current.Tabs.Count == 0)
+            {
+                text.AppendLine("(no tabs)");
+            }
+
+            foreach (var tab in current.Tabs)
+            {
+                text.Append(Selected(view.Tab?.TabId == tab.TabId)).Append(StateIcon(tab.State)).Append(' ').Append(TitleOf(tab));
+                if (tab.State == BridgeTabState.Waiting && tab.Reason is { Length: > 0 } reason)
+                {
+                    text.Append(": ").Append(reason);
+                }
+
+                if (!tab.Remote)
+                {
+                    text.Append(" (remote off)");
+                }
+
+                text.AppendLine();
+            }
+        }
+
+        text.AppendLine().Append(view.Mode switch
+        {
+            WorkspaceMode.Work when view.Machine is not { Online: true } => "Your terminal PC is offline. 🏠 Asistente switches back to the assistant.",
+            WorkspaceMode.Work when view.Tab is null => "Pick a tab: your messages will be typed into it.",
+            WorkspaceMode.Work => $"Your messages are typed into {TitleOf(view.Tab!)}.",
+            _ => "Your messages go to the assistant: finances, notes, reminders, memory.",
+        });
+        return text.ToString();
+    }
+
+    public static TelegramKeyboard Keyboard(WorkspaceView view)
+    {
+        var rows = new List<IReadOnlyList<TelegramButton>>();
+        foreach (var chunk in view.Machines.Chunk(MachinesPerRow))
+        {
+            rows.Add([.. chunk.Select(m => new TelegramButton(
+                $"{Selected(view.Machine?.Name == m.Name)}{(m.Online ? "🟢" : "⚪")} {m.Name}", TelegramCallbacks.SelectMachine(m.Name)))]);
+        }
+
+        if (view.Machine is { BridgeAvailable: true } current)
+        {
+            foreach (var chunk in current.Tabs.Chunk(TabsPerRow))
+            {
+                rows.Add([.. chunk.Select(t => new TelegramButton(
+                    $"{Selected(view.Tab?.TabId == t.TabId)}{StateIcon(t.State)} {BridgeRules.Clean(TitleOf(t), MaxButtonTitle)}", TelegramCallbacks.SelectTab(t.TabId)))]);
+            }
+        }
+
+        var actions = new List<TelegramButton>();
+        if (view.Mode == WorkspaceMode.Work)
+        {
+            actions.Add(new TelegramButton(HomeButton, TelegramCallbacks.Home));
+        }
+        else if (view.WorkAvailable)
+        {
+            actions.Add(new TelegramButton(WorkButton, TelegramCallbacks.Work));
+        }
+
+        actions.Add(new TelegramButton(ClearButton, TelegramCallbacks.Clear));
+        actions.Add(new TelegramButton(RefreshButton, TelegramCallbacks.Refresh));
+        rows.Add(actions);
+        return new TelegramKeyboard(rows);
+    }
+
+    /// <summary>Header of a finished turn; the assistant text follows it.</summary>
+    public static string TurnFinished(BridgeTurnFinished turn)
+    {
+        var header = $"✅ {turn.Machine} · {TitleOr(turn.Title, turn.TabId)} ({Duration(turn.DurationMs)})";
+        return string.IsNullOrWhiteSpace(turn.Text) ? header : $"{header}\n\n{turn.Text}";
+    }
+
+    public static string NeedsYou(BridgeNeedsYou request) =>
+        $"❗ {request.Machine} · {TitleOr(request.Title, request.TabId)} needs you" +
+        (string.IsNullOrWhiteSpace(request.Reason) ? "." : $": {request.Reason}");
+
+    /// <summary>Option buttons answer the prompt; Esc is always offered so the user can back out.</summary>
+    public static TelegramKeyboard NeedsYouKeyboard(BridgeNeedsYou request, bool selected)
+    {
+        var rows = new List<IReadOnlyList<TelegramButton>>();
+        var options = request.Options.Where(o => o.Choice != BridgeRules.EscapeChoice).ToList();
+        foreach (var chunk in options.Chunk(OptionsPerRow))
+        {
+            rows.Add([.. chunk.Select(o => new TelegramButton(o.Label, TelegramCallbacks.Answer(request.Machine, request.TabId, o.Choice)))]);
+        }
+
+        var last = new List<TelegramButton> { new(EscapeButton, TelegramCallbacks.Answer(request.Machine, request.TabId, BridgeRules.EscapeChoice)) };
+        if (!selected)
+        {
+            last.Add(new TelegramButton(GoToButton, TelegramCallbacks.GoTo(request.Machine, request.TabId)));
+        }
+
+        rows.Add(last);
+        return new TelegramKeyboard(rows);
+    }
+
+    public static TelegramKeyboard GoToKeyboard(string machine, string tabId) =>
+        new([[new TelegramButton(GoToButton, TelegramCallbacks.GoTo(machine, tabId))]]);
+
+    public static string CommandFailed(BridgeCommandFailed failure) =>
+        $"⚠️ {failure.Machine}: " + failure.Error switch
+        {
+            "unknown_tab" => "that tab is gone. /tabs shows the current ones.",
+            "remote_disabled" => "remote control is turned off for that tab in the terminal.",
+            "no_claude" => "no Claude runs in that tab.",
+            "busy" => "Claude is busy in that tab; try again when it finishes.",
+            "invalid" => "the terminal refused that request.",
+            "bridge_unavailable" => "the terminal of that tab is not reachable.",
+            "timeout" => "the terminal did not answer.",
+            _ => "the terminal could not do that.",
+        };
+
+    public static string Duration(long milliseconds)
+    {
+        var duration = TimeSpan.FromMilliseconds(milliseconds);
+        return duration.TotalHours >= 1
+            ? string.Create(CultureInfo.InvariantCulture, $"{(int)duration.TotalHours}h {duration.Minutes:00}m")
+            : duration.TotalMinutes >= 1
+                ? string.Create(CultureInfo.InvariantCulture, $"{duration.Minutes}m {duration.Seconds:00}s")
+                : string.Create(CultureInfo.InvariantCulture, $"{duration.Seconds}s");
+    }
+
+    public static string TitleOf(BridgeTab tab) => TitleOr(tab.Title, tab.TabId);
+
+    private static string TitleOr(string title, string tabId) => string.IsNullOrWhiteSpace(title) ? tabId : title;
+
+    private static string Selected(bool selected) => selected ? "▶ " : string.Empty;
+}

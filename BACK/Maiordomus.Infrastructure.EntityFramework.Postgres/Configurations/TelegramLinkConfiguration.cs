@@ -14,5 +14,6 @@ public sealed class TelegramLinkConfiguration : IEntityTypeConfiguration<Telegra
         builder.Property(l => l.ChatId).HasColumnName("chat_id");
         builder.HasIndex(l => l.ChatId).IsUnique();
         builder.Property(l => l.LinkedAt).HasColumnName("linked_at");
+        builder.Property(l => l.DashboardMessageId).HasColumnName("dashboard_message_id");
     }
 }

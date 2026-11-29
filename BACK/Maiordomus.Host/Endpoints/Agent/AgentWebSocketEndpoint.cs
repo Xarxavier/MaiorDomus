@@ -30,7 +30,9 @@ public static class AgentWebSocketEndpoint
                 using var socket = new WebSocketAgentSocket(webSocket);
                 using var stop = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, lifetime.ApplicationStopping);
 
-                await hub.ConnectAsync(userId, tokenId, socket, stop.Token);
+                // The name only tells this user's machines apart; an invalid one counts as "default".
+                var machine = context.Request.Headers[AgentHub.MachineHeader].ToString();
+                await hub.ConnectAsync(userId, tokenId, string.IsNullOrEmpty(machine) ? null : machine, socket, stop.Token);
                 try
                 {
                     await foreach (var frame in socket.ReceiveAsync(stop.Token))

@@ -1,0 +1,290 @@
+using Maiordomus.Agent.Infrastructure.Bridge;
+using Maiordomus.Agent.Protocol;
+using Maiordomus.Agent.Tests.Support;
+
+namespace Maiordomus.Agent.Tests.Infrastructure.Bridge;
+
+public sealed class BridgeManagerTests : IAsyncDisposable
+{
+    private const int AlivePid = 4242;
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "maiordomus-bridge-tests-" + Guid.NewGuid().ToString("N"));
+    private readonly FakeAgentConnection _server = new();
+    private readonly List<FakeBridgeServer> _bridges = [];
+    private readonly HashSet<int> _alive = [AlivePid, AlivePid + 1];
+    private readonly BridgeManager _manager;
+
+    public BridgeManagerTests()
+    {
+        _manager = new BridgeManager(_dir, "desk", pid => _alive.Contains(pid));
+    }
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private FakeBridgeServer Bridge(params object[] tabs)
+    {
+        var bridge = new FakeBridgeServer("token-" + Guid.NewGuid().ToString("N"), tabs);
+        _bridges.Add(bridge);
+        return bridge;
+    }
+
+    private async Task<T> WaitForSentAsync<T>(Func<T, bool>? predicate = null) where T : AgentFrame
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (DateTime.UtcNow < deadline)
+        {
+            lock (_server.Sent)
+            {
+                if (_server.Sent.OfType<T>().LastOrDefault(f => predicate?.Invoke(f) ?? true) is { } frame)
+                {
+                    return frame;
+                }
+            }
+
+            await Task.Delay(10, Ct);
+        }
+
+        throw new TimeoutException($"No {typeof(T).Name} was sent.");
+    }
+
+    [Fact]
+    public async Task A_discovered_bridge_is_connected_with_its_token_and_its_tabs_reach_the_server()
+    {
+        var bridge = Bridge(FakeBridgeServer.Tab("1-1", "api", "working"), FakeBridgeServer.Tab("bad id!", "dropped"));
+        bridge.WriteDiscoveryFile(_dir, AlivePid);
+        await _manager.AttachAsync(_server, Ct);
+
+        await _manager.ScanAsync(Ct);
+
+        var tabs = await WaitForSentAsync<BridgeTabsFrame>(f => f.Tabs.Count > 0);
+        Assert.Equal("desk", tabs.Machine);
+        Assert.Equal(1, tabs.Bridges);
+        var tab = Assert.Single(tabs.Tabs);
+        Assert.Equal(new TerminalTab("1-1", "api", "working", false, true, null), tab);
+        Assert.Equal(1, bridge.Hellos);
+    }
+
+    [Fact]
+    public async Task A_wrong_token_is_rejected_by_the_bridge_and_nothing_is_published()
+    {
+        var bridge = Bridge(FakeBridgeServer.Tab("1-1"));
+        bridge.WriteDiscoveryFile(_dir, AlivePid, token: "stale");
+        await _manager.AttachAsync(_server, Ct);
+
+        await _manager.ScanAsync(Ct);
+
+        Assert.Equal(1, bridge.RejectedHellos);
+        Assert.Equal(0, _manager.ConnectedBridges);
+        Assert.Empty(_server.Sent);
+    }
+
+    [Fact]
+    public async Task Tab_events_turn_finished_and_needs_you_are_relayed_with_the_machine_name()
+    {
+        var bridge = Bridge(FakeBridgeServer.Tab("1-1"));
+        bridge.WriteDiscoveryFile(_dir, AlivePid);
+        await _manager.AttachAsync(_server, Ct);
+        await _manager.ScanAsync(Ct);
+
+        await bridge.PushAsync(new { type = "tabs", tabs = new[] { FakeBridgeServer.Tab("1-1", "api", "waiting"), FakeBridgeServer.Tab("1-2", "web") } });
+        await bridge.PushAsync(new { type = "turn_finished", tabId = "1-1", title = "api", durationMs = 1200, text = "done" });
+        await bridge.PushAsync(new
+        {
+            type = "needs_you", tabId = "1-1", title = "api", reason = "Permission: Bash(ls)",
+            options = new object[] { new { choice = "1", label = "Yes" }, new { choice = "nope", label = "bad" } },
+        });
+
+        var tabs = await WaitForSentAsync<BridgeTabsFrame>(f => f.Tabs.Count == 2);
+        var turn = await WaitForSentAsync<BridgeTurnFinishedFrame>();
+        var needs = await WaitForSentAsync<BridgeNeedsYouFrame>();
+        Assert.Equal("waiting", tabs.Tabs[0].State);
+        Assert.Equal(new BridgeTurnFinishedFrame("desk", "1-1", "api", 1200, "done"), turn);
+        Assert.Equal("desk", needs.Machine);
+        Assert.Equal([new BridgeOptionItem("1", "Yes")], needs.Options);
+    }
+
+    [Fact]
+    public async Task A_command_goes_to_the_bridge_that_owns_the_tab_and_its_result_goes_back()
+    {
+        var first = Bridge(FakeBridgeServer.Tab("1-1"));
+        var second = Bridge(FakeBridgeServer.Tab("2-1"));
+        first.WriteDiscoveryFile(_dir, AlivePid);
+        second.WriteDiscoveryFile(_dir, AlivePid + 1);
+        await _manager.ScanAsync(Ct);
+        second.FailWith = "busy";
+
+        await _manager.HandleAsync(new BridgeCommandFrame("c-1", BridgeCommandKind.SendText, "1-1", "run tests", null), _server, Ct);
+        await _manager.HandleAsync(new BridgeCommandFrame("c-2", BridgeCommandKind.Answer, "2-1", null, "1"), _server, Ct);
+
+        var sent = Assert.Single(first.Requests, r => r.GetProperty("type").GetString() == "send_text");
+        Assert.Equal("1-1", sent.GetProperty("tabId").GetString());
+        Assert.Equal("run tests", sent.GetProperty("text").GetString());
+        Assert.DoesNotContain(second.Requests, r => r.GetProperty("type").GetString() == "send_text");
+        Assert.Equal("1", Assert.Single(second.Requests, r => r.GetProperty("type").GetString() == "answer").GetProperty("choice").GetString());
+        Assert.Contains(new BridgeResultFrame("c-1", true, null), _server.Sent);
+        Assert.Contains(new BridgeResultFrame("c-2", false, "busy"), _server.Sent);
+    }
+
+    [Theory]
+    [InlineData(nameof(BridgeCommandKind.SendText), "1-1", "bell\u0007", null)]
+    [InlineData(nameof(BridgeCommandKind.SendText), "1-1", "", null)]
+    [InlineData(nameof(BridgeCommandKind.Answer), "1-1", null, "10")]
+    [InlineData(nameof(BridgeCommandKind.Clear), "../1", null, null)]
+    public async Task Invalid_commands_never_reach_the_bridge(string kind, string tabId, string? text, string? choice)
+    {
+        var bridge = Bridge(FakeBridgeServer.Tab("1-1"));
+        bridge.WriteDiscoveryFile(_dir, AlivePid);
+        await _manager.ScanAsync(Ct);
+
+        await _manager.HandleAsync(new BridgeCommandFrame("c-1", Enum.Parse<BridgeCommandKind>(kind), tabId, text, choice), _server, Ct);
+
+        Assert.Equal([new BridgeResultFrame("c-1", false, "invalid")], _server.Sent);
+        Assert.DoesNotContain(bridge.Requests, r => r.GetProperty("type").GetString() != "list");
+    }
+
+    [Fact]
+    public async Task A_tab_no_bridge_owns_is_unknown()
+    {
+        await _manager.HandleAsync(new BridgeCommandFrame("c-1", BridgeCommandKind.Clear, "9-9", null, null), _server, Ct);
+
+        Assert.Equal([new BridgeResultFrame("c-1", false, "unknown_tab")], _server.Sent);
+    }
+
+    [Fact]
+    public async Task A_bridge_that_never_answers_times_out()
+    {
+        var manager = new BridgeManager(_dir, "desk", pid => _alive.Contains(pid), requestTimeout: TimeSpan.FromMilliseconds(200));
+        await using var _ = manager;
+        var bridge = Bridge(FakeBridgeServer.Tab("1-1"));
+        bridge.WriteDiscoveryFile(_dir, AlivePid);
+        await manager.ScanAsync(Ct);
+        bridge.Silent = true;
+
+        await manager.HandleAsync(new BridgeCommandFrame("c-1", BridgeCommandKind.Clear, "1-1", null, null), _server, Ct);
+
+        Assert.Equal([new BridgeResultFrame("c-1", false, "timeout")], _server.Sent);
+    }
+
+    [Fact]
+    public async Task A_file_of_a_dead_process_is_deleted_and_ignored()
+    {
+        var bridge = Bridge(FakeBridgeServer.Tab("1-1"));
+        var path = bridge.WriteDiscoveryFile(_dir, 999_999);
+
+        await _manager.ScanAsync(Ct);
+
+        Assert.False(File.Exists(path));
+        Assert.Equal(0, bridge.Hellos);
+        Assert.Equal(0, _manager.ConnectedBridges);
+    }
+
+    [Theory]
+    [InlineData("not json")]
+    [InlineData("""{"protocol":2,"app":"x","pid":4242,"port":1234,"token":"t"}""")]
+    [InlineData("""{"protocol":1,"app":"x","pid":4242,"port":0,"token":"t"}""")]
+    [InlineData("""{"protocol":1,"app":"x","pid":4242,"port":1234,"token":""}""")]
+    public async Task Malformed_discovery_files_are_skipped(string contents)
+    {
+        Directory.CreateDirectory(_dir);
+        await File.WriteAllTextAsync(Path.Combine(_dir, "4242.json"), contents, Ct);
+
+        await _manager.ScanAsync(Ct);
+
+        Assert.Equal(0, _manager.ConnectedBridges);
+    }
+
+    [Fact]
+    public async Task When_the_terminal_restarts_the_agent_reconnects_to_the_new_bridge()
+    {
+        var old = Bridge(FakeBridgeServer.Tab("1-1", "old"));
+        var path = old.WriteDiscoveryFile(_dir, AlivePid);
+        await _manager.AttachAsync(_server, Ct);
+        await _manager.ScanAsync(Ct);
+
+        old.DropClients();
+        File.Delete(path);
+        await WaitForSentAsync<BridgeTabsFrame>(f => f.Bridges == 0);
+        var restarted = Bridge(FakeBridgeServer.Tab("1-1", "new"));
+        restarted.WriteDiscoveryFile(_dir, AlivePid);
+        await _manager.ScanAsync(Ct);
+
+        var tabs = await WaitForSentAsync<BridgeTabsFrame>(f => f.Tabs.Any(t => t.Title == "new"));
+        Assert.Equal(1, tabs.Bridges);
+        Assert.Equal(1, restarted.Hellos);
+    }
+
+    [Fact]
+    public async Task Removing_the_discovery_file_disconnects_and_reports_no_terminal()
+    {
+        var bridge = Bridge(FakeBridgeServer.Tab("1-1"));
+        var path = bridge.WriteDiscoveryFile(_dir, AlivePid);
+        await _manager.AttachAsync(_server, Ct);
+        await _manager.ScanAsync(Ct);
+
+        File.Delete(path);
+        await _manager.ScanAsync(Ct);
+
+        var last = await WaitForSentAsync<BridgeTabsFrame>(f => f.Bridges == 0);
+        Assert.Empty(last.Tabs);
+        Assert.Equal(0, _manager.ConnectedBridges);
+    }
+
+    [Fact]
+    public async Task Attaching_a_new_server_connection_sends_the_current_tabs_again()
+    {
+        var bridge = Bridge(FakeBridgeServer.Tab("1-1"));
+        bridge.WriteDiscoveryFile(_dir, AlivePid);
+        await _manager.ScanAsync(Ct);
+        Assert.Empty(_server.Sent);
+
+        await _manager.AttachAsync(_server, Ct);
+
+        Assert.Single(Assert.IsType<BridgeTabsFrame>(Assert.Single(_server.Sent)).Tabs);
+    }
+
+    [Fact]
+    public async Task Without_any_terminal_attaching_sends_nothing()
+    {
+        await _manager.AttachAsync(_server, Ct);
+
+        Assert.Empty(_server.Sent);
+    }
+
+    [Fact]
+    public async Task The_watch_loop_picks_up_a_terminal_started_later()
+    {
+        var manager = new BridgeManager(_dir, "desk", pid => _alive.Contains(pid), rescanInterval: TimeSpan.FromMilliseconds(100));
+        await using var _ = manager;
+        await manager.AttachAsync(_server, Ct);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var running = manager.RunAsync(stop.Token);
+
+        Bridge(FakeBridgeServer.Tab("1-1")).WriteDiscoveryFile(_dir, AlivePid);
+
+        await WaitForSentAsync<BridgeTabsFrame>(f => f.Tabs.Count == 1);
+        await stop.CancelAsync();
+        await running;
+    }
+
+    [Fact]
+    public void The_bridges_directory_follows_the_documented_locations()
+    {
+        Assert.Equal("over", BridgeDiscovery.ResolveDirectory(n => n == "MAIORDOMUS_BRIDGES_DIR" ? "over" : null, isWindows: false, home: "h"));
+        Assert.Equal(Path.Combine("local", "maiordomus", "bridges"), BridgeDiscovery.ResolveDirectory(n => n == "LOCALAPPDATA" ? "local" : null, isWindows: true, home: "h"));
+        Assert.Equal(Path.Combine("state", "maiordomus", "bridges"), BridgeDiscovery.ResolveDirectory(n => n == "XDG_STATE_HOME" ? "state" : null, isWindows: false, home: "h"));
+        Assert.Equal(Path.Combine("h", ".local", "state", "maiordomus", "bridges"), BridgeDiscovery.ResolveDirectory(_ => null, isWindows: false, home: "h"));
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _manager.DisposeAsync();
+        foreach (var bridge in _bridges)
+        {
+            await bridge.DisposeAsync();
+        }
+
+        if (Directory.Exists(_dir))
+        {
+            Directory.Delete(_dir, recursive: true);
+        }
+    }
+}

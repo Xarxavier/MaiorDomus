@@ -7,7 +7,14 @@ Open-source personal assistant that lets you drive **your own** Claude Code from
 ## How it works
 
 - **Server** — a multi-tenant web app (.NET + Astro + PostgreSQL) that stores each user's data, serves the landing page and user panel, exposes `/api` and an MCP endpoint, and runs the Telegram bot. It never runs Claude and never sees Claude credentials.
-- **Agent** — a small worker you run on your own machine. It connects out to the server, receives your messages and runs them through your locally installed, logged-in Claude Code.
+- **Agent** — a small worker you run on your own machine (or on several: each PC gets a name and you pick it from chat). It connects out to the server, receives your messages and runs them through your locally installed, logged-in Claude Code.
+
+Two chat modes, switched with `/work` and `/home` or the buttons of the live dashboard (`/panel`):
+
+- **Assistant** (default) — finances, notes, reminders and memory through a restricted Claude.
+- **Work** — with a terminal that implements the [terminal bridge](docs/TERMINAL-BRIDGE.md), drive its Claude tabs from Telegram: pick a PC and a tab, type into it, `/clear` it, answer its permission prompts with buttons, and get its answer when a turn finishes. Users without such a terminal only see Assistant mode.
+
+Local tools can ping your chat with `maiordomus-agent notify "<text>"`.
 
 ## Quick start
 

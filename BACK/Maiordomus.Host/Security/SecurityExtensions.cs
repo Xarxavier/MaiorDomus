@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
+using Maiordomus.Host.Endpoints.Notify;
 
 namespace Maiordomus.Host.Security;
 
@@ -39,6 +40,7 @@ public static class SecurityExtensions
             .AddPolicy(AuthPolicies.CookieOnly, policy => policy.AddAuthenticationSchemes(AuthSchemes.Cookie).RequireAuthenticatedUser());
 
         services.AddAuthRateLimits();
+        services.AddNotifyRateLimit();
         return services;
     }
 

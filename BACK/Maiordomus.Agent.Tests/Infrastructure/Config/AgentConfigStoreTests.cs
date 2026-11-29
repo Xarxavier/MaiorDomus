@@ -124,6 +124,37 @@ public sealed class AgentConfigStoreTests : IDisposable
     }
 
     [Fact]
+    public void Agent_name_is_saved_and_names_the_machine()
+    {
+        var store = new AgentConfigStore(_dir);
+
+        store.Set("agentName", "desk-01");
+
+        var config = store.Load();
+        Assert.Equal("desk-01", config.AgentName);
+        Assert.Equal("desk-01", AgentConfigStore.MachineName(config));
+        Assert.Contains("agentName: desk-01", string.Join('\n', AgentConfigStore.Show(config)));
+    }
+
+    [Theory]
+    [InlineData("with space")]
+    [InlineData("ñandú")]
+    public void Agent_name_must_be_a_valid_machine_name(string name)
+    {
+        var error = Assert.Throws<AgentConfigException>(() => new AgentConfigStore(_dir).Set("agentName", name));
+
+        Assert.Contains("agentName", error.Message);
+    }
+
+    [Fact]
+    public void Without_an_agent_name_the_computer_name_is_used_cleaned_up()
+    {
+        Assert.Equal(Maiordomus.Agent.Infrastructure.Bridge.BridgeRules.ToMachineName(Environment.MachineName), AgentConfigStore.MachineName(AgentConfig.Empty));
+        Assert.Equal("my-pc", Maiordomus.Agent.Infrastructure.Bridge.BridgeRules.ToMachineName(" my pc "));
+        Assert.Equal("default", Maiordomus.Agent.Infrastructure.Bridge.BridgeRules.ToMachineName("ñ"));
+    }
+
+    [Fact]
     public void Missing_required_values_are_reported()
     {
         var missing = AgentConfigStore.MissingRequired(new AgentConfig(null, " ", "claude", null, null));

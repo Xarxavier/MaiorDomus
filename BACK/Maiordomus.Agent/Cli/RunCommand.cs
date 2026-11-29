@@ -1,5 +1,6 @@
 using Maiordomus.Agent.Application;
 using Maiordomus.Agent.Infrastructure;
+using Maiordomus.Agent.Infrastructure.Bridge;
 using Maiordomus.Agent.Infrastructure.Claude;
 using Maiordomus.Agent.Infrastructure.Config;
 using Maiordomus.Agent.Infrastructure.Connection;
@@ -36,17 +37,22 @@ internal static class RunCommand
         var claudeVersion = await ClaudeCliRunner.GetVersionAsync(config.ClaudePath, ct) ?? "unknown";
         var runner = new ClaudeCliRunner(config, store.Directory, HooksServerCommand.ForCurrentProcess());
         var processor = new PromptProcessor(runner, TimeProvider.System, PromptProcessor.DefaultTimeout, ConsoleLog.Write);
-        var session = new AgentSession(processor);
-        var hello = new HelloFrame(AgentInfo.Version, claudeVersion);
+        var machine = AgentConfigStore.MachineName(config);
+        // Terminals that expose the bridge are found and served for the whole run, across server reconnects.
+        await using var bridge = new BridgeManager(BridgeDiscovery.ResolveDirectory(), machine, BridgeDiscovery.IsProcessAlive, ConsoleLog.Write);
+        using var stopBridge = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var bridgeLoop = bridge.RunAsync(stopBridge.Token);
+        var session = new AgentSession(processor, bridge);
+        var hello = new HelloFrame(AgentInfo.Version, claudeVersion, machine);
         var uri = AgentEndpoints.WebSocket(config.ServerUrl!);
         var backoff = new ReconnectBackoff();
 
-        ConsoleLog.Write($"maiordomus-agent {AgentInfo.Version}, claude {claudeVersion}, server {uri}");
+        ConsoleLog.Write($"maiordomus-agent {AgentInfo.Version}, claude {claudeVersion}, machine {machine}, server {uri}");
         while (!ct.IsCancellationRequested)
         {
             try
             {
-                await using var connection = await WebSocketAgentConnection.ConnectAsync(uri, config.Token!, ConsoleLog.Write, ct);
+                await using var connection = await WebSocketAgentConnection.ConnectAsync(uri, config.Token!, machine, ConsoleLog.Write, ct);
                 ConsoleLog.Write("Connected.");
                 backoff.Reset();
                 await session.RunAsync(connection, hello, ct);
@@ -73,6 +79,8 @@ internal static class RunCommand
             }
         }
 
+        await stopBridge.CancelAsync();
+        await bridgeLoop;
         ConsoleLog.Write("Stopped.");
         return 0;
     }

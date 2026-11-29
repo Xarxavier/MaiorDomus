@@ -1,0 +1,430 @@
+using System.Text.Json.Nodes;
+using Maiordomus.Agent.Application;
+using Maiordomus.Agent.Protocol;
+
+namespace Maiordomus.Agent.Infrastructure.Bridge;
+
+/// <summary>
+/// Keeps the agent connected to every terminal bridge on this machine and relays between them and the
+/// server: the merged tab list and the terminals' events go up as <c>bridge_*</c> frames, commands from
+/// the server go to the terminal that owns the tab. It lives as long as <c>run</c>, independent of the
+/// server connection, which comes and goes (<see cref="AttachAsync"/> / <see cref="Detach"/>).
+/// Terminals are found by scanning the bridges directory on every change it sees and every few seconds,
+/// so a terminal that starts, restarts on a new port or exits is picked up without restarting the agent.
+/// </summary>
+internal sealed class BridgeManager(
+    string directory,
+    string machine,
+    Func<int, bool> isAlive,
+    Action<string>? log = null,
+    TimeSpan? requestTimeout = null,
+    TimeSpan? rescanInterval = null) : IBridgeCommands, IAsyncDisposable
+{
+    public static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(10);
+    public static readonly TimeSpan DefaultRescanInterval = TimeSpan.FromSeconds(5);
+
+    private readonly TimeSpan _requestTimeout = requestTimeout ?? DefaultRequestTimeout;
+    private readonly TimeSpan _rescanInterval = rescanInterval ?? DefaultRescanInterval;
+    private readonly Lock _gate = new();
+    private readonly Dictionary<string, BridgeClient> _clients = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim _scanLock = new(1, 1);
+    private readonly SemaphoreSlim _publishLock = new(1, 1);
+    private readonly SemaphoreSlim _changed = new(0);
+    private IAgentConnection? _server;
+    private BridgeTabsFrame? _lastPublished;
+
+    public int ConnectedBridges
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _clients.Count;
+            }
+        }
+    }
+
+    public IReadOnlyList<TerminalTab> Tabs
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return MergedTabs();
+            }
+        }
+    }
+
+    /// <summary>Tabs of every terminal, in pid order; the caller holds the lock.</summary>
+    private List<TerminalTab> MergedTabs() =>
+        [.. _clients.Values.OrderBy(c => c.Endpoint.Pid).SelectMany(c => c.Tabs).DistinctBy(t => t.TabId).Take(BridgeRules.MaxTabs)];
+
+    /// <summary>Watches the bridges directory and rescans until cancelled.</summary>
+    public async Task RunAsync(CancellationToken ct)
+    {
+        using var watcher = TryWatch();
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                await ScanAsync(ct);
+                await _changed.WaitAsync(_rescanInterval, ct);
+                // Give a terminal that is writing its file a moment to finish.
+                await Task.Delay(TimeSpan.FromMilliseconds(50), ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                log?.Invoke($"Scanning terminal bridges failed: {ex.Message}");
+            }
+        }
+    }
+
+    /// <summary>One pass: connects new terminals, drops the ones whose file is gone or changed, publishes the result.</summary>
+    public async Task ScanAsync(CancellationToken ct)
+    {
+        await _scanLock.WaitAsync(ct);
+        try
+        {
+            var endpoints = BridgeDiscovery.Scan(directory, isAlive, log).ToDictionary(e => e.FilePath, StringComparer.Ordinal);
+            List<BridgeClient> stale;
+            lock (_gate)
+            {
+                stale = [.. _clients.Values.Where(c => !endpoints.TryGetValue(c.Endpoint.FilePath, out var current) || current != c.Endpoint || c.Completion.IsCompleted)];
+                foreach (var client in stale)
+                {
+                    _clients.Remove(client.Endpoint.FilePath);
+                }
+            }
+
+            foreach (var client in stale)
+            {
+                await client.DisposeAsync();
+            }
+
+            foreach (var endpoint in endpoints.Values)
+            {
+                bool known;
+                lock (_gate)
+                {
+                    known = _clients.ContainsKey(endpoint.FilePath);
+                }
+
+                if (!known)
+                {
+                    await ConnectAsync(endpoint, ct);
+                }
+            }
+        }
+        finally
+        {
+            _scanLock.Release();
+        }
+
+        await PublishAsync(ct);
+    }
+
+    public async Task AttachAsync(IAgentConnection server, CancellationToken ct)
+    {
+        lock (_gate)
+        {
+            _server = server;
+            _lastPublished = null;
+        }
+
+        await PublishAsync(ct);
+    }
+
+    public void Detach(IAgentConnection server)
+    {
+        lock (_gate)
+        {
+            if (ReferenceEquals(_server, server))
+            {
+                _server = null;
+            }
+        }
+    }
+
+    public async Task HandleAsync(BridgeCommandFrame command, IAgentConnection server, CancellationToken ct)
+    {
+        await server.SendAsync(await ExecuteAsync(command, ct), ct);
+    }
+
+    private async Task<BridgeResultFrame> ExecuteAsync(BridgeCommandFrame command, CancellationToken ct)
+    {
+        // The server checks too, but the agent is the last stop before the user's terminal.
+        var valid = BridgeRules.IsValidTabId(command.TabId) && command.Kind switch
+        {
+            BridgeCommandKind.SendText => BridgeRules.IsValidText(command.Text),
+            BridgeCommandKind.Answer => BridgeRules.IsValidChoice(command.Choice),
+            _ => true,
+        };
+        if (!valid)
+        {
+            return new BridgeResultFrame(command.Id, false, "invalid");
+        }
+
+        BridgeClient? owner;
+        lock (_gate)
+        {
+            owner = _clients.Values.FirstOrDefault(c => c.Tabs.Any(t => t.TabId == command.TabId));
+        }
+
+        if (owner is null)
+        {
+            return new BridgeResultFrame(command.Id, false, "unknown_tab");
+        }
+
+        var request = new JsonObject { ["tabId"] = command.TabId };
+        switch (command.Kind)
+        {
+            case BridgeCommandKind.SendText:
+                request["type"] = "send_text";
+                request["text"] = command.Text;
+                break;
+            case BridgeCommandKind.Clear:
+                request["type"] = "clear";
+                break;
+            case BridgeCommandKind.Answer:
+                request["type"] = "answer";
+                request["choice"] = command.Choice;
+                break;
+            default:
+                request["type"] = "focus";
+                break;
+        }
+
+        try
+        {
+            var response = await owner.RequestAsync(request, _requestTimeout, ct);
+            return response["ok"] is JsonValue ok && ok.TryGetValue<bool>(out var success) && success
+                ? new BridgeResultFrame(command.Id, true, null)
+                : new BridgeResultFrame(command.Id, false, BridgeRules.ErrorCodeOf(BridgeClient.Str(response, "error")));
+        }
+        catch (TimeoutException)
+        {
+            return new BridgeResultFrame(command.Id, false, "timeout");
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        {
+            return new BridgeResultFrame(command.Id, false, "bridge_unavailable");
+        }
+    }
+
+    private async Task ConnectAsync(BridgeEndpoint endpoint, CancellationToken ct)
+    {
+        BridgeClient client;
+        try
+        {
+            client = await BridgeClient.ConnectAsync(endpoint, OnEventAsync, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            // Never log the endpoint itself: it holds the token.
+            log?.Invoke($"Could not connect to the {endpoint.App} terminal bridge (pid {endpoint.Pid}): {ex.GetType().Name}.");
+            return;
+        }
+
+        lock (_gate)
+        {
+            _clients[endpoint.FilePath] = client;
+        }
+
+        log?.Invoke($"Connected to the {endpoint.App} terminal bridge (pid {endpoint.Pid}, {client.Tabs.Count} tab(s)).");
+        _ = client.Completion.ContinueWith(_ => OnClosedAsync(client), TaskScheduler.Default).Unwrap();
+    }
+
+    private async Task OnClosedAsync(BridgeClient client)
+    {
+        bool removed;
+        lock (_gate)
+        {
+            removed = _clients.TryGetValue(client.Endpoint.FilePath, out var current) && ReferenceEquals(current, client) && _clients.Remove(client.Endpoint.FilePath);
+        }
+
+        if (!removed)
+        {
+            return;
+        }
+
+        log?.Invoke($"The {client.Endpoint.App} terminal bridge (pid {client.Endpoint.Pid}) disconnected.");
+        await client.DisposeAsync();
+        // The next scan reconnects if the terminal is still there.
+        _changed.Release();
+        await PublishQuietlyAsync();
+    }
+
+    private async Task OnEventAsync(BridgeClient client, JsonObject message)
+    {
+        var type = BridgeClient.Str(message, "type");
+        if (type == "tabs")
+        {
+            if (message["tabs"] is JsonArray tabs)
+            {
+                client.Tabs = BridgeClient.ParseTabs(tabs);
+                await PublishQuietlyAsync();
+            }
+
+            return;
+        }
+
+        if (BridgeClient.Str(message, "tabId") is not { } tabId || !BridgeRules.IsValidTabId(tabId))
+        {
+            return;
+        }
+
+        var title = BridgeRules.Clean(BridgeClient.Str(message, "title"), BridgeRules.MaxTitleLength);
+        AgentFrame? frame = type switch
+        {
+            "turn_finished" => new BridgeTurnFinishedFrame(
+                machine,
+                tabId,
+                title,
+                message["durationMs"] is JsonValue ms && ms.TryGetValue<long>(out var duration) && duration >= 0 ? duration : 0,
+                BridgeRules.Clean(BridgeClient.Str(message, "text"), BridgeRules.MaxTextLength, singleLine: false)),
+            "needs_you" => new BridgeNeedsYouFrame(
+                machine,
+                tabId,
+                title,
+                BridgeRules.Clean(BridgeClient.Str(message, "reason"), BridgeRules.MaxReasonLength),
+                ReadOptions(message["options"] as JsonArray)),
+            _ => null,
+        };
+        if (frame is not null)
+        {
+            await SendQuietlyAsync(frame);
+        }
+    }
+
+    private static List<BridgeOptionItem> ReadOptions(JsonArray? items)
+    {
+        var options = new List<BridgeOptionItem>();
+        foreach (var item in items ?? [])
+        {
+            if (options.Count == BridgeRules.MaxOptions)
+            {
+                break;
+            }
+
+            if (item is JsonObject option && BridgeClient.Str(option, "choice") is { } choice && BridgeRules.IsValidChoice(choice) && options.All(o => o.Choice != choice))
+            {
+                var label = BridgeRules.Clean(BridgeClient.Str(option, "label"), BridgeRules.MaxLabelLength);
+                options.Add(new BridgeOptionItem(choice, label.Length == 0 ? choice : label));
+            }
+        }
+
+        return options;
+    }
+
+    /// <summary>
+    /// Sends the tab list when it changed since the last one this server connection got. With no terminal
+    /// ever reported on this connection nothing is sent, so a machine without a terminal never offers Work mode.
+    /// </summary>
+    private async Task PublishAsync(CancellationToken ct)
+    {
+        await _publishLock.WaitAsync(ct);
+        try
+        {
+            IAgentConnection? server;
+            BridgeTabsFrame frame;
+            lock (_gate)
+            {
+                server = _server;
+                frame = new BridgeTabsFrame(machine, _clients.Count, MergedTabs());
+                if (server is null || (_lastPublished is null && frame.Bridges == 0) || (_lastPublished is { } last && Same(last, frame)))
+                {
+                    return;
+                }
+
+                _lastPublished = frame;
+            }
+
+            await server.SendAsync(frame, ct);
+        }
+        finally
+        {
+            _publishLock.Release();
+        }
+    }
+
+    private async Task PublishQuietlyAsync()
+    {
+        try
+        {
+            await PublishAsync(CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            // The server connection is gone; the next attach publishes again.
+            log?.Invoke($"Could not send the terminal tabs to the server: {ex.Message}");
+        }
+    }
+
+    private async Task SendQuietlyAsync(AgentFrame frame)
+    {
+        IAgentConnection? server;
+        lock (_gate)
+        {
+            server = _server;
+        }
+
+        if (server is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await server.SendAsync(frame, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            log?.Invoke($"Could not send a terminal event to the server: {ex.Message}");
+        }
+    }
+
+    private static bool Same(BridgeTabsFrame a, BridgeTabsFrame b) =>
+        a.Bridges == b.Bridges && a.Tabs.SequenceEqual(b.Tabs);
+
+    private FileSystemWatcher? TryWatch()
+    {
+        try
+        {
+            Directory.CreateDirectory(directory);
+            var watcher = new FileSystemWatcher(directory, "*.json") { NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite };
+            FileSystemEventHandler signal = (_, _) => _changed.Release();
+            watcher.Created += signal;
+            watcher.Changed += signal;
+            watcher.Deleted += signal;
+            watcher.Renamed += (_, _) => _changed.Release();
+            watcher.EnableRaisingEvents = true;
+            return watcher;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or PlatformNotSupportedException)
+        {
+            // Without notifications the periodic rescan still finds terminals, only a few seconds later.
+            log?.Invoke($"Watching {directory} failed ({ex.GetType().Name}); rescanning every {_rescanInterval.TotalSeconds:0} s.");
+            return null;
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        List<BridgeClient> clients;
+        lock (_gate)
+        {
+            clients = [.. _clients.Values];
+            _clients.Clear();
+            _server = null;
+        }
+
+        foreach (var client in clients)
+        {
+            await client.DisposeAsync();
+        }
+    }
+}

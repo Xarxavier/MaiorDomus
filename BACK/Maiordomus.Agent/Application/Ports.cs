@@ -20,6 +20,20 @@ internal interface IAgentDuplexConnection : IAgentConnection, IAsyncDisposable
     Task<ServerFrame?> ReceiveAsync(CancellationToken ct);
 }
 
+/// <summary>
+/// The terminals on this machine, as the session sees them: told which server connection is current,
+/// and asked to run the server's terminal commands. Every command gets exactly one result frame.
+/// </summary>
+internal interface IBridgeCommands
+{
+    /// <summary>Makes this the connection terminal events and tab lists go to, and sends the current tabs.</summary>
+    Task AttachAsync(IAgentConnection server, CancellationToken ct);
+
+    void Detach(IAgentConnection server);
+
+    Task HandleAsync(BridgeCommandFrame command, IAgentConnection server, CancellationToken ct);
+}
+
 internal sealed record ClaudeRunRequest(string Prompt, string? ResumeSessionId);
 
 internal enum ClaudeRunStatus

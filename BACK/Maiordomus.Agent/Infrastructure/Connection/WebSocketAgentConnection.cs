@@ -28,10 +28,14 @@ internal sealed class WebSocketAgentConnection : IAgentDuplexConnection
         _log = log;
     }
 
-    public static async Task<WebSocketAgentConnection> ConnectAsync(Uri uri, string token, Action<string>? log, CancellationToken ct)
+    /// <summary>Upgrade header with the machine name, so the server knows which connection this one replaces before any frame.</summary>
+    public const string MachineHeader = "X-Maiordomus-Machine";
+
+    public static async Task<WebSocketAgentConnection> ConnectAsync(Uri uri, string token, string machine, Action<string>? log, CancellationToken ct)
     {
         var socket = new ClientWebSocket();
         socket.Options.SetRequestHeader("Authorization", $"Bearer {token}");
+        socket.Options.SetRequestHeader(MachineHeader, machine);
         socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(30);
         socket.Options.CollectHttpResponseDetails = true;
         try

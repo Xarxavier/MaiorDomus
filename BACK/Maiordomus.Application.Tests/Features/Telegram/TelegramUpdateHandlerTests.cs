@@ -1,5 +1,7 @@
 using Maiordomus.Application.Common.Abstractions;
+using Maiordomus.Application.Common.Db;
 using Maiordomus.Application.Common.Entities;
+using Maiordomus.Application.Common.Workspace;
 using Maiordomus.Application.Common.Options;
 using Maiordomus.Application.Features.Conversations.ReceiveInboundMessage;
 using Maiordomus.Application.Features.Conversations.ResetConversation;
@@ -8,6 +10,7 @@ using Maiordomus.Application.Features.Telegram.LinkTelegramChat;
 using Maiordomus.Application.Features.Telegram.ResolveTelegramChat;
 using Maiordomus.Application.Tests.Support;
 using Maiordomus.Infrastructure.Telegram;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -26,6 +29,8 @@ public class TelegramUpdateHandlerTests
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
+    private TelegramWorkspace? _workspace;
+
     private TelegramUpdateHandler Handler(string? publicBaseUrl = "https://maiordomus.example.com") =>
         new(
             new ResolveTelegramChatHandler(_db.New()),
@@ -34,8 +39,20 @@ public class TelegramUpdateHandlerTests
             new ResetConversationHandler(_db.New(), _clock),
             _relay,
             _telegram,
+            _workspace ??= Workspace(_db, _clock, _telegram, _relay),
             Options.Create(new AppOptions { PublicBaseUrl = publicBaseUrl }),
             NullLogger<TelegramUpdateHandler>.Instance);
+
+    /// <summary>The real workspace service over the test database, with the given fakes.</summary>
+    public static TelegramWorkspace Workspace(TestDb db, TimeProvider clock, ITelegramApi telegram, IAgentRelay relay)
+    {
+        var services = new ServiceCollection();
+        services.AddMaiordomusApplication();
+        services.AddSingleton(clock);
+        services.AddScoped<IMaiordomusDb>(_ => db.New());
+        return new TelegramWorkspace(telegram, relay, services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(), clock,
+            NullLogger<TelegramWorkspace>.Instance);
+    }
 
     private Task Send(long chat, int messageId, string? text, string? publicBaseUrl = "https://maiordomus.example.com") =>
         Handler(publicBaseUrl).HandleAsync(new TelegramIncomingMessage(chat, messageId, text, IsPrivateChat: true), Ct);
@@ -282,6 +299,48 @@ public class TelegramUpdateHandlerTests
             Reactions.Add((chatId, messageId, emoji));
             return Task.CompletedTask;
         }
+
+        private int _nextMessageId = 1000;
+
+        /// <summary>Messages sent with buttons (also listed in <see cref="Sent"/>), by the message id they got.</summary>
+        public List<(long ChatId, int MessageId, string Text, TelegramKeyboard Keyboard)> WithKeyboard { get; } = [];
+        public List<(long ChatId, int MessageId, string Text, TelegramKeyboard Keyboard)> Edits { get; } = [];
+        public List<(long ChatId, int MessageId)> Pins { get; } = [];
+        public List<(string Id, string? Text)> Answers { get; } = [];
+        public TelegramEditResult EditResult { get; set; } = TelegramEditResult.Edited;
+
+        public Task<int> SendMessageAsync(long chatId, string text, TelegramKeyboard keyboard, CancellationToken ct)
+        {
+            lock (Sent)
+            {
+                var id = ++_nextMessageId;
+                Sent.Add((chatId, text));
+                WithKeyboard.Add((chatId, id, text, keyboard));
+                return Task.FromResult(id);
+            }
+        }
+
+        public Task<TelegramEditResult> EditMessageAsync(long chatId, int messageId, string text, TelegramKeyboard keyboard, CancellationToken ct)
+        {
+            lock (Sent)
+            {
+                Edits.Add((chatId, messageId, text, keyboard));
+            }
+
+            return Task.FromResult(EditResult);
+        }
+
+        public Task PinMessageAsync(long chatId, int messageId, CancellationToken ct)
+        {
+            Pins.Add((chatId, messageId));
+            return Task.CompletedTask;
+        }
+
+        public Task AnswerCallbackAsync(string callbackQueryId, string? text, CancellationToken ct)
+        {
+            Answers.Add((callbackQueryId, text));
+            return Task.CompletedTask;
+        }
     }
 
     public sealed class FakeAgentRelay : IAgentRelay
@@ -292,7 +351,25 @@ public class TelegramUpdateHandlerTests
         public List<(Guid UserId, Guid ConversationId)> Resets { get; } = [];
         public List<Guid> DisconnectedTokens { get; } = [];
 
+        /// <summary>Each user's machines, as the real hub would report them.</summary>
+        public Dictionary<Guid, List<MachinePresence>> Machines { get; } = [];
+        public List<(Guid UserId, string Machine, BridgeCommand Command)> Commands { get; } = [];
+        public BridgeCommandOutcome? CommandOutcome { get; set; }
+
         public AgentPresence GetPresence(Guid userId) => Presence;
+
+        public IReadOnlyList<MachinePresence> GetMachines(Guid userId) =>
+            Machines.TryGetValue(userId, out var machines) ? [.. machines.OrderBy(m => m.Name, StringComparer.Ordinal)] : [];
+
+        public Task<BridgeCommandOutcome> SendBridgeCommandAsync(Guid userId, string machine, BridgeCommand command, CancellationToken ct)
+        {
+            Commands.Add((userId, machine, command));
+            var known = GetMachines(userId).FirstOrDefault(m => m.Name == machine);
+            return Task.FromResult(CommandOutcome ?? (!BridgeRules.IsValid(command) ? BridgeCommandOutcome.Invalid
+                : known is not { Online: true } ? BridgeCommandOutcome.MachineOffline
+                : !known.BridgeAvailable ? BridgeCommandOutcome.NoBridge
+                : BridgeCommandOutcome.Sent));
+        }
 
         public Task<bool> PromptQueuedAsync(Guid userId, CancellationToken ct)
         {

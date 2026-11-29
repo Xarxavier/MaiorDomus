@@ -8,6 +8,8 @@ using Maiordomus.Application.Features.Tokens;
 using Maiordomus.Application.Features.Notes;
 using Maiordomus.Application.Features.Reminders;
 using Maiordomus.Application.Features.Finance;
+using Maiordomus.Application.Features.Notifications;
+using Maiordomus.Application.Features.Workspace;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Maiordomus.Application;
@@ -28,6 +30,8 @@ public static class ServiceExtensions
         services.AddNotesFeature();
         services.AddRemindersFeature();
         services.AddFinanceFeature();
+        services.AddWorkspaceFeature();
+        services.AddNotificationsFeature();
         return services;
     }
 }

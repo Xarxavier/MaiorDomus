@@ -67,4 +67,11 @@ public static class ErrorCodes
     // Message reactions: the emoji is not a standard Telegram reaction, or the user has no message to react to.
     public const string ReactionEmojiNotAllowed = "msnReactionEmojiNotAllowed";
     public const string ReactionNoMessage = "msnReactionNoMessage";
+
+    // Workspace (modes, machines, terminal tabs): a malformed machine name or tab id.
+    public const string WorkspaceSelectionInvalid = "msnWorkspaceSelectionInvalid";
+
+    // Notifications pushed by local tools through POST /api/notify.
+    public const string NotifyTextRequired = "msnNotifyTextRequired";
+    public const string NotifyTextTooLong = "msnNotifyTextTooLong";
 }

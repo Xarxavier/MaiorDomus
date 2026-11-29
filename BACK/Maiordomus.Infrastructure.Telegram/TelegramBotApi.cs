@@ -1,7 +1,9 @@
 using Microsoft.Extensions.Logging;
 using Telegram.Bot;
 using Telegram.Bot.Types;
+using Telegram.Bot.Exceptions;
 using Telegram.Bot.Types.Enums;
+using Telegram.Bot.Types.ReplyMarkups;
 
 namespace Maiordomus.Infrastructure.Telegram;
 
@@ -16,6 +18,37 @@ public sealed class TelegramBotApi(ITelegramBotClient client, ILogger<TelegramBo
     public Task SendMessageAsync(long chatId, string text, CancellationToken ct) =>
         // No parse mode: agent text is shown as typed and can never break Markdown/HTML parsing.
         client.SendMessage(chatId, text, cancellationToken: ct);
+
+    public async Task<int> SendMessageAsync(long chatId, string text, TelegramKeyboard keyboard, CancellationToken ct) =>
+        (await client.SendMessage(chatId, text, replyMarkup: Markup(keyboard), cancellationToken: ct)).Id;
+
+    public async Task<TelegramEditResult> EditMessageAsync(long chatId, int messageId, string text, TelegramKeyboard keyboard, CancellationToken ct)
+    {
+        try
+        {
+            await client.EditMessageText(chatId, messageId, text, replyMarkup: Markup(keyboard), cancellationToken: ct);
+            return TelegramEditResult.Edited;
+        }
+        catch (ApiRequestException ex) when (ex.Message.Contains("message is not modified", StringComparison.OrdinalIgnoreCase))
+        {
+            return TelegramEditResult.NotModified;
+        }
+        catch (ApiRequestException ex) when (ex.ErrorCode == 400)
+        {
+            // "message to edit not found", "message can't be edited": the dashboard has to be sent again.
+            logger.LogInformation("A dashboard message in chat {ChatId} can no longer be edited: {Error}", chatId, ex.Message);
+            return TelegramEditResult.Gone;
+        }
+    }
+
+    public Task PinMessageAsync(long chatId, int messageId, CancellationToken ct) =>
+        client.PinChatMessage(chatId, messageId, disableNotification: true, cancellationToken: ct);
+
+    public Task AnswerCallbackAsync(string callbackQueryId, string? text, CancellationToken ct) =>
+        client.AnswerCallbackQuery(callbackQueryId, text, cancellationToken: ct);
+
+    private static InlineKeyboardMarkup Markup(TelegramKeyboard keyboard) =>
+        new(keyboard.Rows.Select(row => row.Select(b => InlineKeyboardButton.WithCallbackData(b.Text, b.Data))));
 
     public Task SetReactionAsync(long chatId, int messageId, string emoji, CancellationToken ct) =>
         client.SetMessageReaction(chatId, messageId, [new ReactionTypeEmoji { Emoji = emoji }], cancellationToken: ct);
@@ -45,7 +78,7 @@ public sealed class TelegramBotApi(ITelegramBotClient client, ILogger<TelegramBo
     }
 
     public Task<Update[]> GetUpdatesAsync(int offset, TimeSpan longPoll, CancellationToken ct) =>
-        client.GetUpdates(offset, limit: 100, timeout: (int)longPoll.TotalSeconds, allowedUpdates: [UpdateType.Message], cancellationToken: ct);
+        client.GetUpdates(offset, limit: 100, timeout: (int)longPoll.TotalSeconds, allowedUpdates: [UpdateType.Message, UpdateType.CallbackQuery], cancellationToken: ct);
 }
 
 public sealed class DisabledTelegramBotInfo : ITelegramBotInfo

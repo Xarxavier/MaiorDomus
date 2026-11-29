@@ -1,13 +1,15 @@
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Maiordomus.Application.Common.Workspace;
 
 namespace Maiordomus.Host.Agents;
 
 /// <summary>A frame received from an agent (see docs/ARCHITECTURE.md, "Agent WebSocket").</summary>
 public abstract record AgentFrame;
 
-public sealed record AgentHelloFrame(string? AgentVersion, string? ClaudeVersion) : AgentFrame;
+/// <param name="Machine">The agent's machine name; null from agents that predate multi-machine support.</param>
+public sealed record AgentHelloFrame(string? AgentVersion, string? ClaudeVersion, string? Machine = null) : AgentFrame;
 
 public sealed record AgentReplyFrame(Guid Id, string Text, string? SessionId) : AgentFrame;
 
@@ -15,15 +17,31 @@ public sealed record AgentErrorFrame(Guid Id, string? Message) : AgentFrame;
 
 public sealed record AgentPongFrame : AgentFrame;
 
+/// <summary>The full tab list of every terminal on the agent's machine.</summary>
+/// <param name="Available">False when the agent reports <c>bridges: 0</c>: no terminal is reachable any more.</param>
+public sealed record AgentBridgeTabsFrame(IReadOnlyList<BridgeTab> Tabs, bool Available = true) : AgentFrame;
+
+public sealed record AgentBridgeTurnFinishedFrame(string TabId, string Title, long DurationMs, string Text) : AgentFrame;
+
+public sealed record AgentBridgeNeedsYouFrame(string TabId, string Title, string Reason, IReadOnlyList<BridgeOption> Options) : AgentFrame;
+
+/// <param name="Error">Already reduced to a known code by <see cref="BridgeRules.ErrorCodeOf"/>; null when <paramref name="Ok"/>.</param>
+public sealed record AgentBridgeResultFrame(string Id, bool Ok, string? Error) : AgentFrame;
+
 /// <summary>
 /// The server side of the agent protocol. Hand-written JSON, mirroring the agent's serializer, so the
 /// property order and null handling stay byte-compatible and an unknown or malformed frame is dropped
-/// instead of tearing the connection down.
+/// instead of tearing the connection down. Bridge frames come from the user's machine, outside the
+/// server's trust boundary: every field is checked against <see cref="BridgeRules"/> and cut to size here,
+/// and the <c>machine</c> field they carry is ignored (the socket says which machine sent them).
 /// </summary>
 public static class AgentProtocol
 {
     /// <summary>Versions are only displayed; anything longer is not a real version string.</summary>
     private const int MaxVersionLength = 64;
+
+    /// <summary>Command ids are server-generated GUIDs; a longer echo is not one of ours.</summary>
+    private const int MaxCommandIdLength = 64;
 
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web)
     {
@@ -46,6 +64,34 @@ public static class AgentProtocol
 
     public static string Ping() => new JsonObject { ["type"] = "ping" }.ToJsonString(Options);
 
+    /// <summary>A terminal command for the agent; the caller has validated it with <see cref="BridgeRules.IsValid"/>.</summary>
+    public static string Bridge(string id, BridgeCommand command)
+    {
+        var node = new JsonObject
+        {
+            ["type"] = command.Kind switch
+            {
+                BridgeCommandKind.SendText => "bridge_send_text",
+                BridgeCommandKind.Clear => "bridge_clear",
+                BridgeCommandKind.Answer => "bridge_answer",
+                BridgeCommandKind.Focus => "bridge_focus",
+                _ => throw new ArgumentOutOfRangeException(nameof(command)),
+            },
+            ["id"] = id,
+            ["tabId"] = command.TabId,
+        };
+        if (command.Kind == BridgeCommandKind.SendText)
+        {
+            node["text"] = command.Text;
+        }
+        else if (command.Kind == BridgeCommandKind.Answer)
+        {
+            node["choice"] = command.Choice;
+        }
+
+        return node.ToJsonString(Options);
+    }
+
     /// <summary>Returns null for anything that is not a well-formed known frame.</summary>
     public static AgentFrame? Parse(string json)
     {
@@ -66,7 +112,10 @@ public static class AgentProtocol
 
         return ReadString(root, "type") switch
         {
-            "hello" => new AgentHelloFrame(Truncate(ReadString(root, "agentVersion")), Truncate(ReadString(root, "claudeVersion"))),
+            "hello" => new AgentHelloFrame(
+                Truncate(ReadString(root, "agentVersion")),
+                Truncate(ReadString(root, "claudeVersion")),
+                ReadString(root, "machine") is { } machine && BridgeRules.IsValidMachineName(machine) ? machine : null),
             "reply" => Guid.TryParse(ReadString(root, "id"), out var replyId) && ReadString(root, "text") is { } text
                 ? new AgentReplyFrame(replyId, text, ReadString(root, "sessionId"))
                 : null,
@@ -74,12 +123,117 @@ public static class AgentProtocol
                 ? new AgentErrorFrame(errorId, ReadString(root, "message"))
                 : null,
             "pong" => new AgentPongFrame(),
+            "bridge_tabs" => root["tabs"] is JsonArray tabs
+                ? new AgentBridgeTabsFrame(ReadTabs(tabs), !(root["bridges"] is JsonValue bridges && bridges.TryGetValue<int>(out var count) && count <= 0))
+                : null,
+            "bridge_turn_finished" => ReadTurnFinished(root),
+            "bridge_needs_you" => ReadNeedsYou(root),
+            "bridge_result" => ReadResult(root),
             _ => null,
         };
     }
 
+    private static List<BridgeTab> ReadTabs(JsonArray tabs)
+    {
+        var result = new List<BridgeTab>();
+        foreach (var item in tabs)
+        {
+            if (result.Count == BridgeRules.MaxTabs)
+            {
+                break;
+            }
+
+            if (item is not JsonObject tab || ReadString(tab, "tabId") is not { } tabId || !BridgeRules.IsValidTabId(tabId)
+                || result.Any(t => t.TabId == tabId))
+            {
+                continue;
+            }
+
+            var claude = tab["claude"] as JsonObject;
+            var state = (claude is null ? null : ReadString(claude, "state")) switch
+            {
+                "idle" => BridgeTabState.Idle,
+                "working" => BridgeTabState.Working,
+                "waiting" => BridgeTabState.Waiting,
+                _ => BridgeTabState.None,
+            };
+            var reason = claude is null ? null : BridgeRules.Clean(ReadString(claude, "reason"), BridgeRules.MaxReasonLength);
+            result.Add(new BridgeTab(
+                tabId,
+                BridgeRules.Clean(ReadString(tab, "title"), BridgeRules.MaxTitleLength),
+                state,
+                ReadBool(tab, "focused"),
+                ReadBool(tab, "remote"),
+                string.IsNullOrEmpty(reason) ? null : reason));
+        }
+
+        return result;
+    }
+
+    private static AgentBridgeTurnFinishedFrame? ReadTurnFinished(JsonObject root)
+    {
+        if (ReadString(root, "tabId") is not { } tabId || !BridgeRules.IsValidTabId(tabId))
+        {
+            return null;
+        }
+
+        var duration = root["durationMs"] is JsonValue value && value.TryGetValue<long>(out var ms) && ms >= 0 ? ms : 0;
+        return new AgentBridgeTurnFinishedFrame(
+            tabId,
+            BridgeRules.Clean(ReadString(root, "title"), BridgeRules.MaxTitleLength),
+            duration,
+            BridgeRules.Clean(ReadString(root, "text"), BridgeRules.MaxTextLength, singleLine: false));
+    }
+
+    private static AgentBridgeNeedsYouFrame? ReadNeedsYou(JsonObject root)
+    {
+        if (ReadString(root, "tabId") is not { } tabId || !BridgeRules.IsValidTabId(tabId))
+        {
+            return null;
+        }
+
+        var options = new List<BridgeOption>();
+        if (root["options"] is JsonArray items)
+        {
+            foreach (var item in items)
+            {
+                if (options.Count == BridgeRules.MaxOptions)
+                {
+                    break;
+                }
+
+                if (item is JsonObject option && ReadString(option, "choice") is { } choice && BridgeRules.IsValidChoice(choice)
+                    && options.All(o => o.Choice != choice))
+                {
+                    var label = BridgeRules.Clean(ReadString(option, "label"), BridgeRules.MaxLabelLength);
+                    options.Add(new BridgeOption(choice, label.Length == 0 ? choice : label));
+                }
+            }
+        }
+
+        return new AgentBridgeNeedsYouFrame(
+            tabId,
+            BridgeRules.Clean(ReadString(root, "title"), BridgeRules.MaxTitleLength),
+            BridgeRules.Clean(ReadString(root, "reason"), BridgeRules.MaxReasonLength),
+            options);
+    }
+
+    private static AgentBridgeResultFrame? ReadResult(JsonObject root)
+    {
+        if (ReadString(root, "id") is not { Length: > 0 and <= MaxCommandIdLength } id)
+        {
+            return null;
+        }
+
+        var ok = ReadBool(root, "ok");
+        return new AgentBridgeResultFrame(id, ok, ok ? null : BridgeRules.ErrorCodeOf(ReadString(root, "error")));
+    }
+
     private static string? Truncate(string? value) =>
         value is { Length: > MaxVersionLength } ? value[..MaxVersionLength] : value;
+
+    private static bool ReadBool(JsonObject root, string name) =>
+        root.TryGetPropertyValue(name, out var value) && value is JsonValue jsonValue && jsonValue.TryGetValue<bool>(out var flag) && flag;
 
     private static string? ReadString(JsonObject root, string name) =>
         root.TryGetPropertyValue(name, out var value)

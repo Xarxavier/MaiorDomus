@@ -31,16 +31,25 @@ public sealed class TelegramPollingService(
                 {
                     // Acknowledged even when handling fails: a poison update must not block the bot forever.
                     offset = update.Id + 1;
-                    if (update.Message is not { } message)
-                    {
-                        continue;
-                    }
-
                     try
                     {
                         await using var scope = scopes.CreateAsyncScope();
-                        await scope.ServiceProvider.GetRequiredService<TelegramUpdateHandler>()
-                            .HandleAsync(new TelegramIncomingMessage(message.Chat.Id, message.Id, message.Text, message.Chat.Type == ChatType.Private), stoppingToken);
+                        var handler = scope.ServiceProvider.GetRequiredService<TelegramUpdateHandler>();
+                        if (update.Message is { } message)
+                        {
+                            await handler.HandleAsync(
+                                new TelegramIncomingMessage(message.Chat.Id, message.Id, message.Text, message.Chat.Type == ChatType.Private), stoppingToken);
+                        }
+                        else if (update.CallbackQuery is { Message: { } pressedOn } callback)
+                        {
+                            await handler.HandleCallbackAsync(
+                                new TelegramIncomingCallback(callback.Id, pressedOn.Chat.Id, callback.Data, pressedOn.Chat.Type == ChatType.Private), stoppingToken);
+                        }
+                        else if (update.CallbackQuery is { } orphan)
+                        {
+                            // A button on a message the bot can no longer see: nothing to resolve it against.
+                            await api.AnswerCallbackAsync(orphan.Id, null, stoppingToken);
+                        }
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {

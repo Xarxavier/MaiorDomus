@@ -21,12 +21,33 @@ internal static class FrameSerializer
     {
         var node = frame switch
         {
-            HelloFrame hello => new JsonObject
+            HelloFrame hello => Hello(hello),
+            BridgeTabsFrame tabs => new JsonObject
             {
-                ["type"] = "hello",
-                ["agentVersion"] = hello.AgentVersion,
-                ["claudeVersion"] = hello.ClaudeVersion,
+                ["type"] = "bridge_tabs",
+                ["machine"] = tabs.Machine,
+                ["bridges"] = tabs.Bridges,
+                ["tabs"] = new JsonArray([.. tabs.Tabs.Select(Tab)]),
             },
+            BridgeTurnFinishedFrame turn => new JsonObject
+            {
+                ["type"] = "bridge_turn_finished",
+                ["machine"] = turn.Machine,
+                ["tabId"] = turn.TabId,
+                ["title"] = turn.Title,
+                ["durationMs"] = turn.DurationMs,
+                ["text"] = turn.Text,
+            },
+            BridgeNeedsYouFrame needs => new JsonObject
+            {
+                ["type"] = "bridge_needs_you",
+                ["machine"] = needs.Machine,
+                ["tabId"] = needs.TabId,
+                ["title"] = needs.Title,
+                ["reason"] = needs.Reason,
+                ["options"] = new JsonArray([.. needs.Options.Select(o => (JsonNode)new JsonObject { ["choice"] = o.Choice, ["label"] = o.Label })]),
+            },
+            BridgeResultFrame result => Result(result),
             ReplyFrame reply => new JsonObject
             {
                 ["type"] = "reply",
@@ -70,9 +91,63 @@ internal static class FrameSerializer
             "ping" => new PingFrame(),
             "reset" => ReadString(root, "conversationId") is { } conversationId ? new ResetFrame(conversationId) : null,
             "prompt" => ReadPrompt(root),
+            "bridge_send_text" => ReadBridgeCommand(root, BridgeCommandKind.SendText),
+            "bridge_clear" => ReadBridgeCommand(root, BridgeCommandKind.Clear),
+            "bridge_answer" => ReadBridgeCommand(root, BridgeCommandKind.Answer),
+            "bridge_focus" => ReadBridgeCommand(root, BridgeCommandKind.Focus),
             _ => null,
         };
     }
+
+    private static JsonObject Hello(HelloFrame hello)
+    {
+        var node = new JsonObject
+        {
+            ["type"] = "hello",
+            ["agentVersion"] = hello.AgentVersion,
+            ["claudeVersion"] = hello.ClaudeVersion,
+        };
+        if (hello.Machine is not null)
+        {
+            node["machine"] = hello.Machine;
+        }
+
+        return node;
+    }
+
+    private static JsonNode Tab(TerminalTab tab)
+    {
+        var claude = new JsonObject { ["state"] = tab.State };
+        if (tab.Reason is not null)
+        {
+            claude["reason"] = tab.Reason;
+        }
+
+        return new JsonObject
+        {
+            ["tabId"] = tab.TabId,
+            ["title"] = tab.Title,
+            ["focused"] = tab.Focused,
+            ["remote"] = tab.Remote,
+            ["claude"] = claude,
+        };
+    }
+
+    private static JsonObject Result(BridgeResultFrame result)
+    {
+        var node = new JsonObject { ["type"] = "bridge_result", ["id"] = result.Id, ["ok"] = result.Ok };
+        if (!result.Ok)
+        {
+            node["error"] = result.Error;
+        }
+
+        return node;
+    }
+
+    private static BridgeCommandFrame? ReadBridgeCommand(JsonObject root, BridgeCommandKind kind) =>
+        ReadString(root, "id") is { } id && ReadString(root, "tabId") is { } tabId
+            ? new BridgeCommandFrame(id, kind, tabId, ReadString(root, "text"), ReadString(root, "choice"))
+            : null;
 
     private static PromptFrame? ReadPrompt(JsonObject root)
     {

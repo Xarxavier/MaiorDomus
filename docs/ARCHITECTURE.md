@@ -78,10 +78,31 @@ Bot behavior:
 
 - Only private chats are served. A message from a group, supergroup or channel gets one short "Maiordomus only works in a private chat with this bot" reply and nothing else: it never links an account (not even `/start <code>`) and never reaches any agent, because anyone in such a chat could speak for the linked user.
 - `/start <code>` links the Telegram chat to the user. Unknown chats get a short "link your account at <site>" reply and nothing else; their text never reaches any agent.
-- Text from a linked chat becomes an inbound message for that user (see Conversations).
-- Bot commands: `/new` (start a fresh Claude session), `/status` (agent online/offline and last seen), `/help`. Unknown commands answer `/help`; non-text messages are not relayed.
+- Text from a linked chat goes where the user's **mode** says (see "Modes, machines and the dashboard"): in Assistant mode (the default) it becomes an inbound message for that user (see Conversations); in Work mode it is typed into the selected terminal tab and is not stored.
+- Bot commands: `/new` (start a fresh Claude session), `/status` (agents online/offline and last seen, one line per named machine), `/panel` (send the live dashboard), `/pcs` and `/tabs` (same dashboard), `/pc <name>`, `/tab <number|title>`, `/work`, `/home`, `/clear` (Work mode: `/clear` in the selected tab; Assistant mode: same as `/new`), `/help`. Unknown commands answer `/help` in Assistant mode and are typed into the tab in Work mode (they belong to that Claude: `/compact`, `/model`...); non-text messages are not relayed.
 - Replies longer than 4096 characters are split into several messages (at a line break when possible). Message bodies are never logged.
 - Message reactions: the chat channel port (`IChatChannel.ReactAsync`) sets one emoji reaction on a user's message through the Bot API `setMessageReaction`. Only Telegram's standard reaction emoji are accepted (bots cannot use custom or paid reactions); the stored id `<chatId>:<messageId>` must belong to the conversation's chat. A refused or failed reaction returns false and never fails the turn.
+
+### Modes, machines and the dashboard
+
+A user may run one agent per machine (see "Agent WebSocket"). Each user has one selection, persisted in `workspace_selections` (`user_id` primary key, `mode` `assistant`|`work`, `machine`, `tab_id`, `updated_at`; DbUp `0.0.6`): names only, resolved against the user's own live machines every time they are used, so a stale or forged name selects nothing.
+
+- **Assistant mode** (default): today's Maiordomus. Prompts go to the selected machine when it is online, else to any online machine of the user, else they are queued.
+- **Work mode**: chat text drives a terminal tab through the agent of the selected machine ([TERMINAL-BRIDGE.md](TERMINAL-BRIDGE.md)). Offered only while some online machine has a terminal; `/work` refuses otherwise. With the machine offline or no tab selected the bot says so; nothing is queued.
+
+**Dashboard.** `/panel` sends one message, pins it silently and stores its id on the user's `telegram_links` row (`dashboard_message_id`; relinking drops it). Every change (machine connects or leaves, tab list or state changes, selection changes) edits that message in place, at most once per second per user (later changes fold into the next edit; Telegram's "message is not modified" is ignored; a message that can no longer be edited is sent again and re-pinned). The bot never posts a dashboard the user did not ask for. It shows the machines (🟢 online, ⚪ offline, ▶ selected), the mode, and the tabs of the selected machine with their state (⏳ working, ✅ idle, ❗ waiting with the reason, 💤 no Claude, ▶ selected). Inline keyboard: one row of machines, rows of tabs, then `[🛠️ Trabajo]` (Assistant mode, when a terminal is online) or `[🏠 Asistente]` (Work mode), `[🧹 Clear]`, `[🔄]`.
+
+**Buttons.** Callback data is at most 64 bytes and carries short keys, never names: `m:<k>` machine, `t:<k>` tab, `w` / `h` mode, `c` clear, `r` refresh, `g:<k>:<k>` go to a tab (select it in Work mode), `a:<k>:<k>:<choice>` answer a waiting prompt, where `<k>` is the first 8 hex characters of the SHA-256 of the machine name or tab id. Keys are resolved against the pressing chat's own user; anything that matches nothing is answered "no longer valid" and changes nothing. Every press is answered (`answerCallbackQuery`); presses from non-private or unlinked chats do nothing.
+
+**Terminal events.** `bridge_turn_finished` sends `✅ <machine> · <tab> (<duration>)` plus the assistant text, split to 4096 characters, with `[▶ Ir a esta pestaña]` when it is not the selected tab in Work mode. `bridge_needs_you` sends the reason with one button per option, `[✖ Esc]` and, when not selected, `[▶ Ir a esta pestaña]`. A failed command (`bridge_result` not ok) is reported in plain words.
+
+### Notifications from local tools
+
+| Method | Route | Body | Result |
+|---|---|---|---|
+| POST | `/api/notify` | `{ "text" }` | `200 { "delivered": bool }` — sends `🔔 <text>` to the user's linked chat (`delivered: false` without one). Personal access token only (the session cookie gets 401). `text` is trimmed, required (`msnNotifyTextRequired`) and at most 1000 characters (`msnNotifyTextTooLong`). 30 per user per hour, then `429`. |
+
+The agent's `notify` command calls it. A terminal connected through the bridge does not need it for finished turns: `bridge_turn_finished` already notifies, so a terminal should call `notify` only for other events, or the user gets two messages.
 
 ## Conversations and the agent relay
 
@@ -89,7 +110,7 @@ Each linked user has one active conversation per channel. Messages are stored (`
 
 ### Agent WebSocket: `GET /api/agent/ws`
 
-The agent connects with `Authorization: Bearer <personal access token>`. One live connection per user; a new connection replaces the old one. JSON text frames, each with a `type`:
+The agent connects with `Authorization: Bearer <personal access token>` and `X-Maiordomus-Machine: <machine name>` (1-64 of `A-Z a-z 0-9 . _ -`; missing or invalid counts as `default`, which is what agents older than multi-machine support are). One live connection per machine per user: a new connection with the same machine name replaces the old one (closed with policy violation, `Replaced by a newer agent connection`), connections of different machines coexist. A `hello` whose `machine` differs from the header renames the connection (replacing that machine's previous one). JSON text frames, each with a `type`:
 
 Server → agent:
 
@@ -102,20 +123,44 @@ Server → agent:
 Agent → server:
 
 ```json
-{ "type": "hello", "agentVersion": "0.1.0", "claudeVersion": "2.x" }
+{ "type": "hello", "agentVersion": "0.1.0", "claudeVersion": "2.x", "machine": "<machine name>" }
 { "type": "reply", "id": "<prompt id>", "text": "...", "sessionId": "<claude session id>" }
 { "type": "error", "id": "<prompt id>", "message": "msnAgentClaudeFailed" }
 { "type": "pong" }
 ```
 
+Terminal bridge frames (Work mode; see [TERMINAL-BRIDGE.md](TERMINAL-BRIDGE.md) for the terminal side). Server → agent; `id` is a server-generated GUID string:
+
+```json
+{ "type": "bridge_send_text", "id": "<id>", "tabId": "<tab>", "text": "..." }
+{ "type": "bridge_clear", "id": "<id>", "tabId": "<tab>" }
+{ "type": "bridge_answer", "id": "<id>", "tabId": "<tab>", "choice": "1" }
+{ "type": "bridge_focus", "id": "<id>", "tabId": "<tab>" }
+```
+
+Agent → server:
+
+```json
+{ "type": "bridge_tabs", "machine": "<name>", "bridges": 1, "tabs": [{ "tabId": "<tab>", "title": "api", "focused": true, "remote": true, "claude": { "state": "working", "reason": "..." } }] }
+{ "type": "bridge_turn_finished", "machine": "<name>", "tabId": "<tab>", "title": "api", "durationMs": 65000, "text": "<last assistant text>" }
+{ "type": "bridge_needs_you", "machine": "<name>", "tabId": "<tab>", "title": "api", "reason": "Permission: Bash(npm test)", "options": [{ "choice": "1", "label": "Yes" }] }
+{ "type": "bridge_result", "id": "<command id>", "ok": false, "error": "busy" }
+```
+
+- `bridge_tabs` is the full merged tab list of every terminal on the machine, sent when it changes and after every (re)connect; the agent sends nothing until a terminal is reachable, and `bridges: 0` once none is any more. A machine counts as having a terminal from its first `bridge_tabs` with `bridges` > 0 on the current connection. The terminal's working directory and session id are not forwarded.
+- Both ends validate everything with the protocol limits: `tabId` `[A-Za-z0-9-]{1,64}`, `text` 1-16 000 characters with no control character except `\n` (the server turns chat `\r\n` into `\n` and tabs into spaces first), `choice` `"1"`-`"9"` or `"escape"`, titles cut to 100 characters, reasons to 300, option labels to 64, at most 9 options and 50 tabs; malformed entries are dropped. The server refuses an invalid command before it is sent; the agent answers one it still finds invalid with `invalid`.
+- The `machine` field of agent frames is informational: the server attributes every frame to the socket's machine and user.
+- `bridge_result` error codes are the terminal's (`unknown_tab`, `remote_disabled`, `no_claude`, `busy`, `invalid`, `internal`) plus the agent's `bridge_unavailable` (the terminal's connection broke) and `timeout` (no answer in 10 s); anything else is treated as `internal`. Only the connection a command went out on may answer it; the server forgets unanswered commands after 2 minutes.
+
 - `prompt.sessionId` null means "start a new Claude session". The agent always reports the session it used; the server stores it on the conversation.
 - If no agent is connected, the server stores the inbound message as `pending` and replies on the channel that the agent is offline; pending prompts are delivered in order when the agent connects.
+- Prompts go to the selected machine when it is online, else to any online machine of the user. `reset` goes to every connected machine. When the machine carrying the in-flight prompt disconnects or is replaced, the prompt is sent again to another online machine; another machine connecting does not resend it.
 - The server sends at most one in-flight prompt per user; the next waits for the reply or a 10-minute timeout (the prompt is then `failed` and the user told on the chat). An `error` frame also fails the prompt and tells the user. Agent error codes are `msnAgentClaudeFailed`, `msnAgentClaudeTimeout` and `msnAgentClaudeOutputTooLarge` (Claude printed more than 256 KiB; the run is killed). The server accepts only `msn` followed by ASCII letters (at most 64 characters) and treats anything else as `msnAgentClaudeFailed`; a rejected value is logged truncated to 200 characters.
 - Message statuses: inbound `pending` → `delivered` (in flight, `delivered_at` set) → `answered` | `failed`; outbound replies are stored `delivered`. A prompt still in flight when the agent reconnects is sent again (the agent drops prompts whose connection died).
 - Idempotency key: `(conversation_id, channel_message_id)`; Telegram ids are `<chatId>:<messageId>`, because Telegram message ids are only unique per chat.
 - A reply never restores a Claude session cleared by `/new` after its prompt was sent.
 - The socket accepts the personal access token only (never the session cookie). The server remembers which token opened each socket; revoking that token closes the socket (normal closure, `Token revoked`), later frames on it are ignored, and its in-flight prompt is handled as on any disconnect (sent again on the next connection or failed by the timeout).
-- The server pings every 30 s; presence (online, last seen, agent version from `hello`) is kept in memory and shown by `/status`.
+- The server pings every 30 s; presence per machine (online, last seen, agent version from `hello`, terminal tabs) is kept in memory and shown by `/status` and the dashboard. Machines seen since the server started stay listed as offline.
 
 ## MCP server: `/api/mcp`
 
@@ -150,8 +195,9 @@ Streamable HTTP MCP endpoint (official C# SDK) in **stateless** mode: agent runs
 
 `BACK/Maiordomus.Agent` — .NET worker, self-contained (references no server project).
 
-- Config file `maiordomus-agent.json` in the user's config directory (path printed by `maiordomus-agent config path`): `serverUrl` (`https://`; plain `http://` only for `localhost`, `127.0.0.1` or `[::1]`, because the token travels in every request), `token`, `claudePath` (default `claude`), `workingDirectory`, `model`?.
-- Commands: `maiordomus-agent run` (connect and serve), `maiordomus-agent config set <key> <value>`, `maiordomus-agent mcp-hooks` (stdio MCP server exposing local hooks), `maiordomus-agent doctor`.
+- Config file `maiordomus-agent.json` in the user's config directory (path printed by `maiordomus-agent config path`): `serverUrl` (`https://`; plain `http://` only for `localhost`, `127.0.0.1` or `[::1]`, because the token travels in every request), `token`, `claudePath` (default `claude`), `workingDirectory`, `model`?, `agentName`? (the machine name sent in the upgrade header and `hello`; default the computer name reduced to `A-Z a-z 0-9 . _ -`).
+- Commands: `maiordomus-agent run` (connect and serve), `maiordomus-agent config set <key> <value>`, `maiordomus-agent mcp-hooks` (stdio MCP server exposing local hooks), `maiordomus-agent doctor`, `maiordomus-agent notify "<text>"` (`POST /api/notify` with the configured token).
+- While running it also serves the terminal bridge: it watches the bridges directory, connects to every terminal whose process is alive and relays `bridge_*` frames ([TERMINAL-BRIDGE.md](TERMINAL-BRIDGE.md)). Terminal commands run outside the prompt queue, so typing into a tab never waits for an assistant turn.
 - For each `prompt` it runs the Claude Code CLI headless (arguments as a list, never a shell string):
   `claude -p --output-format json [--resume <sessionId>] --mcp-config <generated file> --strict-mcp-config --permission-mode dontAsk --allowedTools mcp__maiordomus__* mcp__hooks__* [--model <model>] -- <text>`
   - The generated MCP config declares the remote server (`<serverUrl>/api/mcp`, bearer token) and the local `hooks` stdio server; `--strict-mcp-config` ignores any other MCP server the user has configured.

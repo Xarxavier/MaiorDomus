@@ -1,16 +1,21 @@
 using System.Collections.Concurrent;
 using Maiordomus.Application.Common.Abstractions;
+using Maiordomus.Application.Common.Workspace;
 using Maiordomus.Application.Features.Conversations.GetNextPendingPrompt;
 using Maiordomus.Application.Features.Conversations.RecordAgentError;
 using Maiordomus.Application.Features.Conversations.RecordAgentReply;
+using Maiordomus.Application.Features.Workspace.GetSelection;
 
 namespace Maiordomus.Host.Agents;
 
 /// <summary>
-/// Tracks the live agent connection of each user and moves prompts and replies between the queue and
-/// the agent. One connection per user (a new one replaces the old) and one prompt in flight per user;
-/// the queue itself lives in the database, so nothing is lost when the server or the agent restarts.
-/// Every frame is attributed to the user of the token that opened the socket, never to ids in the frame.
+/// Tracks the live agent connections of each user and moves prompts, replies and terminal commands
+/// between them, the queue and the chat. A user may run one agent per machine: connections of
+/// different machines coexist, and a new connection for the same machine name replaces the old one.
+/// One prompt is in flight per user, on the selected machine when it is online, else on any; the
+/// queue itself lives in the database, so nothing is lost when the server or an agent restarts.
+/// Every frame is attributed to the user of the token that opened the socket and to the machine of
+/// that socket, never to ids in the frame.
 /// </summary>
 public sealed class AgentHub(
     IServiceScopeFactory scopes,
@@ -26,59 +31,100 @@ public sealed class AgentHub(
     public const int MaxLoggedErrorLength = 200;
     public const string AgentErrorText = "Your agent could not answer this message. Please try again.";
 
-    private readonly ConcurrentDictionary<Guid, IAgentSocket> _connections = new();
+    /// <summary>Upgrade header carrying the machine name, so replacement is decided before any frame arrives.</summary>
+    public const string MachineHeader = "X-Maiordomus-Machine";
 
-    /// <summary>The personal access token each live socket authenticated with, so revoking it can close that socket.</summary>
-    private readonly ConcurrentDictionary<IAgentSocket, Guid> _socketTokens = new(ReferenceEqualityComparer.Instance);
-    private readonly ConcurrentDictionary<Guid, Presence> _presence = new();
+    /// <summary>A terminal command the agent never answers is forgotten after this; the user just sees no failure.</summary>
+    public static readonly TimeSpan CommandTimeout = TimeSpan.FromMinutes(2);
+
+    private readonly ConcurrentDictionary<Guid, UserAgents> _users = new();
+
+    /// <summary>Which user and connection each live socket belongs to; a socket missing here is ignored.</summary>
+    private readonly ConcurrentDictionary<IAgentSocket, (Guid UserId, Connection Connection)> _sockets = new(ReferenceEqualityComparer.Instance);
+
+    private readonly ConcurrentDictionary<string, PendingCommand> _commands = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _pumpLocks = new();
     private readonly Dictionary<string, IChatChannel> _channels = channels.ToDictionary(c => c.Name);
 
-    public AgentPresence GetPresence(Guid userId) =>
-        _presence.TryGetValue(userId, out var presence)
-            ? new AgentPresence(_connections.ContainsKey(userId), presence.LastSeenAt, presence.AgentVersion)
-            : new AgentPresence(false, null, null);
-
-    public async Task ConnectAsync(Guid userId, Guid tokenId, IAgentSocket socket, CancellationToken ct)
+    public AgentPresence GetPresence(Guid userId)
     {
-        _socketTokens[socket] = tokenId;
-        IAgentSocket? previous = null;
-        _connections.AddOrUpdate(userId, socket, (_, existing) =>
+        var machines = GetMachines(userId);
+        if (machines.Count == 0)
         {
-            previous = existing;
-            return socket;
-        });
-        Touch(userId, agentVersion: null);
-        logger.LogInformation("Agent of user {UserId} connected.", userId);
-
-        if (previous is not null && !ReferenceEquals(previous, socket))
-        {
-            await CloseQuietlyAsync(previous, AgentCloseStatus.PolicyViolation, ReplacedReason, ct);
+            return new AgentPresence(false, null, null);
         }
 
-        // Whatever was in flight went out on a connection that is gone; the agent expects it again.
-        await PumpAsync(userId, reconnected: true, ct);
+        var latest = machines.MaxBy(m => m.LastSeenAt)!;
+        return new AgentPresence(machines.Any(m => m.Online), latest.LastSeenAt, machines.Where(m => m.AgentVersion is not null).MaxBy(m => m.LastSeenAt)?.AgentVersion);
     }
 
-    public Task DisconnectAsync(Guid userId, IAgentSocket socket)
+    public IReadOnlyList<MachinePresence> GetMachines(Guid userId)
     {
-        _socketTokens.TryRemove(socket, out _);
-        // Only the current socket counts: a replaced one closing late must not mark the user offline.
-        if (RemoveCurrent(userId, socket))
+        if (!_users.TryGetValue(userId, out var agents))
         {
-            logger.LogInformation("Agent of user {UserId} disconnected.", userId);
+            return [];
         }
 
-        return Task.CompletedTask;
+        lock (agents.Gate)
+        {
+            var live = agents.Live.Select(c => new MachinePresence(c.Machine, true, c.LastSeenAt, c.AgentVersion, c.Tabs is not null, c.Tabs ?? []));
+            var offline = agents.Known
+                .Where(k => agents.Live.All(c => c.Machine != k.Key))
+                .Select(k => new MachinePresence(k.Key, false, k.Value.LastSeenAt, k.Value.AgentVersion, false, []));
+            return [.. live.Concat(offline).OrderBy(m => m.Name, StringComparer.Ordinal)];
+        }
     }
 
-    public async Task HandleFrameAsync(Guid userId, IAgentSocket socket, string json, CancellationToken ct)
+    /// <summary>Connects an agent that sent no machine name: it counts as machine <see cref="BridgeRules.DefaultMachine"/>.</summary>
+    public Task ConnectAsync(Guid userId, Guid tokenId, IAgentSocket socket, CancellationToken ct) =>
+        ConnectAsync(userId, tokenId, machine: null, socket, ct);
+
+    public async Task ConnectAsync(Guid userId, Guid tokenId, string? machine, IAgentSocket socket, CancellationToken ct)
     {
-        if (!IsCurrent(userId, socket))
+        var agents = _users.GetOrAdd(userId, _ => new UserAgents());
+        var connection = new Connection(socket, tokenId, BridgeRules.MachineNameOrDefault(machine), time.GetUtcNow());
+        List<Connection> replaced;
+        bool carrierGone;
+        lock (agents.Gate)
+        {
+            replaced = TakeOver(agents, connection, connection.Machine);
+            agents.Live.Add(connection);
+            // Whatever was in flight went out on a connection that is gone; the agent expects it again.
+            carrierGone = agents.Carrier is null || !agents.Live.Contains(agents.Carrier);
+            if (carrierGone)
+            {
+                agents.Carrier = null;
+            }
+        }
+
+        _sockets[socket] = (userId, connection);
+        logger.LogInformation("Agent of user {UserId} on machine {Machine} connected.", userId, connection.Machine);
+        await CloseReplacedAsync(replaced, ct);
+        await PumpAsync(userId, reconnected: carrierGone, ct);
+        await RaiseAsync(e => e.MachinesChangedAsync(userId, ct));
+    }
+
+    public async Task DisconnectAsync(Guid userId, IAgentSocket socket)
+    {
+        // Only a current socket counts: a replaced or revoked one closing late must change nothing.
+        if (!_sockets.TryGetValue(socket, out var entry) || entry.UserId != userId || !_sockets.TryRemove(socket, out _))
         {
             return;
         }
 
+        var resend = Remove(userId, entry.Connection);
+        logger.LogInformation("Agent of user {UserId} on machine {Machine} disconnected.", userId, entry.Connection.Machine);
+        await AfterRemovalAsync(userId, resend, CancellationToken.None);
+    }
+
+    public async Task HandleFrameAsync(Guid userId, IAgentSocket socket, string json, CancellationToken ct)
+    {
+        if (!_sockets.TryGetValue(socket, out var entry) || entry.UserId != userId)
+        {
+            return;
+        }
+
+        var connection = entry.Connection;
         var frame = AgentProtocol.Parse(json);
         if (frame is null)
         {
@@ -86,9 +132,12 @@ public sealed class AgentHub(
             return;
         }
 
-        Touch(userId, (frame as AgentHelloFrame)?.AgentVersion);
+        Touch(userId, connection, (frame as AgentHelloFrame)?.AgentVersion);
         switch (frame)
         {
+            case AgentHelloFrame { Machine: { } machine } when machine != connection.Machine:
+                await RenameAsync(userId, connection, machine, ct);
+                break;
             case AgentReplyFrame reply:
                 await HandleReplyAsync(userId, reply, ct);
                 await PumpAsync(userId, reconnected: false, ct);
@@ -97,12 +146,25 @@ public sealed class AgentHub(
                 await HandleErrorAsync(userId, error, ct);
                 await PumpAsync(userId, reconnected: false, ct);
                 break;
+            case AgentBridgeTabsFrame tabs:
+                connection.Tabs = tabs.Available ? tabs.Tabs : null;
+                await RaiseAsync(e => e.MachinesChangedAsync(userId, ct));
+                break;
+            case AgentBridgeTurnFinishedFrame turn:
+                await RaiseAsync(e => e.TurnFinishedAsync(userId, new BridgeTurnFinished(connection.Machine, turn.TabId, turn.Title, turn.DurationMs, turn.Text), ct));
+                break;
+            case AgentBridgeNeedsYouFrame needs:
+                await RaiseAsync(e => e.NeedsYouAsync(userId, new BridgeNeedsYou(connection.Machine, needs.TabId, needs.Title, needs.Reason, needs.Options), ct));
+                break;
+            case AgentBridgeResultFrame result:
+                await HandleBridgeResultAsync(userId, connection, result, ct);
+                break;
         }
     }
 
     public async Task<bool> PromptQueuedAsync(Guid userId, CancellationToken ct)
     {
-        if (!_connections.ContainsKey(userId))
+        if (LiveConnections(userId).Count == 0)
         {
             return false;
         }
@@ -113,42 +175,189 @@ public sealed class AgentHub(
 
     public async Task ResetAsync(Guid userId, Guid conversationId, CancellationToken ct)
     {
-        if (_connections.TryGetValue(userId, out var socket))
+        // Every machine may serve the next prompt, so every agent forgets the old session.
+        foreach (var connection in LiveConnections(userId))
         {
-            await SendQuietlyAsync(userId, socket, AgentProtocol.Reset(conversationId), ct);
+            await SendQuietlyAsync(userId, connection.Socket, AgentProtocol.Reset(conversationId), ct);
         }
+    }
+
+    public async Task<BridgeCommandOutcome> SendBridgeCommandAsync(Guid userId, string machine, BridgeCommand command, CancellationToken ct)
+    {
+        if (!BridgeRules.IsValid(command))
+        {
+            return BridgeCommandOutcome.Invalid;
+        }
+
+        var connection = LiveConnections(userId).FirstOrDefault(c => c.Machine == machine);
+        if (connection is null)
+        {
+            return BridgeCommandOutcome.MachineOffline;
+        }
+
+        if (connection.Tabs is null)
+        {
+            return BridgeCommandOutcome.NoBridge;
+        }
+
+        var id = Guid.CreateVersion7(time.GetUtcNow()).ToString();
+        _commands[id] = new PendingCommand(userId, connection, command.Kind, command.TabId, time.GetUtcNow());
+        await SendQuietlyAsync(userId, connection.Socket, AgentProtocol.Bridge(id, command), ct);
+        return BridgeCommandOutcome.Sent;
     }
 
     /// <summary>
     /// The socket stops being current before it is closed, so frames it still sends are ignored and no
-    /// prompt goes out on it. An in-flight prompt is treated as on any disconnect: it stays in flight
-    /// and is sent again when the agent reconnects with a valid token (or times out).
+    /// prompt goes out on it. An in-flight prompt is treated as on any disconnect: it is sent again on
+    /// another live connection of the user, or when the agent reconnects with a valid token (or times out).
     /// </summary>
     public async Task DisconnectTokenAsync(Guid tokenId, CancellationToken ct)
     {
-        foreach (var (userId, socket) in _connections.ToArray())
+        foreach (var (socket, entry) in _sockets.ToArray())
         {
-            if (!_socketTokens.TryGetValue(socket, out var socketToken) || socketToken != tokenId || !RemoveCurrent(userId, socket))
+            if (entry.Connection.TokenId != tokenId || !_sockets.TryRemove(socket, out _))
             {
                 continue;
             }
 
-            logger.LogInformation("Agent of user {UserId} disconnected: its token was revoked.", userId);
+            var resend = Remove(entry.UserId, entry.Connection);
+            logger.LogInformation("Agent of user {UserId} disconnected: its token was revoked.", entry.UserId);
             await CloseQuietlyAsync(socket, AgentCloseStatus.Normal, RevokedReason, ct);
+            await AfterRemovalAsync(entry.UserId, resend, ct);
         }
     }
 
     /// <summary>
-    /// Heartbeat: pings every agent (the agent answers pong, which refreshes last seen) and re-checks
-    /// each queue so a prompt stuck past the in-flight timeout is failed and the next one goes out.
+    /// Heartbeat: pings every agent (the agent answers pong, which refreshes last seen), re-checks each
+    /// queue so a prompt stuck past the in-flight timeout is failed and the next one goes out, and
+    /// forgets terminal commands no agent answered.
     /// </summary>
     public async Task TickAsync(CancellationToken ct)
     {
-        foreach (var (userId, socket) in _connections.ToArray())
+        foreach (var (userId, agents) in _users.ToArray())
         {
-            await SendQuietlyAsync(userId, socket, AgentProtocol.Ping(), ct);
+            List<Connection> live;
+            lock (agents.Gate)
+            {
+                live = [.. agents.Live];
+            }
+
+            if (live.Count == 0)
+            {
+                continue;
+            }
+
+            foreach (var connection in live)
+            {
+                await SendQuietlyAsync(userId, connection.Socket, AgentProtocol.Ping(), ct);
+            }
+
             await PumpAsync(userId, reconnected: false, ct);
         }
+
+        var expired = time.GetUtcNow() - CommandTimeout;
+        foreach (var (id, command) in _commands.ToArray())
+        {
+            if (command.SentAt <= expired)
+            {
+                _commands.TryRemove(id, out _);
+            }
+        }
+    }
+
+    private async Task RenameAsync(Guid userId, Connection connection, string machine, CancellationToken ct)
+    {
+        if (!_users.TryGetValue(userId, out var agents))
+        {
+            return;
+        }
+
+        List<Connection> replaced;
+        bool resend;
+        lock (agents.Gate)
+        {
+            if (!agents.Live.Contains(connection))
+            {
+                return;
+            }
+
+            replaced = TakeOver(agents, connection, machine);
+            agents.Known[connection.Machine] = new KnownMachine(time.GetUtcNow(), connection.AgentVersion);
+            connection.Machine = machine;
+            resend = agents.Carrier is null && replaced.Count > 0;
+        }
+
+        await CloseReplacedAsync(replaced, ct);
+        if (resend)
+        {
+            await PumpAsync(userId, reconnected: true, ct);
+        }
+
+        await RaiseAsync(e => e.MachinesChangedAsync(userId, ct));
+    }
+
+    /// <summary>
+    /// Removes the user's other live connections of <paramref name="machine"/> (the caller holds the lock).
+    /// When one of them carried the in-flight prompt, the carrier is cleared so the prompt is sent again.
+    /// </summary>
+    private List<Connection> TakeOver(UserAgents agents, Connection newcomer, string machine)
+    {
+        var replaced = agents.Live.Where(c => c.Machine == machine && !ReferenceEquals(c, newcomer)).ToList();
+        foreach (var old in replaced)
+        {
+            agents.Live.Remove(old);
+            _sockets.TryRemove(old.Socket, out _);
+            if (ReferenceEquals(agents.Carrier, old))
+            {
+                agents.Carrier = null;
+            }
+        }
+
+        return replaced;
+    }
+
+    private async Task CloseReplacedAsync(List<Connection> replaced, CancellationToken ct)
+    {
+        foreach (var old in replaced)
+        {
+            await CloseQuietlyAsync(old.Socket, AgentCloseStatus.PolicyViolation, ReplacedReason, ct);
+        }
+    }
+
+    /// <summary>Takes a connection out of the live set; true when it carried the in-flight prompt and another machine can take it.</summary>
+    private bool Remove(Guid userId, Connection connection)
+    {
+        if (!_users.TryGetValue(userId, out var agents))
+        {
+            return false;
+        }
+
+        lock (agents.Gate)
+        {
+            if (!agents.Live.Remove(connection))
+            {
+                return false;
+            }
+
+            agents.Known[connection.Machine] = new KnownMachine(time.GetUtcNow(), connection.AgentVersion);
+            if (!ReferenceEquals(agents.Carrier, connection))
+            {
+                return false;
+            }
+
+            agents.Carrier = null;
+            return agents.Live.Count > 0;
+        }
+    }
+
+    private async Task AfterRemovalAsync(Guid userId, bool resend, CancellationToken ct)
+    {
+        if (resend)
+        {
+            await PumpAsync(userId, reconnected: true, ct);
+        }
+
+        await RaiseAsync(e => e.MachinesChangedAsync(userId, ct));
     }
 
     private async Task HandleReplyAsync(Guid userId, AgentReplyFrame reply, CancellationToken ct)
@@ -195,6 +404,22 @@ public sealed class AgentHub(
         await DeliverAsync(recorded.Channel, recorded.ExternalChatId, AgentErrorText, ct);
     }
 
+    /// <summary>Only the connection a command went out on may answer it; anything else is an echo nobody asked for.</summary>
+    private async Task HandleBridgeResultAsync(Guid userId, Connection connection, AgentBridgeResultFrame result, CancellationToken ct)
+    {
+        if (!_commands.TryGetValue(result.Id, out var command) || command.UserId != userId || !ReferenceEquals(command.Connection, connection)
+            || !_commands.TryRemove(result.Id, out _))
+        {
+            return;
+        }
+
+        if (!result.Ok)
+        {
+            logger.LogInformation("Terminal command {Kind} of user {UserId} failed: {Error}.", command.Kind, userId, result.Error);
+            await RaiseAsync(e => e.CommandFailedAsync(userId, new BridgeCommandFailed(connection.Machine, command.TabId, command.Kind, result.Error ?? "internal"), ct));
+        }
+    }
+
     /// <summary>Sends the next prompt if none is in flight. Serialized per user so two triggers never claim twice.</summary>
     private async Task PumpAsync(Guid userId, bool reconnected, CancellationToken ct)
     {
@@ -202,14 +427,17 @@ public sealed class AgentHub(
         await gate.WaitAsync(ct);
         try
         {
-            if (!_connections.TryGetValue(userId, out var socket))
+            if (LiveConnections(userId).Count == 0)
             {
                 return;
             }
 
             GetNextPendingPromptResponse next;
+            string? selectedMachine;
             await using (var scope = scopes.CreateAsyncScope())
             {
+                selectedMachine = (await scope.ServiceProvider.GetRequiredService<IGetSelectionHandler>()
+                    .ExecuteAsync(ct, new GetSelectionRequest(userId))).Machine;
                 next = await scope.ServiceProvider.GetRequiredService<IGetNextPendingPromptHandler>()
                     .ExecuteAsync(ct, new GetNextPendingPromptRequest(userId, reconnected));
             }
@@ -220,15 +448,60 @@ public sealed class AgentHub(
                 await DeliverAsync(failed.Channel, failed.ExternalChatId, TimedOutText, ct);
             }
 
-            if (next.Prompt is { } prompt)
+            if (next.Prompt is not { } prompt)
             {
-                // A failed send leaves the prompt in flight; the next connection sends it again.
-                await SendQuietlyAsync(userId, socket, AgentProtocol.Prompt(prompt.Id, prompt.ConversationId, prompt.Text, prompt.SessionId), ct);
+                return;
             }
+
+            var live = LiveConnections(userId);
+            var target = live.FirstOrDefault(c => c.Machine == selectedMachine) ?? live.FirstOrDefault();
+            if (target is null || !_users.TryGetValue(userId, out var agents))
+            {
+                // Every agent left meanwhile: the prompt stays in flight and goes out again on the next connection.
+                return;
+            }
+
+            lock (agents.Gate)
+            {
+                agents.Carrier = target;
+            }
+
+            // A failed send leaves the prompt in flight; the next connection sends it again.
+            await SendQuietlyAsync(userId, target.Socket, AgentProtocol.Prompt(prompt.Id, prompt.ConversationId, prompt.Text, prompt.SessionId), ct);
         }
         finally
         {
             gate.Release();
+        }
+    }
+
+    private List<Connection> LiveConnections(Guid userId)
+    {
+        if (!_users.TryGetValue(userId, out var agents))
+        {
+            return [];
+        }
+
+        lock (agents.Gate)
+        {
+            return [.. agents.Live];
+        }
+    }
+
+    /// <summary>Tells the chat channels; a failing listener is logged and never breaks the agent connection.</summary>
+    private async Task RaiseAsync(Func<IWorkspaceEvents, Task> raise)
+    {
+        try
+        {
+            await using var scope = scopes.CreateAsyncScope();
+            foreach (var listener in scope.ServiceProvider.GetServices<IWorkspaceEvents>())
+            {
+                await raise(listener);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "A workspace event listener failed.");
         }
     }
 
@@ -246,26 +519,19 @@ public sealed class AgentHub(
         }
     }
 
-    /// <summary>Removes the user's connection only if it is still this socket; marks the user offline when it was.</summary>
-    private bool RemoveCurrent(Guid userId, IAgentSocket socket)
+    private void Touch(Guid userId, Connection connection, string? agentVersion)
     {
-        if (!((ICollection<KeyValuePair<Guid, IAgentSocket>>)_connections).Remove(new KeyValuePair<Guid, IAgentSocket>(userId, socket)))
+        if (!_users.TryGetValue(userId, out var agents))
         {
-            return false;
+            return;
         }
 
-        Touch(userId, agentVersion: null);
-        return true;
+        lock (agents.Gate)
+        {
+            connection.LastSeenAt = time.GetUtcNow();
+            connection.AgentVersion = agentVersion ?? connection.AgentVersion;
+        }
     }
-
-    private bool IsCurrent(Guid userId, IAgentSocket socket) =>
-        _connections.TryGetValue(userId, out var current) && ReferenceEquals(current, socket);
-
-    private void Touch(Guid userId, string? agentVersion) =>
-        _presence.AddOrUpdate(
-            userId,
-            _ => new Presence(time.GetUtcNow(), agentVersion),
-            (_, existing) => new Presence(time.GetUtcNow(), agentVersion ?? existing.AgentVersion));
 
     private async Task SendQuietlyAsync(Guid userId, IAgentSocket socket, string json, CancellationToken ct)
     {
@@ -310,5 +576,34 @@ public sealed class AgentHub(
     private static string TruncateForLog(string? text) =>
         text is null ? string.Empty : text.Length <= MaxLoggedErrorLength ? text : text[..MaxLoggedErrorLength] + "...";
 
-    private sealed record Presence(DateTimeOffset LastSeenAt, string? AgentVersion);
+    /// <summary>One live agent socket. Mutable fields change under the owning <see cref="UserAgents.Gate"/>.</summary>
+    private sealed class Connection(IAgentSocket socket, Guid tokenId, string machine, DateTimeOffset connectedAt)
+    {
+        public IAgentSocket Socket { get; } = socket;
+        public Guid TokenId { get; } = tokenId;
+        public string Machine { get; set; } = machine;
+        public DateTimeOffset LastSeenAt { get; set; } = connectedAt;
+        public string? AgentVersion { get; set; }
+
+        /// <summary>Null until the agent reports a terminal on this connection.</summary>
+        public IReadOnlyList<BridgeTab>? Tabs { get; set; }
+    }
+
+    private sealed class UserAgents
+    {
+        public Lock Gate { get; } = new();
+
+        /// <summary>In connection order, at most one per machine name.</summary>
+        public List<Connection> Live { get; } = [];
+
+        /// <summary>Machines seen since the server started, for showing them offline.</summary>
+        public Dictionary<string, KnownMachine> Known { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>The connection the in-flight prompt went out on; null when unknown (then it is sent again).</summary>
+        public Connection? Carrier { get; set; }
+    }
+
+    private sealed record KnownMachine(DateTimeOffset LastSeenAt, string? AgentVersion);
+
+    private sealed record PendingCommand(Guid UserId, Connection Connection, BridgeCommandKind Kind, string TabId, DateTimeOffset SentAt);
 }

@@ -30,6 +30,7 @@ try
         ["config", .. var rest] => ConfigCommand.Run(rest, store),
         ["mcp-hooks"] => await RunHooksServerAsync(store, shutdown.Token),
         ["doctor"] => await DoctorCommand.RunAsync(store, shutdown.Token),
+        ["notify", var text] => await NotifyCommand.RunAsync(text, store, shutdown.Token),
         ["--version"] => PrintVersion(),
         _ => PrintUsage(),
     };
@@ -76,7 +77,8 @@ static int PrintUsage()
           run                         Connect to the server and serve prompts.
           config path                 Print the config file path.
           config show                 Print the configuration (token masked).
-          config set <key> <value>    Set serverUrl, token, claudePath, workingDirectory or model.
+          config set <key> <value>    Set serverUrl, token, claudePath, workingDirectory, model or agentName.
+          notify "<text>"             Send a short text (at most 1000 characters) to your chat.
           doctor                      Check configuration, Claude Code and server reachability.
           mcp-hooks                   Stdio MCP server for local hooks (started by Claude Code).
         """);
