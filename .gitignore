@@ -424,3 +424,27 @@ FodyWeavers.xsd
 
 # Official VS Code C# Dev Kit Extension exclusion
 #*.lscache
+
+## Mayordomo local data (never commit)
+.env
+.env.*
+!.env.example
+CLAUDE.local.md
+data/
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+*.db-wal
+*.db-shm
+logs/
+*.log
+.wwebjs_auth/
+.wwebjs_cache/
+auth_info*/
+whatsapp-session*/
+
+## Local-only working notes and private term list (never commit)
+odd/
+.privacy-denylist
+.claude/settings.local.json
