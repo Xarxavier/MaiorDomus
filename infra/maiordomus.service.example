@@ -1,0 +1,29 @@
+# /etc/systemd/system/maiordomus.service
+[Unit]
+Description=Maiordomus web app and API (ASP.NET Core)
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+# exec, not notify: the host does not signal readiness to systemd.
+Type=exec
+User=maiordomus
+Group=maiordomus
+WorkingDirectory=/opt/maiordomus/app
+EnvironmentFile=/etc/maiordomus/env
+# Writable HOME for ASP.NET Core Data Protection keys (.aspnet/).
+Environment=HOME=/opt/maiordomus
+Environment=ASPNETCORE_URLS=http://127.0.0.1:5180
+ExecStart=/usr/bin/dotnet /opt/maiordomus/app/Maiordomus.Host.dll
+Restart=always
+RestartSec=5
+KillSignal=SIGINT
+TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/maiordomus/.aspnet
+
+[Install]
+WantedBy=multi-user.target

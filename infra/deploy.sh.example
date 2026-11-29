@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Usage: deploy.sh <publish_dir>
+# Copies a published Host (wwwroot populated with the built FRONT) into the app folder,
+# restarts the service and waits until it answers /health/live.
+# Install on the server as root-owned, e.g. /opt/maiordomus/deploy.sh, and adjust the variables.
+set -euo pipefail
+
+SRC="${1:?publish dir required}"
+APP=/opt/maiordomus/app
+PORT=5180
+SERVICE=maiordomus
+OWNER=maiordomus:maiordomus
+
+[ -f "$SRC/Maiordomus.Host.dll" ] || { echo "Maiordomus.Host.dll not found in $SRC" >&2; exit 1; }
+[ -f "$SRC/wwwroot/index.html" ] || { echo "wwwroot/index.html not found in $SRC (frontend missing)" >&2; exit 1; }
+
+rsync -a --delete --chown="$OWNER" "$SRC"/ "$APP"/
+chmod -R u=rwX,g=rX,o= "$APP"
+systemctl enable --now "$SERVICE" >/dev/null 2>&1
+systemctl restart "$SERVICE"
+
+for _ in $(seq 1 30); do
+  if curl -fsS "http://127.0.0.1:$PORT/health/live" >/dev/null 2>&1; then
+    echo "deploy ok"
+    exit 0
+  fi
+  sleep 1
+done
+
+echo "service did not become healthy" >&2
+journalctl -u "$SERVICE" -n 50 --no-pager >&2
+exit 1
