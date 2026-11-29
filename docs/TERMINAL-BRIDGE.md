@@ -52,7 +52,7 @@ Each running terminal window that implements the bridge:
 | `type` | Fields | Result |
 |---|---|---|
 | `list` | — | `{ "tabs": [Tab] }` |
-| `send_text` | `tabId`, `text` (≤ 16 000 chars, no control characters except `\n`) | `{}` — typed into the tab as a paste followed by Enter, exactly as if the user typed it |
+| `send_text` | `tabId`, `text` (≤ 16 000 chars, no control characters except `\n`, no line whose first non-blank character is `!`) | `{}` — typed into the tab as a paste followed by Enter, exactly as if the user typed it |
 | `clear` | `tabId` | `{}` — sends `/clear` + Enter to the tab's Claude |
 | `answer` | `tabId`, `choice`: `"1"`–`"9"` or `"escape"` | `{}` — answers the visible permission/selection prompt |
 | `focus` | `tabId` | `{}` — brings the tab to front (optional; may be a no-op) |

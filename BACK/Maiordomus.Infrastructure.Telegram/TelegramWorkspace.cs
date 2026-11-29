@@ -131,7 +131,13 @@ public sealed class TelegramWorkspace(
             return problem;
         }
 
-        var outcome = await relay.SendBridgeCommandAsync(userId, view.Machine!.Name, BridgeCommand.SendText(view.Tab!.TabId, BridgeRules.NormalizeText(text)), ct);
+        var normalized = BridgeRules.NormalizeText(text);
+        if (BridgeRules.HasShellModeLine(normalized))
+        {
+            return TelegramBotTexts.ShellModeNotAllowed;
+        }
+
+        var outcome = await relay.SendBridgeCommandAsync(userId, view.Machine!.Name, BridgeCommand.SendText(view.Tab!.TabId, normalized), ct);
         return outcome switch
         {
             BridgeCommandOutcome.Sent => null,

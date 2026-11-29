@@ -12,8 +12,14 @@ namespace Maiordomus.Agent.Application;
 /// Terminal commands (<see cref="BridgeCommandFrame"/>) run off the prompt queue too: typing into a
 /// terminal tab must not wait for an assistant turn to finish.
 /// </remarks>
+/// <remarks>
+/// A prompt id already running, queued or answered is ignored: the server may send a prompt again
+/// after a reconnect race, and running it twice would answer the chat twice.
+/// </remarks>
 internal sealed class AgentSession(PromptProcessor processor, IBridgeCommands? bridge = null)
 {
+    private readonly RecentPrompts _recent = new();
+
     public async Task RunAsync(IAgentDuplexConnection connection, HelloFrame hello, CancellationToken ct)
     {
         await connection.SendAsync(hello, ct);
@@ -41,6 +47,8 @@ internal sealed class AgentSession(PromptProcessor processor, IBridgeCommands? b
                         commands.Add(bridge is null
                             ? connection.SendAsync(new BridgeResultFrame(command.Id, false, "bridge_unavailable"), stop.Token)
                             : bridge.HandleAsync(command, connection, stop.Token));
+                        break;
+                    case PromptFrame prompt when !_recent.TryBegin(prompt.Id):
                         break;
                     case PromptFrame or ResetFrame:
                         // Resets go through the same queue so they apply in order relative to prompts.
@@ -70,7 +78,14 @@ internal sealed class AgentSession(PromptProcessor processor, IBridgeCommands? b
 
         // Queued prompts still get processed; if the socket is gone their send fails, which ends the
         // session with an exception so the caller reconnects and the server re-delivers them.
-        await worker;
+        try
+        {
+            await worker;
+        }
+        finally
+        {
+            _recent.ForgetUnanswered();
+        }
     }
 
     private async Task RunWorkerAsync(ChannelReader<ServerFrame> reader, IAgentConnection connection, CancellationTokenSource stop)
@@ -97,6 +112,7 @@ internal sealed class AgentSession(PromptProcessor processor, IBridgeCommands? b
                     break;
                 case PromptFrame prompt:
                     await processor.ProcessAsync(prompt, connection, ct);
+                    _recent.Answered(prompt.Id);
                     break;
             }
         }

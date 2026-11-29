@@ -67,6 +67,47 @@ public class AgentSessionTests
         Assert.Null(Assert.Single(runner.Requests).ResumeSessionId);
     }
 
+    [Fact]
+    public async Task A_prompt_id_already_answered_or_queued_is_not_run_again()
+    {
+        var runner = new FakeClaudeRunner()
+            .Returns(ClaudeRunResult.Success("one", "s-1"))
+            .Returns(ClaudeRunResult.Success("two", "s-1"));
+        var session = new AgentSession(new PromptProcessor(runner, TimeProvider.System, TimeSpan.FromMinutes(1)));
+        var first = new ScriptedConnection(
+            keepOpen: false,
+            new PromptFrame("p-1", "c-1", "first", null),
+            new PromptFrame("p-1", "c-1", "first", null));
+        await session.RunAsync(first, new HelloFrame("0.1.0", "2.1.0"), CancellationToken.None);
+
+        // The next connection gets the same id again, then a new prompt.
+        var second = new ScriptedConnection(
+            keepOpen: false,
+            new PromptFrame("p-1", "c-1", "first", null),
+            new PromptFrame("p-2", "c-1", "second", "s-1"));
+        await session.RunAsync(second, new HelloFrame("0.1.0", "2.1.0"), CancellationToken.None);
+
+        Assert.Equal(["first", "second"], runner.Requests.Select(r => r.Prompt));
+        Assert.Equal([new ReplyFrame("p-1", "one", "s-1")], first.Sent.OfType<ReplyFrame>());
+        Assert.Equal([new ReplyFrame("p-2", "two", "s-1")], second.Sent.OfType<ReplyFrame>());
+    }
+
+    [Fact]
+    public async Task A_prompt_whose_reply_could_not_be_sent_runs_again_when_resent()
+    {
+        var runner = new FakeClaudeRunner()
+            .Returns(ClaudeRunResult.Success("lost", "s-1"))
+            .Returns(ClaudeRunResult.Success("again", "s-1"));
+        var session = new AgentSession(new PromptProcessor(runner, TimeProvider.System, TimeSpan.FromMinutes(1)));
+        var broken = new ScriptedConnection(keepOpen: false, new PromptFrame("p-1", "c-1", "hi", null)) { FailReplies = true };
+        await Assert.ThrowsAnyAsync<IOException>(() => session.RunAsync(broken, new HelloFrame("0.1.0", "2.1.0"), CancellationToken.None));
+
+        var next = new ScriptedConnection(keepOpen: false, new PromptFrame("p-1", "c-1", "hi", null));
+        await session.RunAsync(next, new HelloFrame("0.1.0", "2.1.0"), CancellationToken.None);
+
+        Assert.Equal([new ReplyFrame("p-1", "again", "s-1")], next.Sent.OfType<ReplyFrame>());
+    }
+
     private sealed class ScriptedConnection : IAgentDuplexConnection
     {
         private readonly Channel<ServerFrame> _inbound = Channel.CreateUnbounded<ServerFrame>();
@@ -107,8 +148,16 @@ public class AgentSessionTests
             throw new TimeoutException("Expected frame was not sent.");
         }
 
+        /// <summary>Replies fail to send, as on a socket that broke after the prompt arrived.</summary>
+        public bool FailReplies { get; init; }
+
         public Task SendAsync(AgentFrame frame, CancellationToken ct)
         {
+            if (FailReplies && frame is ReplyFrame or ErrorFrame)
+            {
+                throw new IOException("The socket is gone.");
+            }
+
             lock (Sent)
             {
                 Sent.Add(frame);

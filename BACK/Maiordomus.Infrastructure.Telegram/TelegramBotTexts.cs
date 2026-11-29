@@ -26,6 +26,8 @@ public static class TelegramBotTexts
 
     public const string TextTooLongForTerminal = "That message is too long for a terminal (16 000 characters at most).";
 
+    public const string ShellModeNotAllowed = "Lines starting with ! run shell commands in the terminal, so they cannot be sent from chat. Rephrase that line or type it at the computer.";
+
     public const string UnknownPc = "I don't know that PC. /pcs lists yours.";
 
     public const string UnknownTab = "I don't know that tab. /tabs lists the tabs of the selected PC.";

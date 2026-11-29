@@ -115,6 +115,21 @@ public class TelegramWorkModeTests
         Assert.Empty(await _db.AllAsync<ConversationMessage>());
     }
 
+    [Theory]
+    [InlineData("!rm -rf ~")]
+    [InlineData("hello\n  !whoami")]
+    [InlineData("\u200B!whoami")]
+    public async Task In_work_mode_shell_mode_lines_are_refused_and_never_typed(string text)
+    {
+        await LinkAsync();
+        await SelectAsync(WorkspaceMode.Work, "desk", "12-2");
+
+        await Send(text);
+
+        Assert.Empty(_relay.Commands);
+        Assert.Equal(TelegramBotTexts.ShellModeNotAllowed, LastReply);
+    }
+
     [Fact]
     public async Task In_assistant_mode_text_still_goes_to_the_assistant_queue()
     {

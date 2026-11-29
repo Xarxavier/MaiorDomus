@@ -19,7 +19,10 @@ public sealed class ConversationMessageConfiguration : IEntityTypeConfiguration<
         builder.Property(m => m.ChannelMessageId).HasColumnName("channel_message_id");
         builder.Property(m => m.Text).HasColumnName("text").IsRequired();
         builder.Property(m => m.Status).HasColumnName("status")
-            .HasConversion(v => v.ToString().ToLowerInvariant(), v => Enum.Parse<ConversationMessageStatus>(v, true));
+            .HasConversion(v => v.ToString().ToLowerInvariant(), v => Enum.Parse<ConversationMessageStatus>(v, true))
+            // Every status change is conditional on the status it was read with (UPDATE ... WHERE status = old),
+            // so a transition such as delivered -> answered happens once even under racing writers. No schema change.
+            .IsConcurrencyToken();
         builder.Property(m => m.CreatedAt).HasColumnName("created_at");
         builder.Property(m => m.DeliveredAt).HasColumnName("delivered_at");
         builder.Property(m => m.AnsweredAt).HasColumnName("answered_at");

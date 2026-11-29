@@ -49,10 +49,13 @@ public static class BridgeRules
     public static bool IsValidChoice(string? choice) =>
         choice is EscapeChoice || choice is { Length: 1 } && choice[0] is >= '1' and <= '9';
 
-    /// <summary>Text the terminal may type: not blank, at most 16 000 characters, no control character except <c>\n</c>.</summary>
+    /// <summary>
+    /// Text the terminal may type: not blank, at most 16 000 characters, no control character except
+    /// <c>\n</c>, and no shell-mode line (see <see cref="HasShellModeLine"/>).
+    /// </summary>
     public static bool IsValidText(string? text)
     {
-        if (string.IsNullOrWhiteSpace(text) || text.Length > MaxTextLength)
+        if (string.IsNullOrWhiteSpace(text) || text.Length > MaxTextLength || HasShellModeLine(text))
         {
             return false;
         }
@@ -67,6 +70,37 @@ public static class BridgeRules
 
         return true;
     }
+
+    /// <summary>
+    /// True when any line, after leading whitespace (zero-width characters included), starts with
+    /// <c>!</c>: Claude Code runs such a line as a shell command, which chat must never reach.
+    /// </summary>
+    public static bool HasShellModeLine(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return false;
+        }
+
+        foreach (var line in text.Split('\n'))
+        {
+            var start = 0;
+            while (start < line.Length && IsLeadingBlank(line[start]))
+            {
+                start++;
+            }
+
+            if (start < line.Length && line[start] == '!')
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsLeadingBlank(char c) =>
+        char.IsWhiteSpace(c) || c is '\u200B' or '\u200C' or '\u200D' or '\u2060' or '\uFEFF';
 
     /// <summary>
     /// Chat text in the form the protocol accepts: line breaks as <c>\n</c>, tabs as spaces, other

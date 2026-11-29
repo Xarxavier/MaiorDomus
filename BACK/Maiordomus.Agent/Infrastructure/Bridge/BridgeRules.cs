@@ -37,9 +37,10 @@ internal static class BridgeRules
     public static bool IsValidChoice(string? choice) =>
         choice is EscapeChoice || choice is { Length: 1 } && choice[0] is >= '1' and <= '9';
 
+    /// <summary>Not blank, at most 16 000 characters, no control character except <c>\n</c>, no shell-mode line.</summary>
     public static bool IsValidText(string? text)
     {
-        if (string.IsNullOrWhiteSpace(text) || text.Length > MaxTextLength)
+        if (string.IsNullOrWhiteSpace(text) || text.Length > MaxTextLength || HasShellModeLine(text))
         {
             return false;
         }
@@ -53,6 +54,29 @@ internal static class BridgeRules
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// True when any line, after leading whitespace (zero-width characters included), starts with
+    /// <c>!</c>: Claude Code runs such a line as a shell command, which chat must never reach.
+    /// </summary>
+    public static bool HasShellModeLine(string text)
+    {
+        foreach (var line in text.Split('\n'))
+        {
+            var start = 0;
+            while (start < line.Length && (char.IsWhiteSpace(line[start]) || line[start] is '\u200B' or '\u200C' or '\u200D' or '\u2060' or '\uFEFF'))
+            {
+                start++;
+            }
+
+            if (start < line.Length && line[start] == '!')
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public static bool IsValidMachineName(string? name) =>

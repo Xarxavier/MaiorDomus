@@ -20,7 +20,15 @@ public sealed class RecordAgentErrorHandler(IMaiordomusDb db) : IRecordAgentErro
         }
 
         prompt.Status = ConversationMessageStatus.Failed;
-        await db.SaveChangesAsync(ct);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // Answered or failed meanwhile (the status is a concurrency token): nothing to tell.
+            return null;
+        }
 
         var conversation = await db.Set<Conversation>()
             .SingleAsync(c => c.Id == prompt.ConversationId && c.UserId == request.UserId, ct);

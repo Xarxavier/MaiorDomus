@@ -3,6 +3,7 @@ using Maiordomus.Application.Features.Conversations.ReactToCurrentMessage;
 using Maiordomus.Application.Features.Conversations.ReceiveInboundMessage;
 using Maiordomus.Application.Features.Conversations.RecordAgentError;
 using Maiordomus.Application.Features.Conversations.RecordAgentReply;
+using Maiordomus.Application.Features.Conversations.ReleasePrompt;
 using Maiordomus.Application.Features.Conversations.ResetConversation;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -16,6 +17,7 @@ public static class ServiceExtensions
         services.AddScoped<IGetNextPendingPromptHandler, GetNextPendingPromptHandler>();
         services.AddScoped<IRecordAgentReplyHandler, RecordAgentReplyHandler>();
         services.AddScoped<IRecordAgentErrorHandler, RecordAgentErrorHandler>();
+        services.AddScoped<IReleasePromptHandler, ReleasePromptHandler>();
         services.AddScoped<IResetConversationHandler, ResetConversationHandler>();
         services.AddScoped<IReactToCurrentMessageHandler, ReactToCurrentMessageHandler>();
         return services;

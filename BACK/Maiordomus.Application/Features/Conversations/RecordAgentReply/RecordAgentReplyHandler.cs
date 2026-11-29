@@ -25,9 +25,21 @@ public sealed class RecordAgentReplyHandler(IMaiordomusDb db, TimeProvider time)
             .AsTracking()
             .SingleAsync(c => c.Id == prompt.ConversationId && c.UserId == request.UserId, ct);
 
+        // The transition is saved first, inside the transaction: the status is a concurrency token, so
+        // the update only matches while the prompt is still delivered or failed. Of two replies racing
+        // for one prompt only the first gets past it; the other changes nothing and reaches no chat.
+        await using var transaction = await db.BeginTransactionAsync(ct);
         var now = time.GetUtcNow();
         prompt.Status = ConversationMessageStatus.Answered;
         prompt.AnsweredAt = now;
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return null;
+        }
 
         // A reset after the prompt left means the user asked for a fresh session; this reply must not undo it.
         var resetSinceSent = conversation.ResetAt is { } resetAt && resetAt >= prompt.DeliveredAt;
@@ -49,7 +61,9 @@ public sealed class RecordAgentReplyHandler(IMaiordomusDb db, TimeProvider time)
             CreatedAt = now,
             DeliveredAt = now
         });
+
         await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
 
         return new RecordAgentReplyResponse(conversation.Id, conversation.Channel, conversation.ExternalChatId, request.Text);
     }

@@ -256,6 +256,9 @@ public class AgentHubMachinesTests
     [InlineData("bad tab", "text", null)]
     [InlineData("12-1", "", null)]
     [InlineData("12-1", "bell\u0007", null)]
+    [InlineData("12-1", "!rm -rf ~", null)]
+    [InlineData("12-1", "hello\n!whoami", null)]
+    [InlineData("12-1", "hello\n \u2060\uFEFF!whoami", null)]
     [InlineData("12-1", null, "0")]
     [InlineData("12-1", null, "yes")]
     public async Task Invalid_commands_never_leave_the_server(string tabId, string? text, string? choice)

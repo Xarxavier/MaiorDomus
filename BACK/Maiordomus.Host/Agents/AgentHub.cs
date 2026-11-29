@@ -4,6 +4,7 @@ using Maiordomus.Application.Common.Workspace;
 using Maiordomus.Application.Features.Conversations.GetNextPendingPrompt;
 using Maiordomus.Application.Features.Conversations.RecordAgentError;
 using Maiordomus.Application.Features.Conversations.RecordAgentReply;
+using Maiordomus.Application.Features.Conversations.ReleasePrompt;
 using Maiordomus.Application.Features.Workspace.GetSelection;
 
 namespace Maiordomus.Host.Agents;
@@ -46,6 +47,9 @@ public sealed class AgentHub(
     private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _pumpLocks = new();
     private readonly Dictionary<string, IChatChannel> _channels = channels.ToDictionary(c => c.Name);
 
+    /// <summary>Terminal commands still waiting for their result; exposed for tests and diagnostics.</summary>
+    public int PendingCommandCount => _commands.Count;
+
     public AgentPresence GetPresence(Guid userId)
     {
         var machines = GetMachines(userId);
@@ -84,23 +88,17 @@ public sealed class AgentHub(
         var agents = _users.GetOrAdd(userId, _ => new UserAgents());
         var connection = new Connection(socket, tokenId, BridgeRules.MachineNameOrDefault(machine), time.GetUtcNow());
         List<Connection> replaced;
-        bool carrierGone;
         lock (agents.Gate)
         {
             replaced = TakeOver(agents, connection, connection.Machine);
             agents.Live.Add(connection);
-            // Whatever was in flight went out on a connection that is gone; the agent expects it again.
-            carrierGone = agents.Carrier is null || !agents.Live.Contains(agents.Carrier);
-            if (carrierGone)
-            {
-                agents.Carrier = null;
-            }
         }
 
         _sockets[socket] = (userId, connection);
         logger.LogInformation("Agent of user {UserId} on machine {Machine} connected.", userId, connection.Machine);
         await CloseReplacedAsync(replaced, ct);
-        await PumpAsync(userId, reconnected: carrierGone, ct);
+        // Only a trigger: the pump decides, under its lock, whether the in-flight prompt lost its connection.
+        await PumpAsync(userId, ct);
         await RaiseAsync(e => e.MachinesChangedAsync(userId, ct));
     }
 
@@ -140,11 +138,11 @@ public sealed class AgentHub(
                 break;
             case AgentReplyFrame reply:
                 await HandleReplyAsync(userId, reply, ct);
-                await PumpAsync(userId, reconnected: false, ct);
+                await PumpAsync(userId, ct);
                 break;
             case AgentErrorFrame error:
                 await HandleErrorAsync(userId, error, ct);
-                await PumpAsync(userId, reconnected: false, ct);
+                await PumpAsync(userId, ct);
                 break;
             case AgentBridgeTabsFrame tabs:
                 connection.Tabs = tabs.Available ? tabs.Tabs : null;
@@ -169,7 +167,7 @@ public sealed class AgentHub(
             return false;
         }
 
-        await PumpAsync(userId, reconnected: false, ct);
+        await PumpAsync(userId, ct);
         return true;
     }
 
@@ -252,7 +250,7 @@ public sealed class AgentHub(
                 await SendQuietlyAsync(userId, connection.Socket, AgentProtocol.Ping(), ct);
             }
 
-            await PumpAsync(userId, reconnected: false, ct);
+            await PumpAsync(userId, ct);
         }
 
         var expired = time.GetUtcNow() - CommandTimeout;
@@ -290,7 +288,7 @@ public sealed class AgentHub(
         await CloseReplacedAsync(replaced, ct);
         if (resend)
         {
-            await PumpAsync(userId, reconnected: true, ct);
+            await PumpAsync(userId, ct);
         }
 
         await RaiseAsync(e => e.MachinesChangedAsync(userId, ct));
@@ -307,6 +305,7 @@ public sealed class AgentHub(
         {
             agents.Live.Remove(old);
             _sockets.TryRemove(old.Socket, out _);
+            ForgetCommands(old);
             if (ReferenceEquals(agents.Carrier, old))
             {
                 agents.Carrier = null;
@@ -314,6 +313,18 @@ public sealed class AgentHub(
         }
 
         return replaced;
+    }
+
+    /// <summary>A gone connection can never answer its terminal commands, so they go with it.</summary>
+    private void ForgetCommands(Connection connection)
+    {
+        foreach (var (id, command) in _commands.ToArray())
+        {
+            if (ReferenceEquals(command.Connection, connection))
+            {
+                _commands.TryRemove(id, out _);
+            }
+        }
     }
 
     private async Task CloseReplacedAsync(List<Connection> replaced, CancellationToken ct)
@@ -339,6 +350,7 @@ public sealed class AgentHub(
                 return false;
             }
 
+            ForgetCommands(connection);
             agents.Known[connection.Machine] = new KnownMachine(time.GetUtcNow(), connection.AgentVersion);
             if (!ReferenceEquals(agents.Carrier, connection))
             {
@@ -354,7 +366,7 @@ public sealed class AgentHub(
     {
         if (resend)
         {
-            await PumpAsync(userId, reconnected: true, ct);
+            await PumpAsync(userId, ct);
         }
 
         await RaiseAsync(e => e.MachinesChangedAsync(userId, ct));
@@ -362,12 +374,14 @@ public sealed class AgentHub(
 
     private async Task HandleReplyAsync(Guid userId, AgentReplyFrame reply, CancellationToken ct)
     {
-        RecordAgentReplyResponse? recorded;
-        await using (var scope = scopes.CreateAsyncScope())
+        // Under the queue lock, so two sockets answering the same prompt are recorded one after the other
+        // and the handler's conditional transition lets only the first through.
+        var recorded = await UnderQueueLockAsync(userId, async () =>
         {
-            recorded = await scope.ServiceProvider.GetRequiredService<IRecordAgentReplyHandler>()
+            await using var scope = scopes.CreateAsyncScope();
+            return await scope.ServiceProvider.GetRequiredService<IRecordAgentReplyHandler>()
                 .ExecuteAsync(ct, new RecordAgentReplyRequest(userId, reply.Id, reply.Text, reply.SessionId));
-        }
+        }, ct);
 
         if (recorded is null)
         {
@@ -380,12 +394,12 @@ public sealed class AgentHub(
 
     private async Task HandleErrorAsync(Guid userId, AgentErrorFrame error, CancellationToken ct)
     {
-        RecordAgentErrorResponse? recorded;
-        await using (var scope = scopes.CreateAsyncScope())
+        var recorded = await UnderQueueLockAsync(userId, async () =>
         {
-            recorded = await scope.ServiceProvider.GetRequiredService<IRecordAgentErrorHandler>()
+            await using var scope = scopes.CreateAsyncScope();
+            return await scope.ServiceProvider.GetRequiredService<IRecordAgentErrorHandler>()
                 .ExecuteAsync(ct, new RecordAgentErrorRequest(userId, error.Id));
-        }
+        }, ct);
 
         if (recorded is null)
         {
@@ -420,16 +434,37 @@ public sealed class AgentHub(
         }
     }
 
-    /// <summary>Sends the next prompt if none is in flight. Serialized per user so two triggers never claim twice.</summary>
-    private async Task PumpAsync(Guid userId, bool reconnected, CancellationToken ct)
+    /// <summary>
+    /// Sends the next prompt if none is in flight. Runs under the user's queue lock (shared with reply and
+    /// error recording) so two triggers never claim twice. Whether the in-flight prompt lost its
+    /// connection is decided here, under that lock: deciding it before would race a pump that claimed a
+    /// prompt and has not set its carrier yet, and that prompt would go out twice.
+    /// </summary>
+    private async Task PumpAsync(Guid userId, CancellationToken ct)
     {
         var gate = _pumpLocks.GetOrAdd(userId, _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(ct);
         try
         {
-            if (LiveConnections(userId).Count == 0)
+            if (!_users.TryGetValue(userId, out var agents))
             {
                 return;
+            }
+
+            bool reconnected;
+            lock (agents.Gate)
+            {
+                if (agents.Live.Count == 0)
+                {
+                    return;
+                }
+
+                // Whatever was in flight went out on a connection that is gone; the agent expects it again.
+                reconnected = agents.Carrier is null || !agents.Live.Contains(agents.Carrier);
+                if (reconnected)
+                {
+                    agents.Carrier = null;
+                }
             }
 
             GetNextPendingPromptResponse next;
@@ -453,21 +488,42 @@ public sealed class AgentHub(
                 return;
             }
 
-            var live = LiveConnections(userId);
-            var target = live.FirstOrDefault(c => c.Machine == selectedMachine) ?? live.FirstOrDefault();
-            if (target is null || !_users.TryGetValue(userId, out var agents))
-            {
-                // Every agent left meanwhile: the prompt stays in flight and goes out again on the next connection.
-                return;
-            }
-
+            // The target is picked among the live connections and made the carrier in one step, so it is
+            // live at that moment; if it leaves right after, its removal clears the carrier and triggers a
+            // pump that sends the prompt again.
+            Connection? target;
             lock (agents.Gate)
             {
+                target = agents.Live.FirstOrDefault(c => c.Machine == selectedMachine) ?? agents.Live.FirstOrDefault();
                 agents.Carrier = target;
+            }
+
+            if (target is null)
+            {
+                // Every agent left meanwhile: the claim goes back to the queue for the next connection.
+                await using var scope = scopes.CreateAsyncScope();
+                await scope.ServiceProvider.GetRequiredService<IReleasePromptHandler>()
+                    .ExecuteAsync(ct, new ReleasePromptRequest(userId, prompt.Id));
+                return;
             }
 
             // A failed send leaves the prompt in flight; the next connection sends it again.
             await SendQuietlyAsync(userId, target.Socket, AgentProtocol.Prompt(prompt.Id, prompt.ConversationId, prompt.Text, prompt.SessionId), ct);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>Runs <paramref name="work"/> under the user's queue lock, the one <see cref="PumpAsync"/> holds.</summary>
+    private async Task<T> UnderQueueLockAsync<T>(Guid userId, Func<Task<T>> work, CancellationToken ct)
+    {
+        var gate = _pumpLocks.GetOrAdd(userId, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
+        {
+            return await work();
         }
         finally
         {
