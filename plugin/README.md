@@ -5,7 +5,7 @@ Skills that teach Claude Code to behave as Maiordomus when the Maiordomus agent 
 ## Install
 
 ```sh
-claude plugin marketplace add <owner>/<repo>
+claude plugin marketplace add https://github.com/<owner>/<repo>.git   # HTTPS: the owner/repo shorthand clones over SSH
 claude plugin install maiordomus@maiordomus
 ```
 
