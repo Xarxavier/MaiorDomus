@@ -3,6 +3,7 @@ using Maiordomus.Application.Common.Options;
 using Maiordomus.Host;
 using Maiordomus.Host.Agents;
 using Maiordomus.Host.Endpoints;
+using Maiordomus.Host.Mcp;
 using Maiordomus.Host.Persistence;
 using Maiordomus.Host.Security;
 using Maiordomus.Infrastructure.Email;
@@ -33,6 +34,7 @@ builder.Services.AddMaiordomusEmail(builder.Configuration, builder.Environment);
 builder.Services.AddMaiordomusSecurity();
 builder.Services.AddMaiordomusAgentRelay();
 builder.Services.AddMaiordomusTelegram(builder.Configuration);
+builder.Services.AddMaiordomusMcp();
 if (inMemoryDatabase)
 {
     builder.Services.AddMaiordomusInMemoryPersistence();

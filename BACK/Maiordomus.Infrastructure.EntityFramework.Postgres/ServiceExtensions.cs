@@ -1,4 +1,6 @@
+using Maiordomus.Application.Common.Abstractions;
 using Maiordomus.Application.Common.Db;
+using Maiordomus.Infrastructure.EntityFramework.Postgres.Search;
 using Maiordomus.Infrastructure.EntityFramework.Postgres.Migrations;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.EntityFrameworkCore;
@@ -32,6 +34,7 @@ public static class ServiceExtensions
             .UseNpgsql(connectionString)
             .UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking));
         services.AddScoped<IMaiordomusDb>(sp => sp.GetRequiredService<MaiordomusDbContext>());
+        services.AddScoped<IObservationSearch, PostgresObservationSearch>();
 
         services.AddSingleton(sp => new DataBaseInitializer(
             connectionString,

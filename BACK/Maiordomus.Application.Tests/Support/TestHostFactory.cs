@@ -1,4 +1,6 @@
+using Maiordomus.Application.Common.Abstractions;
 using Maiordomus.Application.Common.Db;
+using Maiordomus.Infrastructure.EntityFramework.Postgres.Search;
 using Maiordomus.Infrastructure.Email;
 using Maiordomus.Infrastructure.Telegram;
 using Maiordomus.Infrastructure.EntityFramework.Postgres;
@@ -67,6 +69,9 @@ public sealed class TestHostFactory : WebApplicationFactory<Program>
             services.AddScoped<IMaiordomusDb>(_ => DatabaseReachable
                 ? new MaiordomusDbContext(_dbOptions)
                 : new UnreachableDb(_dbOptions));
+            // The Postgres search needs real SQL; the in-memory one reads the same test database.
+            services.RemoveAll<IObservationSearch>();
+            services.AddScoped<IObservationSearch, InMemoryObservationSearch>();
             TestServices?.Invoke(services);
         });
     }

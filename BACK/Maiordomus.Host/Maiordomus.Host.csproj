@@ -13,6 +13,11 @@
     </ItemGroup>
 
     <ItemGroup>
+        <!-- /api/mcp. Same version line as the agent's ModelContextProtocol package. -->
+        <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.4.0" />
+    </ItemGroup>
+
+    <ItemGroup>
         <ProjectReference Include="..\Maiordomus.Application\Maiordomus.Application.csproj" />
         <ProjectReference Include="..\Maiordomus.Infrastructure.EntityFramework.Postgres\Maiordomus.Infrastructure.EntityFramework.Postgres.csproj" />
         <ProjectReference Include="..\Maiordomus.Infrastructure.Email\Maiordomus.Infrastructure.Email.csproj" />

@@ -4,6 +4,7 @@ using Maiordomus.Host.Endpoints.Auth;
 using Maiordomus.Host.Endpoints.Health;
 using Maiordomus.Host.Endpoints.Telegram;
 using Maiordomus.Host.Endpoints.Tokens;
+using Maiordomus.Host.Mcp;
 
 namespace Maiordomus.Host.Endpoints;
 
@@ -19,6 +20,7 @@ public static class MapEndpoints
         api.MapTokens();
         api.MapAgent();
         api.MapTelegram();
+        api.MapMaiordomusMcp();
 
         return app;
     }

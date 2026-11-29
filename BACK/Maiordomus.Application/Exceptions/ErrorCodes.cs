@@ -26,4 +26,12 @@ public static class ErrorCodes
     // Telegram: no bot token configured, or the Bot API could not be reached to build the deep link.
     public const string TelegramDisabled = "msnTelegramDisabled";
     public const string TelegramUnavailable = "msnTelegramUnavailable";
+    // Memory
+    public const string MemoryTitleRequired = "msnMemoryTitleRequired";
+    public const string MemoryTitleTooLong = "msnMemoryTitleTooLong";
+    public const string MemoryContentRequired = "msnMemoryContentRequired";
+    public const string MemoryInvalidType = "msnMemoryInvalidType";
+    public const string MemoryTopicKeyTooLong = "msnMemoryTopicKeyTooLong";
+    public const string MemoryQueryRequired = "msnMemoryQueryRequired";
+    public const string MemoryNotFound = "msnMemoryNotFound";
 }
