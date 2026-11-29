@@ -1,5 +1,6 @@
 using Maiordomus.Application.Common.Abstractions;
 using Maiordomus.Application.Common.Db;
+using Maiordomus.Infrastructure.EntityFramework.Postgres.Auth;
 using Maiordomus.Infrastructure.EntityFramework.Postgres.Search;
 using Maiordomus.Host.Reminders;
 using Maiordomus.Infrastructure.Email;
@@ -78,6 +79,9 @@ public sealed class TestHostFactory : WebApplicationFactory<Program>
             // The Postgres search needs real SQL; the in-memory one reads the same test database.
             services.RemoveAll<IObservationSearch>();
             services.AddScoped<IObservationSearch, InMemoryObservationSearch>();
+            // The atomic attempt counter uses ExecuteUpdate, which needs real SQL as well.
+            services.RemoveAll<ILoginCodeAttempts>();
+            services.AddScoped<ILoginCodeAttempts, InMemoryLoginCodeAttempts>();
             TestServices?.Invoke(services);
         });
     }

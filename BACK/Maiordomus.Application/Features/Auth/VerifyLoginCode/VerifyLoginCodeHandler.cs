@@ -1,3 +1,4 @@
+using Maiordomus.Application.Common.Abstractions;
 using Maiordomus.Application.Common.Db;
 using Maiordomus.Application.Common.Entities;
 using Maiordomus.Application.Common.Options;
@@ -11,6 +12,7 @@ namespace Maiordomus.Application.Features.Auth.VerifyLoginCode;
 
 public sealed class VerifyLoginCodeHandler(
     IMaiordomusDb db,
+    ILoginCodeAttempts attempts,
     IOptions<AuthOptions> authOptions,
     TimeProvider time) : IVerifyLoginCodeHandler
 {
@@ -29,22 +31,33 @@ public sealed class VerifyLoginCodeHandler(
         var now = time.GetUtcNow();
         var options = authOptions.Value;
 
-        var stored = await db.Set<LoginCode>()
-            .AsTracking()
+        var candidate = await db.Set<LoginCode>()
             .Where(c => c.Email == email && c.ConsumedAt == null && c.ExpiresAt > now)
             .OrderByDescending(c => c.CreatedAt)
             .FirstOrDefaultAsync(ct);
-        if (stored is null || stored.Attempts >= options.MaxCodeAttempts)
+        if (candidate is null)
         {
             throw Rejected();
         }
 
-        if (!TokenHash.FixedTimeEquals(stored.CodeHash, TokenHash.LoginCode(email, submitted)))
+        // Every submission, right or wrong, is counted atomically before the comparison. Counting only
+        // wrong guesses with a read-modify-save let parallel guesses overwrite each other's count.
+        if (!await attempts.TryCountAsync(ct, candidate.Id, options.MaxCodeAttempts))
         {
-            stored.Attempts++;
-            await SaveOrRejectAsync(ct);
             throw Rejected();
         }
+
+        if (!TokenHash.FixedTimeEquals(candidate.CodeHash, TokenHash.LoginCode(email, submitted)))
+        {
+            throw Rejected();
+        }
+
+        // Re-read after counting: the count changed the row (and its concurrency token), and another
+        // request may have consumed the code since the first read.
+        var stored = await db.Set<LoginCode>()
+            .AsTracking()
+            .SingleOrDefaultAsync(c => c.Id == candidate.Id && c.ConsumedAt == null, ct)
+            ?? throw Rejected();
 
         var user = await db.Set<User>().AsTracking().SingleOrDefaultAsync(u => u.Email == email, ct)
             ?? await CreateUserAsync(email, stored.InvitationId, now, ct);
@@ -58,7 +71,8 @@ public sealed class VerifyLoginCodeHandler(
         stored.ConsumedAt = now;
 
         // The concurrency tokens on the code and the invitation make parallel verifies of the same code,
-        // or parallel sign-ups through one invitation, end with exactly one success.
+        // or parallel sign-ups through one invitation, end with exactly one success. A parallel count
+        // also changes the token, which can only turn this success into the same rejection.
         await SaveOrRejectAsync(ct);
 
         var telegramLinked = await db.Set<TelegramLink>().AnyAsync(l => l.UserId == user.Id, ct);

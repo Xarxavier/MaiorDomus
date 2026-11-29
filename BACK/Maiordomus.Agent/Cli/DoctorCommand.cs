@@ -1,3 +1,4 @@
+using Maiordomus.Agent.Infrastructure;
 using Maiordomus.Agent.Infrastructure.Claude;
 using Maiordomus.Agent.Infrastructure.Config;
 using Maiordomus.Agent.Infrastructure.Connection;
@@ -41,10 +42,17 @@ internal static class DoctorCommand
             Report(Directory.Exists(workingDirectory), $"working directory {workingDirectory}");
         }
 
-        var claudeVersion = await ClaudeCliRunner.GetVersionAsync(config.ClaudePath, ct);
-        Report(claudeVersion is not null, claudeVersion is not null
-            ? $"claude {claudeVersion} ({config.ClaudePath})"
-            : $"claude not runnable ({config.ClaudePath}); set claudePath to the Claude Code executable");
+        if (ClaudeCliRunner.ShellScriptProblem(config.ClaudePath, CommandResolver.Current()) is { } problem)
+        {
+            Report(false, problem);
+        }
+        else
+        {
+            var claudeVersion = await ClaudeCliRunner.GetVersionAsync(config.ClaudePath, ct);
+            Report(claudeVersion is not null, claudeVersion is not null
+                ? $"claude {claudeVersion} ({config.ClaudePath})"
+                : $"claude not runnable ({config.ClaudePath}); set claudePath to the Claude Code executable");
+        }
 
         try
         {

@@ -8,7 +8,8 @@ internal sealed record ProcessResult(int ExitCode, string StandardOutput, string
 /// <summary>
 /// Starts a child process without a shell and captures its output. Shared by the Claude runner and
 /// the hooks server so both get the same guarantees: arguments go through
-/// <see cref="ProcessStartInfo.ArgumentList"/> and a timeout or cancellation kills the whole tree.
+/// <see cref="ProcessStartInfo.ArgumentList"/>, Windows batch scripts are refused (see
+/// <see cref="CommandResolver"/>) and a timeout or cancellation kills the whole tree.
 /// </summary>
 internal static class ProcessRunner
 {
@@ -16,6 +17,7 @@ internal static class ProcessRunner
     /// <paramref name="timeout"/> produces <c>TimedOut = true</c>; cancelling <paramref name="ct"/> kills
     /// the process and throws <see cref="OperationCanceledException"/>.
     /// </summary>
+    /// <exception cref="ShellScriptCommandException"><paramref name="fileName"/> is a Windows batch script.</exception>
     public static async Task<ProcessResult> RunAsync(
         string fileName,
         IEnumerable<string> arguments,
@@ -24,7 +26,10 @@ internal static class ProcessRunner
         CancellationToken ct,
         int? maxCapturedChars = null)
     {
-        var startInfo = new ProcessStartInfo(fileName)
+        // Checked again here, not only when hooks.json is loaded: the file on disk can change, and this
+        // is the one place every process start goes through. The resolved path is what gets started.
+        var startPath = CommandResolver.Current().ResolveForStart(fileName);
+        var startInfo = new ProcessStartInfo(startPath)
         {
             UseShellExecute = false,
             RedirectStandardOutput = true,

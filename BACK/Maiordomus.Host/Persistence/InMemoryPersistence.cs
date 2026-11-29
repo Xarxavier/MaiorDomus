@@ -1,6 +1,7 @@
 using Maiordomus.Application.Common.Abstractions;
 using Maiordomus.Application.Common.Db;
 using Maiordomus.Infrastructure.EntityFramework.Postgres;
+using Maiordomus.Infrastructure.EntityFramework.Postgres.Auth;
 using Maiordomus.Infrastructure.EntityFramework.Postgres.Search;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -18,6 +19,7 @@ public static class InMemoryPersistence
             .ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning)));
         services.AddScoped<IMaiordomusDb>(sp => sp.GetRequiredService<MaiordomusDbContext>());
         services.AddScoped<IObservationSearch, InMemoryObservationSearch>();
+        services.AddScoped<ILoginCodeAttempts, InMemoryLoginCodeAttempts>();
         return services;
     }
 }

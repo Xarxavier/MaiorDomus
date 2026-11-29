@@ -37,7 +37,7 @@ The config file is `maiordomus-agent.json` in the per-user application data fold
 
 `workingDirectory` is the folder Claude Code starts in. Use an empty folder dedicated to the agent; Claude can read files there.
 
-On Windows, if Claude Code was installed through npm, `claude` is a `.cmd` script that cannot be started without a shell. Set `claudePath` to the full path of the Claude Code executable instead (the native installer provides one).
+On Windows, if Claude Code was installed through npm, `claude` resolves to a `claude.cmd` shim. Windows starts `.cmd` and `.bat` files through `cmd.exe`, which re-parses their arguments as shell syntax, so chat text could inject commands. The agent therefore refuses such a `claudePath`: `doctor` reports it and `run` stops with a message. Set `claudePath` to the full path of the native Claude Code executable instead (the native installer provides `claude.exe`).
 
 ## Run
 
@@ -126,7 +126,7 @@ Format:
 |---|---|
 | `name` | Tool name, 1-64 of `A-Z a-z 0-9 _ -`, unique. |
 | `description` | Required; tells Claude when to use the hook. |
-| `command` | Executable to start (looked up on `PATH`, or a full path). |
+| `command` | Executable to start (looked up on `PATH`, or a full path). On Windows it must not resolve to a `.cmd` or `.bat` script. |
 | `args` | Fixed argument list. `{param}` placeholders are replaced by the tool arguments. Optional. |
 | `parameters` | Parameter name to description. All parameters are required strings. Optional. |
 | `timeoutSeconds` | 1-3600, default 30. The process tree is killed on timeout. |
@@ -136,6 +136,6 @@ The tool result contains the exit code, stdout and stderr (each truncated to 16 
 ## Security notes
 
 - **Hooks are local by design.** Only you define them, on your machine; the server cannot add, change or trigger anything that is not in your `hooks.json`. A compromised server can at most call the hooks you exposed, with string arguments.
-- Hooks never run through a shell. Each `args` entry is exactly one process argument and values are substituted once (a value cannot add arguments or expand other placeholders); values containing NUL are rejected. Still, a value is passed to the program as-is: a value starting with `-` may be read as an option by that program, so put `"--"` before placeholders when the command supports it, and do not expose commands that are dangerous with arbitrary input (`sh -c`, `cmd /c`, interpreters, `rm`, ...).
+- Hooks never run through a shell. On Windows a `.cmd` or `.bat` file always runs through `cmd.exe`, even when started without a shell, and `cmd.exe` interprets characters such as `&` inside a quoted argument; so a hook `command` that resolves to one, by path or through `PATH`/`PATHEXT`, makes the whole `hooks.json` invalid, and the same check runs again right before any process (hook or Claude) starts. Expose a native executable instead of a batch script. Each `args` entry is exactly one process argument and values are substituted once (a value cannot add arguments or expand other placeholders); values containing NUL are rejected. Still, a value is passed to the program as-is: a value starting with `-` may be read as an option by that program, so put `"--"` before placeholders when the command supports it, and do not expose commands that are dangerous with arbitrary input (`sh -c`, `cmd /c`, interpreters, `rm`, ...).
 - Chat text is untrusted input to Claude. Keep the agent's `workingDirectory` free of secrets, and expose only hooks you would be comfortable running with any argument.
 - The token is stored in the config file and written to a temporary MCP config for each run (deleted afterwards). Revoke it in the panel if the machine is lost.

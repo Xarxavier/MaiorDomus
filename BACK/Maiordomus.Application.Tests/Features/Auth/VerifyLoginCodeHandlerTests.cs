@@ -4,6 +4,8 @@ using Maiordomus.Application.Common.Security;
 using Maiordomus.Application.Exceptions;
 using Maiordomus.Application.Features.Auth.VerifyLoginCode;
 using Maiordomus.Application.Tests.Support;
+using Maiordomus.Infrastructure.EntityFramework.Postgres;
+using Maiordomus.Infrastructure.EntityFramework.Postgres.Auth;
 using Microsoft.Extensions.Options;
 
 namespace Maiordomus.Application.Tests.Features.Auth;
@@ -17,8 +19,10 @@ public class VerifyLoginCodeHandlerTests
     private readonly TestClock _clock = new();
 
     private Task<VerifyLoginCodeResponse> Verify(string email, string code) =>
-        new VerifyLoginCodeHandler(_db.New(), Options.Create(new AuthOptions { AdminEmail = Admin }), _clock)
-            .ExecuteAsync(TestContext.Current.CancellationToken, new VerifyLoginCodeRequest(email, code));
+        Handler(_db.New()).ExecuteAsync(TestContext.Current.CancellationToken, new VerifyLoginCodeRequest(email, code));
+
+    private VerifyLoginCodeHandler Handler(MaiordomusDbContext db) =>
+        new(db, new InMemoryLoginCodeAttempts(db), Options.Create(new AuthOptions { AdminEmail = Admin }), _clock);
 
     private async Task<LoginCode> StoreCode(string email, Guid? invitationId = null, int attempts = 0)
     {
@@ -115,6 +119,48 @@ public class VerifyLoginCodeHandlerTests
         await AssertRejected("ana@example.com", Code);
 
         Assert.Equal(5, Assert.Single(await _db.AllAsync<LoginCode>()).Attempts);
+    }
+
+    [Fact]
+    public async Task Parallel_wrong_guesses_are_all_counted_up_to_the_limit()
+    {
+        const int guesses = 20;
+        await StoreUser("ana@example.com");
+        await StoreCode("ana@example.com");
+
+        // Every guess reads the code before any of them writes, like a burst of parallel requests.
+        using var barrier = new Barrier(guesses);
+        var open = _db.With(new FirstReadBarrier<LoginCode>(barrier));
+        var results = await RunInParallel(guesses, () => VerifyOn(open(), "000000"));
+
+        Assert.All(results, r => Assert.Equal(ErrorCodes.InvalidCode, Assert.IsType<BusinessException>(r).Code));
+        Assert.Equal(new AuthOptions().MaxCodeAttempts, Assert.Single(await _db.AllAsync<LoginCode>()).Attempts);
+        await AssertRejected("ana@example.com", Code);
+    }
+
+    private async Task<Exception?> VerifyOn(MaiordomusDbContext db, string code)
+    {
+        await using (db)
+        {
+            try
+            {
+                await Handler(db).ExecuteAsync(TestContext.Current.CancellationToken, new VerifyLoginCodeRequest("ana@example.com", code));
+                return null;
+            }
+            catch (Exception ex)
+            {
+                return ex;
+            }
+        }
+    }
+
+    /// <summary>Dedicated threads, so blocking on the read barrier never starves the thread pool.</summary>
+    private static async Task<Exception?[]> RunInParallel(int count, Func<Task<Exception?>> action)
+    {
+        var tasks = Enumerable.Range(0, count)
+            .Select(_ => Task.Factory.StartNew(action, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap())
+            .ToList();
+        return await Task.WhenAll(tasks);
     }
 
     [Fact]

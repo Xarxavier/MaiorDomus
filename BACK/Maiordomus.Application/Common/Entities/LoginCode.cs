@@ -18,8 +18,9 @@ public class LoginCode
     public DateTimeOffset CreatedAt { get; set; }
 
     /// <summary>
-    /// Optimistic concurrency token (Postgres <c>xmin</c>): of two parallel verifies of the same code,
-    /// or parallel wrong guesses, only one save succeeds, so a code is consumed once and attempts are never lost.
+    /// Optimistic concurrency token (Postgres <c>xmin</c>): of two parallel verifies of the same correct
+    /// code, only one save succeeds, so a code is consumed once. Attempts are counted separately by an
+    /// atomic conditional update (<c>ILoginCodeAttempts</c>), because read-increment-save loses parallel guesses.
     /// </summary>
     public uint Version { get; set; }
 }

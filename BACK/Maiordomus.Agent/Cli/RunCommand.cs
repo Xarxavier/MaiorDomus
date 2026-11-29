@@ -1,4 +1,5 @@
 using Maiordomus.Agent.Application;
+using Maiordomus.Agent.Infrastructure;
 using Maiordomus.Agent.Infrastructure.Claude;
 using Maiordomus.Agent.Infrastructure.Config;
 using Maiordomus.Agent.Infrastructure.Connection;
@@ -16,6 +17,12 @@ internal static class RunCommand
         if (missing.Count > 0)
         {
             Console.Error.WriteLine($"Config incomplete ({string.Join(", ", missing)}). Use: maiordomus-agent config set <key> <value>");
+            return 2;
+        }
+
+        if (ClaudeCliRunner.ShellScriptProblem(config.ClaudePath, CommandResolver.Current()) is { } problem)
+        {
+            Console.Error.WriteLine(problem);
             return 2;
         }
 

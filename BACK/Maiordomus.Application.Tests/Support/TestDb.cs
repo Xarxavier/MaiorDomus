@@ -1,5 +1,6 @@
 using Maiordomus.Infrastructure.EntityFramework.Postgres;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Maiordomus.Application.Tests.Support;
@@ -14,6 +15,16 @@ public sealed class TestDb
         InMemoryDb.Options(Guid.NewGuid().ToString(), new InMemoryDatabaseRoot());
 
     public MaiordomusDbContext New() => new(_options);
+
+    /// <summary>
+    /// Opens contexts with interceptors, for tests that need to steer timing (see <see cref="FirstReadBarrier{TEntity}"/>).
+    /// The options are built once because EF Core builds one internal service provider per options set.
+    /// </summary>
+    public Func<MaiordomusDbContext> With(params IInterceptor[] interceptors)
+    {
+        var options = new DbContextOptionsBuilder<MaiordomusDbContext>(_options).AddInterceptors(interceptors).Options;
+        return () => new MaiordomusDbContext(options);
+    }
 
     public async Task AddAsync(params object[] rows)
     {

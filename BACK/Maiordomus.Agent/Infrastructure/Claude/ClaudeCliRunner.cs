@@ -5,10 +5,20 @@ using Maiordomus.Agent.Infrastructure.Connection;
 namespace Maiordomus.Agent.Infrastructure.Claude;
 
 /// <summary>Runs the locally installed, already logged-in Claude Code CLI in headless mode.</summary>
-internal sealed class ClaudeCliRunner(AgentConfig config, string configDirectory, HooksServerCommand hooksCommand) : IClaudeRunner
+internal sealed class ClaudeCliRunner(
+    AgentConfig config,
+    string configDirectory,
+    HooksServerCommand hooksCommand,
+    CommandResolver? resolver = null) : IClaudeRunner
 {
     public async Task<ClaudeRunResult> RunAsync(ClaudeRunRequest request, CancellationToken ct)
     {
+        // Chat text is a process argument, so a cmd.exe shim would let a message inject shell commands.
+        if (ShellScriptProblem(config.ClaudePath, resolver ?? CommandResolver.Current()) is { } problem)
+        {
+            return ClaudeRunResult.Failure(problem);
+        }
+
         // The MCP config carries the personal token, so it lives only for one run in a private file.
         var mcpConfigPath = Path.Combine(Path.GetTempPath(), $"maiordomus-mcp-{Guid.NewGuid():N}.json");
         try
@@ -33,6 +43,17 @@ internal sealed class ClaudeCliRunner(AgentConfig config, string configDirectory
             TryDelete(mcpConfigPath);
         }
     }
+
+    /// <summary>
+    /// An actionable message when <paramref name="claudePath"/> resolves to a Windows <c>.cmd</c>/<c>.bat</c>
+    /// shim (npm installs create <c>claude.cmd</c>), which the agent refuses to start; otherwise null.
+    /// </summary>
+    public static string? ShellScriptProblem(string claudePath, CommandResolver resolver) =>
+        resolver.IsShellScript(claudePath, out var resolved)
+            ? $"claudePath '{claudePath}' resolves to '{resolved ?? claudePath}', a .cmd/.bat shim such as the one npm installs. "
+              + "Windows runs it through cmd.exe, which would interpret chat text as shell commands, so the agent refuses to start it. "
+              + "Point claudePath at the native Claude Code executable: maiordomus-agent config set claudePath <full path to claude.exe>"
+            : null;
 
     /// <summary>Runs <c>claude --version</c>; used for the hello frame and by <c>doctor</c>.</summary>
     public static async Task<string?> GetVersionAsync(string claudePath, CancellationToken ct)

@@ -19,11 +19,16 @@ internal static partial class HooksFile
     };
 
     /// <summary>A missing file means the user exposes no hooks, which is a valid setup.</summary>
-    public static IReadOnlyList<HookDefinition> Load(string path) =>
-        File.Exists(path) ? Parse(File.ReadAllText(path)) : [];
+    public static IReadOnlyList<HookDefinition> Load(string path, CommandResolver? resolver = null) =>
+        File.Exists(path) ? Parse(File.ReadAllText(path), resolver) : [];
 
-    public static IReadOnlyList<HookDefinition> Parse(string json)
+    /// <summary>
+    /// <paramref name="resolver"/> decides which commands are Windows batch scripts; it defaults to
+    /// this process's environment.
+    /// </summary>
+    public static IReadOnlyList<HookDefinition> Parse(string json, CommandResolver? resolver = null)
     {
+        resolver ??= CommandResolver.Current();
         HooksDocument? document;
         try
         {
@@ -43,7 +48,7 @@ internal static partial class HooksFile
         var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var entry in document.Hooks)
         {
-            var hook = Validate(entry);
+            var hook = Validate(entry, resolver);
             if (!names.Add(hook.Name))
             {
                 throw new HooksFileException($"Duplicate hook name '{hook.Name}'.");
@@ -61,7 +66,7 @@ internal static partial class HooksFile
 
     public static Regex Placeholder => PlaceholderRegex();
 
-    private static HookDefinition Validate(HookEntry? entry)
+    private static HookDefinition Validate(HookEntry? entry, CommandResolver resolver)
     {
         if (entry is null)
         {
@@ -82,6 +87,15 @@ internal static partial class HooksFile
         if (string.IsNullOrWhiteSpace(entry.Command))
         {
             throw new HooksFileException($"Hook '{entry.Name}' needs a command.");
+        }
+
+        // cmd.exe would re-parse the arguments of a batch script, so placeholders could inject commands.
+        // A command that is not found is fine here: it fails when called, as before.
+        if (resolver.IsShellScript(entry.Command, out var resolved))
+        {
+            throw new HooksFileException(
+                $"Hook '{entry.Name}' command '{entry.Command}' resolves to '{resolved ?? entry.Command}', a .cmd/.bat script. "
+                + "Windows runs those through cmd.exe, which would interpret hook arguments as shell syntax; use a native executable.");
         }
 
         var parameters = entry.Parameters ?? [];
