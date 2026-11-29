@@ -268,7 +268,7 @@ public class TerminalToolsTests
         var tooLong = await Assert.ThrowsAsync<McpException>(() => Tools(Ana).SendAsync("12-1", new string('x', BridgeRules.MaxTextLength + 1), ct: Ct));
 
         Assert.Equal(ErrorCodes.TerminalShellModeNotAllowed, shell.Message);
-        Assert.Equal(ErrorCodes.TerminalTextInvalid, tooLong.Message);
+        Assert.Equal(ErrorCodes.TerminalRequestTooLong, tooLong.Message);
         Assert.Empty(_telegram.WithKeyboard);
     }
 
@@ -354,5 +354,168 @@ public class TerminalToolsTests
         Assert.Equal(new TerminalMachineItem("desk", true, true, true, machine.Tabs), machine);
         Assert.Equal(new TerminalTabItem("12-1", "api", "idle", true, true, "/srv/dev/api", null), Assert.Single(machine.Tabs));
         Assert.Equal(ErrorCodes.TerminalMachineNotFound, (await Assert.ThrowsAsync<McpException>(() => Tools(Ana).TabsAsync("bobsbox", Ct))).Message);
+    }
+
+    /// <summary>A valid clone URL of exactly <paramref name="length"/> characters (segments of at most 100).</summary>
+    private static string LongUrl(int length)
+    {
+        var url = "https://example.com/acme";
+        while (url.Length < length)
+        {
+            url += "/" + new string('r', Math.Min(100, length - url.Length - 1));
+        }
+
+        return url;
+    }
+
+    [Fact]
+    public async Task A_huge_clone_request_still_shows_the_whole_prompt_and_the_footer()
+    {
+        await LinkAsync();
+        var url = LongUrl(2039);
+        var path = "/srv/" + new string('p', BridgeRules.MaxPathLength - 5);
+        _relay.Results[BridgeCommandKind.ResolveClone] = new BridgeCommandResult(BridgeCommandOutcome.Sent, true, Path: path);
+        var promptLines = Enumerable.Range(1, 30).Select(i => $"line {i:00} of the brief for the new project").ToArray();
+
+        await Tools(Ana).CloneAsync(url, open: true, prompt: string.Join('\n', promptLines), title: new string('t', 64), ct: Ct);
+
+        var text = Assert.Single(_telegram.WithKeyboard).Text;
+        Assert.True(text.Length <= TelegramText.MaxLength, $"{text.Length} characters");
+        Assert.EndsWith("Nothing happens unless you confirm. This request expires in 10 minutes.", text);
+        Assert.Contains("PC: desk", text);
+        Assert.Contains("(2039 characters)", text);
+        Assert.Contains($"({BridgeRules.MaxPathLength} characters)", text);
+        Assert.All(text.Split('\n').Where(l => l.StartsWith("Repository: ", StringComparison.Ordinal) || l.StartsWith("Into: ", StringComparison.Ordinal)),
+            l => Assert.True(l.Length <= 320, l));
+        Assert.All(promptLines, l => Assert.Contains("│ " + l, text));
+        Assert.DoesNotContain("not shown", text);
+    }
+
+    [Fact]
+    public async Task A_prompt_too_long_to_show_in_full_is_refused_and_nothing_is_pending()
+    {
+        await LinkAsync();
+
+        var tooLong = await Assert.ThrowsAsync<McpException>(() => Tools(Ana).OpenTabAsync("/srv/dev/rocket", new string('x', TerminalActions.MaxPromptLength + 1), ct: Ct));
+        // Under the character cap, but each of the many short lines costs a "│ " prefix in the message.
+        var manyLines = string.Join('\n', Enumerable.Repeat("ab", 900));
+        var tooTall = await Assert.ThrowsAsync<McpException>(() => Tools(Ana).CloneAsync(LongUrl(2039), open: true, prompt: manyLines, ct: Ct));
+        var send = await Assert.ThrowsAsync<McpException>(() => Tools(Ana).SendAsync("12-1", new string('y', TerminalActions.MaxPromptLength + 1), ct: Ct));
+
+        Assert.Equal(ErrorCodes.TerminalRequestTooLong, tooLong.Message);
+        Assert.Equal(ErrorCodes.TerminalRequestTooLong, tooTall.Message);
+        Assert.Equal(ErrorCodes.TerminalRequestTooLong, send.Message);
+        Assert.Empty(_telegram.WithKeyboard);
+        Assert.Equal(0, _actions.PendingCount);
+    }
+
+    [Fact]
+    public async Task A_prompt_at_the_cap_is_shown_complete()
+    {
+        await LinkAsync();
+        var prompt = new string('z', TerminalActions.MaxPromptLength);
+
+        await Tools(Ana).OpenTabAsync("/srv/dev/rocket", prompt, title: new string('t', 64), ct: Ct);
+
+        var text = Assert.Single(_telegram.WithKeyboard).Text;
+        Assert.Contains("│ " + prompt, text);
+        Assert.True(text.Length <= TelegramText.MaxLength);
+    }
+
+    [Fact]
+    public void A_preview_that_does_not_fit_shows_the_beginning_of_a_long_first_line_and_says_what_is_hidden()
+    {
+        var text = new string('a', 5000) + "\nsecond\nthird";
+
+        var (preview, complete) = TerminalActions.Preview(text, 1000);
+
+        Assert.False(complete);
+        Assert.True(preview.Length <= 1000, $"{preview.Length}");
+        Assert.StartsWith("│ " + new string('a', 500), preview);
+        Assert.Contains("2 more line(s) not shown", preview);
+        Assert.Contains("5013 characters in all", preview);
+    }
+
+    [Fact]
+    public void A_preview_that_does_not_fit_shows_whole_lines_then_the_note()
+    {
+        var text = string.Join('\n', Enumerable.Range(1, 100).Select(i => $"line {i}"));
+
+        var (preview, complete) = TerminalActions.Preview(text, 200);
+
+        Assert.False(complete);
+        Assert.True(preview.Length <= 200);
+        Assert.Contains("│ line 1\n", preview);
+        Assert.Matches(@"│ … \(\d+ more line\(s\) not shown, \d+ characters in all\)$", preview);
+    }
+
+    [Fact]
+    public async Task The_telegram_confirmation_never_cuts_a_message_it_cannot_show_whole()
+    {
+        await LinkAsync();
+        var confirmations = new TelegramTerminalConfirmations(_telegram, TelegramUpdateHandlerTests.Scopes(_db, _clock));
+
+        var error = await Assert.ThrowsAsync<BusinessException>(() => confirmations.AskAsync(Ana, "0123456789ab", new string('x', TelegramText.MaxLength + 1), Ct));
+
+        Assert.Equal(ErrorCodes.TerminalRequestTooLong, error.Code);
+        Assert.Empty(_telegram.WithKeyboard);
+    }
+
+    [Theory]
+    [InlineData(@"\\host\share\rocket")]
+    [InlineData("//host/share/rocket")]
+    [InlineData(@"\\?\C:\rocket")]
+    [InlineData(@"\\.\pipe\rocket")]
+    [InlineData("dev/rocket")]
+    [InlineData("C:rocket")]
+    public async Task Open_tab_refuses_network_device_and_relative_paths_before_anything_is_pending(string path)
+    {
+        await LinkAsync();
+
+        var error = await Assert.ThrowsAsync<McpException>(() => Tools(Ana).OpenTabAsync(path, ct: Ct));
+
+        Assert.Equal(ErrorCodes.TerminalPathInvalid, error.Message);
+        Assert.Empty(_telegram.WithKeyboard);
+        Assert.Equal(0, _actions.PendingCount);
+    }
+
+    [Fact]
+    public async Task Open_tab_accepts_a_windows_folder()
+    {
+        await LinkAsync();
+
+        var result = await Tools(Ana).OpenTabAsync(@"D:\work\rocket", ct: Ct);
+
+        Assert.Equal(TerminalActionResponse.AwaitingConfirmation, result.Status);
+    }
+
+    [Fact]
+    public async Task Invisible_format_characters_are_refused_in_prompts_texts_and_titles()
+    {
+        await LinkAsync();
+
+        var shell = await Assert.ThrowsAsync<McpException>(() => Tools(Ana).OpenTabAsync("/srv/dev/rocket", "\u2061!rm -rf ~", ct: Ct));
+        var bidi = await Assert.ThrowsAsync<McpException>(() => Tools(Ana).SendAsync("12-1", "safe \u202Etxt.exe", ct: Ct));
+        var title = await Assert.ThrowsAsync<McpException>(() => Tools(Ana).OpenTabAsync("/srv/dev/rocket", title: "a\u202Eb", ct: Ct));
+
+        Assert.Equal(ErrorCodes.TerminalShellModeNotAllowed, shell.Message);
+        Assert.Equal(ErrorCodes.TerminalTextInvalid, bidi.Message);
+        Assert.Equal(ErrorCodes.TerminalTitleInvalid, title.Message);
+        Assert.Empty(_telegram.WithKeyboard);
+    }
+
+    [Theory]
+    [InlineData("https://g\u0456thub.com/acme/rocket")]
+    [InlineData("https://github.com/acme/rocket.")]
+    [InlineData("https://github.com/.../rocket")]
+    [InlineData("https://github.com/acme/rocket..git")]
+    public async Task Clone_refuses_look_alike_hosts_and_segments_windows_would_rename(string url)
+    {
+        await LinkAsync();
+
+        var error = await Assert.ThrowsAsync<McpException>(() => Tools(Ana).CloneAsync(url, ct: Ct));
+
+        Assert.Equal(ErrorCodes.RepoUrlInvalid, error.Message);
+        Assert.Empty(_relay.Requests);
     }
 }

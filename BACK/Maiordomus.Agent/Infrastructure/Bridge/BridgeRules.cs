@@ -1,4 +1,6 @@
 using System.Buffers;
+using System.Globalization;
+using System.Text;
 
 namespace Maiordomus.Agent.Infrastructure.Bridge;
 
@@ -25,9 +27,10 @@ internal static class BridgeRules
         "unknown_tab", "remote_disabled", "no_claude", "busy", "invalid", "internal", "not_found",
     };
 
-    /// <summary>Optional; when given, 1-64 characters, not blank, no control characters.</summary>
+    /// <summary>Optional; when given, 1-64 characters, not blank, no control or format characters.</summary>
     public static bool IsValidOpenTabTitle(string? title) =>
-        title is null || (title.Length <= MaxOpenTabTitleLength && !string.IsNullOrWhiteSpace(title) && !title.Any(char.IsControl));
+        title is null || (title.Length <= MaxOpenTabTitleLength && !string.IsNullOrWhiteSpace(title) && !title.Any(char.IsControl)
+            && !HasFormatCharacter(title));
 
     public static readonly IReadOnlySet<string> States = new HashSet<string>(StringComparer.Ordinal) { "none", "idle", "working", "waiting" };
 
@@ -43,10 +46,13 @@ internal static class BridgeRules
     public static bool IsValidChoice(string? choice) =>
         choice is EscapeChoice || choice is { Length: 1 } && choice[0] is >= '1' and <= '9';
 
-    /// <summary>Not blank, at most 16 000 characters, no control character except <c>\n</c>, no shell-mode line.</summary>
+    /// <summary>
+    /// Not blank, at most 16 000 characters, no control character except <c>\n</c>, no format character
+    /// (<see cref="HasFormatCharacter"/>), no shell-mode line.
+    /// </summary>
     public static bool IsValidText(string? text)
     {
-        if (string.IsNullOrWhiteSpace(text) || text.Length > MaxTextLength || HasShellModeLine(text))
+        if (string.IsNullOrWhiteSpace(text) || text.Length > MaxTextLength || HasShellModeLine(text) || HasFormatCharacter(text))
         {
             return false;
         }
@@ -63,22 +69,44 @@ internal static class BridgeRules
     }
 
     /// <summary>
-    /// True when any line, after leading whitespace (zero-width characters included), starts with
-    /// <c>!</c>: Claude Code runs such a line as a shell command, which chat must never reach.
+    /// True when the text holds a Unicode format character (category Cf: bidirectional overrides, invisible
+    /// operators, tag characters, a byte order mark...), which can make what the user read differ from what
+    /// is typed. U+200D (zero-width joiner) is allowed for emoji sequences; it still counts as blank below.
+    /// </summary>
+    public static bool HasFormatCharacter(string text)
+    {
+        foreach (var rune in text.EnumerateRunes())
+        {
+            if (rune.Value != 0x200D && Rune.GetUnicodeCategory(rune) == UnicodeCategory.Format)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// True when any line, after leading whitespace and format characters (zero-width ones included),
+    /// starts with <c>!</c>: Claude Code runs such a line as a shell command, which chat must never reach.
     /// </summary>
     public static bool HasShellModeLine(string text)
     {
         foreach (var line in text.Split('\n'))
         {
-            var start = 0;
-            while (start < line.Length && (char.IsWhiteSpace(line[start]) || line[start] is '\u200B' or '\u200C' or '\u200D' or '\u2060' or '\uFEFF'))
+            foreach (var rune in line.EnumerateRunes())
             {
-                start++;
-            }
+                if (Rune.IsWhiteSpace(rune) || Rune.GetUnicodeCategory(rune) == UnicodeCategory.Format)
+                {
+                    continue;
+                }
 
-            if (start < line.Length && line[start] == '!')
-            {
-                return true;
+                if (rune.Value == '!')
+                {
+                    return true;
+                }
+
+                break;
             }
         }
 

@@ -44,9 +44,28 @@ public sealed class TerminalActions(
 
     public const int MaxPendingPerUser = 10;
 
-    /// <summary>Lines and characters of a prompt or text shown in the confirmation message.</summary>
-    public const int PreviewLines = 12;
-    public const int PreviewChars = 1500;
+    /// <summary>
+    /// The longest confirmation message (Telegram's limit). Every part of it is bounded so that it always
+    /// fits whole: the user never confirms text that was cut off.
+    /// </summary>
+    public const int MaxMessageLength = 4096;
+
+    /// <summary>
+    /// The longest prompt or text these tools accept: the confirmation shows it whole, so it must fit in the
+    /// message next to everything else. A shorter one with very many lines can still not fit (each shown line
+    /// costs a prefix) and is refused with <c>msnTerminalRequestTooLong</c> too.
+    /// </summary>
+    public const int MaxPromptLength = 3000;
+
+    /// <summary>The longest URL or folder shown as is; a longer one is shown by its start and end, with its length.</summary>
+    public const int MaxShownLength = 300;
+
+    public const string Footer = "Nothing happens unless you confirm. This request expires in 10 minutes.";
+
+    private const string PreviewPrefix = "│ ";
+
+    /// <summary>Room kept for the note that says how much of a preview is not shown.</summary>
+    private const int NoteReserve = 100;
 
     private readonly ConcurrentDictionary<string, PendingTerminalAction> _pending = new(StringComparer.Ordinal);
 
@@ -94,7 +113,7 @@ public sealed class TerminalActions(
             throw new BusinessException(ErrorCodes.TerminalMachineOffline);
         }
 
-        if (!resolved.Ok || resolved.Path is not { Length: > 0 } path)
+        if (!resolved.Ok || resolved.Path is not { } path || !BridgeRules.IsValidPath(path))
         {
             throw new BusinessException(resolved.Error == "invalid" ? ErrorCodes.RepoUrlInvalid : ErrorCodes.TerminalAgentUnavailable);
         }
@@ -104,14 +123,13 @@ public sealed class TerminalActions(
             return new TerminalActionResponse(TerminalActionResponse.AlreadyExists, target.Name, Path: path, Code: ErrorCodes.RepoAlreadyExists);
         }
 
-        var lines = new List<string> { "🤖 Your Claude asks to clone a repository.", $"PC: {target.Name}", $"Repository: {url}", $"Into: {path}" };
+        var lines = new List<string> { "🤖 Your Claude asks to clone a repository.", $"PC: {target.Name}", $"Repository: {Shorten(url)}", $"Into: {Shorten(path)}" };
         if (open)
         {
             lines.Add("Then open a terminal tab there with Claude" + (checkedTitle is null ? string.Empty : $" (tab \"{checkedTitle}\")") + (checkedPrompt is null ? "." : ", starting with:"));
-            AddPreview(lines, checkedPrompt);
         }
 
-        return await AskAsync(userId, lines, key => new PendingTerminalAction(
+        return await AskAsync(userId, lines, checkedPrompt, key => new PendingTerminalAction(
             key, userId, TerminalActionKind.Clone, target.Name, Expiry(), Url: url, Path: path, Title: checkedTitle, Prompt: checkedPrompt, Open: open), ct);
     }
 
@@ -128,7 +146,7 @@ public sealed class TerminalActions(
         var checkedPrompt = CheckPrompt(prompt);
         var checkedTitle = CheckTitle(title);
         var target = await ResolveMachineAsync(userId, machine, needsTerminal: true, ct);
-        var lines = new List<string> { "🤖 Your Claude asks to open a terminal tab with Claude.", $"PC: {target.Name}", $"Folder: {path}" };
+        var lines = new List<string> { "🤖 Your Claude asks to open a terminal tab with Claude.", $"PC: {target.Name}", $"Folder: {Shorten(path)}" };
         if (checkedTitle is not null)
         {
             lines.Add($"Tab: {checkedTitle}");
@@ -137,10 +155,9 @@ public sealed class TerminalActions(
         if (checkedPrompt is not null)
         {
             lines.Add("Claude starts with:");
-            AddPreview(lines, checkedPrompt);
         }
 
-        return await AskAsync(userId, lines, key => new PendingTerminalAction(
+        return await AskAsync(userId, lines, checkedPrompt, key => new PendingTerminalAction(
             key, userId, TerminalActionKind.OpenTab, target.Name, Expiry(), Path: path, Title: checkedTitle, Prompt: checkedPrompt), ct);
     }
 
@@ -152,8 +169,7 @@ public sealed class TerminalActions(
         var tab = target.Tabs.FirstOrDefault(t => t.TabId == tabId) ?? throw new BusinessException(ErrorCodes.TerminalTabNotFound);
         var tabTitle = tab.Title.Length == 0 ? tab.TabId : tab.Title;
         var lines = new List<string> { "🤖 Your Claude asks to type into a terminal tab.", $"PC: {target.Name}", $"Tab: {tabTitle}", "Text:" };
-        AddPreview(lines, checkedText);
-        return await AskAsync(userId, lines, key => new PendingTerminalAction(
+        return await AskAsync(userId, lines, checkedText, key => new PendingTerminalAction(
             key, userId, TerminalActionKind.SendText, target.Name, Expiry(), TabId: tab.TabId, TabTitle: tabTitle, Text: checkedText), ct);
     }
 
@@ -183,8 +199,15 @@ public sealed class TerminalActions(
         return new TerminalDecision(TerminalDecisionOutcome.Started, "On it.", Task.Run(() => ExecuteAsync(action)));
     }
 
-    private async Task<TerminalActionResponse> AskAsync(Guid userId, List<string> lines, Func<string, PendingTerminalAction> create, CancellationToken ct)
+    /// <summary>
+    /// Sends the confirmation: <paramref name="lines"/>, then <paramref name="text"/> shown whole, then the footer.
+    /// When the text cannot be shown whole within <see cref="MaxMessageLength"/>, nothing is pending and the
+    /// request is refused with <c>msnTerminalRequestTooLong</c>.
+    /// </summary>
+    private async Task<TerminalActionResponse> AskAsync(
+        Guid userId, List<string> lines, string? text, Func<string, PendingTerminalAction> create, CancellationToken ct)
     {
+        var message = ConfirmationText(lines, text) ?? throw new BusinessException(ErrorCodes.TerminalRequestTooLong);
         ForgetExpired();
         if (_pending.Values.Count(a => a.UserId == userId) >= MaxPendingPerUser)
         {
@@ -194,12 +217,10 @@ public sealed class TerminalActions(
         var key = NewKey();
         var action = create(key);
         _pending[key] = action;
-        lines.Add(string.Empty);
-        lines.Add("Nothing happens unless you confirm. This request expires in 10 minutes.");
         bool asked;
         try
         {
-            asked = await confirmations.AskAsync(userId, key, string.Join('\n', lines), ct);
+            asked = await confirmations.AskAsync(userId, key, message, ct);
         }
         catch
         {
@@ -334,6 +355,11 @@ public sealed class TerminalActions(
             throw new BusinessException(ErrorCodes.TerminalShellModeNotAllowed);
         }
 
+        if (normalized.Length > MaxPromptLength)
+        {
+            throw new BusinessException(ErrorCodes.TerminalRequestTooLong);
+        }
+
         return BridgeRules.IsValidText(normalized) ? normalized : throw new BusinessException(ErrorCodes.TerminalTextInvalid);
     }
 
@@ -348,32 +374,98 @@ public sealed class TerminalActions(
         return BridgeRules.IsValidOpenTabTitle(trimmed) ? trimmed : throw new BusinessException(ErrorCodes.TerminalTitleInvalid);
     }
 
-    private static void AddPreview(List<string> lines, string? text)
+    /// <summary>
+    /// The whole confirmation message, or null when <paramref name="text"/> cannot be shown whole in it. The
+    /// fixed lines are bounded (machine and title by their rules, URL and folder by <see cref="Shorten"/>), so
+    /// with them and the footer the message never exceeds <see cref="MaxMessageLength"/>.
+    /// </summary>
+    private static string? ConfirmationText(IReadOnlyList<string> lines, string? text)
     {
+        var head = string.Join('\n', lines);
+        var tail = "\n\n" + Footer;
         if (text is null)
         {
-            return;
+            return head + tail;
         }
 
+        var (preview, complete) = Preview(text, MaxMessageLength - head.Length - tail.Length - 1);
+        return complete ? head + "\n" + preview + tail : null;
+    }
+
+    /// <summary>
+    /// <paramref name="text"/> as shown in a confirmation, each line prefixed with <c>│ </c>, in at most
+    /// <paramref name="budget"/> characters. <c>Complete</c> is false when it does not fit: then as much as fits
+    /// is shown (the start of a line too long to show whole) followed by a note saying how many lines and
+    /// characters are not shown.
+    /// </summary>
+    public static (string Text, bool Complete) Preview(string text, int budget)
+    {
         var all = text.Split('\n');
+        var whole = string.Join('\n', all.Select(line => PreviewPrefix + line));
+        if (whole.Length <= budget)
+        {
+            return (whole, true);
+        }
+
+        var room = Math.Max(0, budget - NoteReserve);
         var shown = new StringBuilder();
         var count = 0;
         foreach (var line in all)
         {
-            if (count == PreviewLines || shown.Length + line.Length > PreviewChars)
+            var entry = (count == 0 ? string.Empty : "\n") + PreviewPrefix + line;
+            if (shown.Length + entry.Length > room)
             {
                 break;
             }
 
-            shown.Append("│ ").Append(line).Append('\n');
+            shown.Append(entry);
             count++;
         }
 
-        lines.Add(shown.ToString().TrimEnd('\n'));
-        if (count < all.Length)
+        // The line that did not fit: show its start when there is room for some of it.
+        var partial = false;
+        var separator = count == 0 ? string.Empty : "\n";
+        var left = room - shown.Length - separator.Length - PreviewPrefix.Length - 1;
+        if (count < all.Length && left > 0)
         {
-            lines.Add($"│ … ({all.Length - count} more line(s), {text.Length} characters in all)");
+            var cut = char.IsHighSurrogate(all[count][left - 1]) ? left - 1 : left;
+            shown.Append(separator).Append(PreviewPrefix).Append(all[count].AsSpan(0, cut)).Append('…');
+            partial = true;
         }
+
+        var hidden = all.Length - count - (partial ? 1 : 0);
+        var note = partial
+            ? $"{PreviewPrefix}… (the rest of that line and {hidden} more line(s) not shown, {text.Length} characters in all)"
+            : $"{PreviewPrefix}… ({hidden} more line(s) not shown, {text.Length} characters in all)";
+        return ((shown.Length == 0 ? string.Empty : shown + "\n") + note, false);
+    }
+
+    /// <summary>
+    /// <paramref name="value"/> when at most <see cref="MaxShownLength"/> characters; otherwise its start and end
+    /// around <c>…</c>, followed by its full length, in at most <see cref="MaxShownLength"/> characters.
+    /// </summary>
+    private static string Shorten(string value)
+    {
+        if (value.Length <= MaxShownLength)
+        {
+            return value;
+        }
+
+        var note = $" ({value.Length} characters)";
+        var keep = MaxShownLength - note.Length - 1;
+        var start = keep / 2;
+        var end = keep - start;
+        if (char.IsHighSurrogate(value[start - 1]))
+        {
+            start--;
+        }
+
+        if (char.IsLowSurrogate(value[^end]))
+        {
+            end--;
+        }
+
+        return string.Concat(value.AsSpan(0, start), "…", value.AsSpan(value.Length - end), note);
     }
 
     private static string Reason(string machine, BridgeCommandResult result) => result.Outcome switch

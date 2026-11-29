@@ -57,14 +57,20 @@ public class TelegramUpdateHandlerTests
             NullLogger<TelegramWorkspace>.Instance);
     }
 
-    /// <summary>The real terminal actions over the test database, confirming and reporting through the given fake Telegram.</summary>
-    public static TerminalActions Terminal(TestDb db, TimeProvider clock, ITelegramApi telegram, IAgentRelay relay)
+    /// <summary>Scopes resolving the real application handlers over the test database.</summary>
+    public static IServiceScopeFactory Scopes(TestDb db, TimeProvider clock)
     {
         var services = new ServiceCollection();
         services.AddMaiordomusApplication();
         services.AddSingleton(clock);
         services.AddScoped<IMaiordomusDb>(_ => db.New());
-        var scopes = services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>();
+        return services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>();
+    }
+
+    /// <summary>The real terminal actions over the test database, confirming and reporting through the given fake Telegram.</summary>
+    public static TerminalActions Terminal(TestDb db, TimeProvider clock, ITelegramApi telegram, IAgentRelay relay)
+    {
+        var scopes = Scopes(db, clock);
         var notifier = new TelegramUserNotifier(scopes, new TelegramChatChannel(telegram, NullLogger<TelegramChatChannel>.Instance));
         return new TerminalActions(relay, new TelegramTerminalConfirmations(telegram, scopes), notifier, scopes, clock, NullLogger<TerminalActions>.Instance);
     }

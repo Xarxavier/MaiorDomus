@@ -22,6 +22,7 @@ The new Claude starts with no knowledge of this conversation, so the prompt carr
 - First line: a slash command when it helps, usually `/init` for a new or unfamiliar repository.
 - Then a short brief from the conversation: what the user wants to build or change, decisions already made, constraints and the first step. Plain sentences, at most about 20 lines.
 - Never include secrets, tokens or passwords. No line may start with `!` (it would be a shell command; the tools refuse it).
+- The user sees the whole prompt in the confirmation, so keep it under 3 000 characters; a longer one, or one with too many lines to fit in a chat message, is refused with `msnTerminalRequestTooLong`: shorten it and ask again.
 
 ## Machines
 

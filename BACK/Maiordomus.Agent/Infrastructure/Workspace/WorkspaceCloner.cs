@@ -21,7 +21,8 @@ internal sealed class GitProcessRunner(string gitPath = "git") : IGitRunner
 /// machine's projects folder. The server only names the URL; where it goes is decided here, from the
 /// local <c>projectsRoot</c> and <c>cloneLayout</c>, and never outside the projects root. A folder that already
 /// exists and is not empty is never touched (<c>repo_exists</c>, with its path). git runs without a shell,
-/// with prompts disabled, so a private repository without credentials fails instead of hanging.
+/// with prompts disabled (<c>GIT_TERMINAL_PROMPT=0</c>, and <c>GCM_INTERACTIVE=never</c> so Git Credential
+/// Manager opens no sign-in window), so a private repository without credentials fails instead of hanging.
 /// </summary>
 internal sealed class WorkspaceCloner(string projectsRoot, string? cloneLayout, IGitRunner git, Action<string>? log = null, TimeSpan? timeout = null)
     : IWorkspaceCommands
@@ -31,6 +32,7 @@ internal sealed class WorkspaceCloner(string projectsRoot, string? cloneLayout, 
     private static readonly IReadOnlyDictionary<string, string> GitEnvironment = new Dictionary<string, string>(StringComparer.Ordinal)
     {
         ["GIT_TERMINAL_PROMPT"] = "0",
+        ["GCM_INTERACTIVE"] = "never",
     };
 
     private readonly TimeSpan _timeout = timeout ?? DefaultTimeout;

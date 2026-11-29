@@ -300,6 +300,12 @@ public sealed class BridgeManagerTests : IAsyncDisposable
 
     [Theory]
     [InlineData("relative/folder", null, null)]
+    [InlineData(@"\\invalid.example\share\rocket", null, null)]
+    [InlineData("//invalid.example/share/rocket", null, null)]
+    [InlineData(@"\\?\C:\rocket", null, null)]
+    [InlineData(@"\\.\C:\rocket", null, null)]
+    [InlineData(null, null, "\u2061!whoami")]
+    [InlineData(null, "a\u202Eb", null)]
     [InlineData(null, null, "!rm -rf ~")]
     [InlineData(null, null, "/init\n  !whoami")]
     [InlineData(null, "this title is far too long for a terminal tab title, over sixty-four", null)]

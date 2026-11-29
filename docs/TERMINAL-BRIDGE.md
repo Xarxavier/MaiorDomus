@@ -57,7 +57,7 @@ Each running terminal window that implements the bridge:
 | `answer` | `tabId`, `choice`: `"1"`–`"9"` or `"escape"` | `{}` — answers the visible permission/selection prompt |
 | `focus` | `tabId` | `{}` — brings the tab to front (optional; may be a no-op) |
 | `last_reply` | `tabId` | `{ "text": "<last assistant text of the current Claude session, ≤ 16 000 chars>", "at": "<timestamp>" }` |
-| `open_tab` | `cwd` (absolute path of an existing directory), `title` (optional, ≤ 64 chars), `claude` (bool: start Claude Code in the tab), `prompt` (optional, same rules as `send_text` text; only with `claude:true`) | `{ "tabId": "<new tab id>" }` — opens and focuses a new tab in `cwd`; with `claude:true` starts Claude Code there and, once its prompt is ready, types `prompt` followed by Enter (the prompt may be a slash command such as `/init` followed by context on the next lines) |
+| `open_tab` | `cwd` (absolute path of an existing directory), `title` (optional, ≤ 64 chars), `claude` (bool: start Claude Code in the tab), `prompt` (optional, same rules as `send_text` text; only with `claude:true`) | `{ "tabId": "<new tab id>" }` — opens and focuses a new tab in `cwd`; with `claude:true` starts Claude Code there and, only once Claude is confirmed `idle` (never while a dialog such as the workspace-trust question is shown), types `prompt` followed by Enter (the prompt may be a slash command such as `/init` followed by context on the next lines) |
 
 Error codes: `unknown_tab`, `remote_disabled`, `no_claude`, `busy` (Claude is `working` and the terminal refuses to queue), `invalid`, `not_found` (`open_tab` directory does not exist), `internal`.
 

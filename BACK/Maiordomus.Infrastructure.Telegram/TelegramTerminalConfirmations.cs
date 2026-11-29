@@ -1,4 +1,5 @@
 using Maiordomus.Application.Common.Abstractions;
+using Maiordomus.Application.Exceptions;
 using Maiordomus.Application.Features.Telegram.GetTelegramChat;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -28,8 +29,13 @@ public sealed class TelegramTerminalConfirmations(ITelegramApi telegram, IServic
             return false;
         }
 
-        var body = text.Length <= TelegramText.MaxLength ? text : text[..(TelegramText.MaxLength - 1)] + "…";
-        await telegram.SendMessageAsync(chat, body, Keyboard(actionKey), ct);
+        // Never cut: the user must see everything they confirm. TerminalActions builds messages that fit.
+        if (text.Length > TelegramText.MaxLength)
+        {
+            throw new BusinessException(ErrorCodes.TerminalRequestTooLong);
+        }
+
+        await telegram.SendMessageAsync(chat, text, Keyboard(actionKey), ct);
         return true;
     }
 

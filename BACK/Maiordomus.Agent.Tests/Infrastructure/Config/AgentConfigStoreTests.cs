@@ -64,6 +64,9 @@ public sealed class AgentConfigStoreTests : IDisposable
         store.Set("projectsRoot", root);
         store.Set("cloneLayout", "{root}/{host}/{owner}/{repo}");
         Assert.Throws<AgentConfigException>(() => store.Set("projectsRoot", "relative"));
+        Assert.Throws<AgentConfigException>(() => store.Set("projectsRoot", @"\\invalid.example\share\dev"));
+        Assert.Throws<AgentConfigException>(() => store.Set("projectsRoot", @"\\?\D:\work"));
+        Assert.Throws<AgentConfigException>(() => store.Set("projectsRoot", "//invalid.example/share/dev"));
         Assert.Throws<AgentConfigException>(() => store.Set("cloneLayout", "{root}/{owner}"));
         Assert.Throws<AgentConfigException>(() => store.Set("cloneLayout", "/elsewhere/{repo}"));
         Assert.Throws<AgentConfigException>(() => store.Set("cloneLayout", "{root}/{user}/{repo}"));

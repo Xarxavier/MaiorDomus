@@ -88,6 +88,7 @@ public static class ErrorCodes
     public const string TerminalAgentUnavailable = "msnTerminalAgentUnavailable";
     public const string TerminalConfirmationUnavailable = "msnTerminalConfirmationUnavailable";
     public const string TerminalTooManyPending = "msnTerminalTooManyPending";
+    public const string TerminalRequestTooLong = "msnTerminalRequestTooLong";
     public const string RepoUrlInvalid = "msnRepoUrlInvalid";
     public const string RepoAlreadyExists = "msnRepoAlreadyExists";
 }

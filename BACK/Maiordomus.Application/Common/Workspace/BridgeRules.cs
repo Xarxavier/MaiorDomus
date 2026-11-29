@@ -1,4 +1,6 @@
 using System.Buffers;
+using System.Globalization;
+using System.Text;
 
 namespace Maiordomus.Application.Common.Workspace;
 
@@ -43,6 +45,9 @@ public static class BridgeRules
     private static readonly SearchValues<char> RepoSegmentChars =
         SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-");
 
+    private static readonly SearchValues<char> HostChars =
+        SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-");
+
     private static readonly SearchValues<char> TabIdChars =
         SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-");
 
@@ -67,11 +72,12 @@ public static class BridgeRules
 
     /// <summary>
     /// Text the terminal may type: not blank, at most 16 000 characters, no control character except
-    /// <c>\n</c>, and no shell-mode line (see <see cref="HasShellModeLine"/>).
+    /// <c>\n</c>, no invisible format character (see <see cref="HasFormatCharacter"/>) and no shell-mode
+    /// line (see <see cref="HasShellModeLine"/>).
     /// </summary>
     public static bool IsValidText(string? text)
     {
-        if (string.IsNullOrWhiteSpace(text) || text.Length > MaxTextLength || HasShellModeLine(text))
+        if (string.IsNullOrWhiteSpace(text) || text.Length > MaxTextLength || HasShellModeLine(text) || HasFormatCharacter(text))
         {
             return false;
         }
@@ -88,8 +94,32 @@ public static class BridgeRules
     }
 
     /// <summary>
-    /// True when any line, after leading whitespace (zero-width characters included), starts with
-    /// <c>!</c>: Claude Code runs such a line as a shell command, which chat must never reach.
+    /// True when the text holds a Unicode format character (category Cf: bidirectional overrides such as
+    /// U+202E, invisible operators such as U+2061, tag characters, a byte order mark...), which can make
+    /// what the user reads in a confirmation differ from what is typed. U+200D (zero-width joiner) is the
+    /// one exception, because emoji sequences need it; it still counts as blank for <see cref="HasShellModeLine"/>.
+    /// </summary>
+    public static bool HasFormatCharacter(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return false;
+        }
+
+        foreach (var rune in text.EnumerateRunes())
+        {
+            if (rune.Value != 0x200D && Rune.GetUnicodeCategory(rune) == UnicodeCategory.Format)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// True when any line, after leading whitespace and invisible format characters (zero-width ones
+    /// included), starts with <c>!</c>: Claude Code runs such a line as a shell command, which chat must never reach.
     /// </summary>
     public static bool HasShellModeLine(string? text)
     {
@@ -100,23 +130,24 @@ public static class BridgeRules
 
         foreach (var line in text.Split('\n'))
         {
-            var start = 0;
-            while (start < line.Length && IsLeadingBlank(line[start]))
+            foreach (var rune in line.EnumerateRunes())
             {
-                start++;
-            }
+                if (Rune.IsWhiteSpace(rune) || Rune.GetUnicodeCategory(rune) == UnicodeCategory.Format)
+                {
+                    continue;
+                }
 
-            if (start < line.Length && line[start] == '!')
-            {
-                return true;
+                if (rune.Value == '!')
+                {
+                    return true;
+                }
+
+                break;
             }
         }
 
         return false;
     }
-
-    private static bool IsLeadingBlank(char c) =>
-        char.IsWhiteSpace(c) || c is '\u200B' or '\u200C' or '\u200D' or '\u2060' or '\uFEFF';
 
     /// <summary>
     /// Chat text in the form the protocol accepts: line breaks as <c>\n</c>, tabs as spaces, other
@@ -141,23 +172,43 @@ public static class BridgeRules
 
     /// <summary>
     /// A folder path to hand to the agent: not blank, no surrounding spaces, at most 1 024 characters, no
-    /// control character and not starting with <c>-</c>, so it can never read as an option. Whether it is
-    /// absolute and exists is checked on the machine, whose path rules the server does not know.
+    /// control or format character, and a plain local absolute path: <c>/...</c> (Unix) or <c>X:\...</c> /
+    /// <c>X:/...</c> (Windows). Relative and drive-relative paths are refused, and so is anything starting
+    /// with two separators: UNC shares (<c>\\host\share</c>, <c>//host/share</c>), whose mere lookup opens a
+    /// network connection that can leak the user's Windows credentials, and device or namespace paths
+    /// (<c>\\?\</c>, <c>\\.\</c>). Whether the folder exists is checked on the machine; the agent applies
+    /// the same rule there before touching the file system.
     /// </summary>
     public static bool IsValidPath(string? path) =>
         !string.IsNullOrWhiteSpace(path) && path.Length <= MaxPathLength && path == path.Trim()
-        && !path.StartsWith('-') && !path.Any(char.IsControl);
+        && !path.Any(char.IsControl) && !HasFormatCharacter(path) && IsLocalAbsolutePath(path);
 
-    /// <summary>Optional; when given, 1-64 characters, not blank, no control characters.</summary>
+    private static bool IsLocalAbsolutePath(string path)
+    {
+        static bool IsSeparator(char c) => c is '/' or '\\';
+
+        if (path[0] == '/')
+        {
+            return path.Length == 1 || !IsSeparator(path[1]);
+        }
+
+        return path.Length >= 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' && IsSeparator(path[2]);
+    }
+
+    /// <summary>Optional; when given, 1-64 characters, not blank, no control or format characters.</summary>
     public static bool IsValidOpenTabTitle(string? title) =>
-        title is null || (title.Length <= MaxOpenTabTitleLength && !string.IsNullOrWhiteSpace(title) && !title.Any(char.IsControl));
+        title is null || (title.Length <= MaxOpenTabTitleLength && !string.IsNullOrWhiteSpace(title) && !title.Any(char.IsControl)
+            && !HasFormatCharacter(title));
 
     /// <summary>
     /// A repository URL an agent may clone: <c>https://host/owner/repo[.git]</c> written plainly. No
     /// credentials, port, query, fragment, percent-encoding, backslash or whitespace; a DNS host name with
-    /// a dot; at least two path segments, each 1-100 letters, digits, <c>.</c>, <c>_</c> or <c>-</c>, never
-    /// <c>.</c> or <c>..</c> and never starting with <c>-</c>. The raw text is checked rather than a parsed
-    /// <see cref="Uri"/>, because parsing quietly resolves <c>..</c> segments. The agent applies the same rule.
+    /// a dot, in ASCII only (letters, digits, <c>.</c>, <c>-</c>: an internationalized look-alike such as a
+    /// Cyrillic U+0456 in place of <c>i</c> must be written as its <c>xn--</c> form); at least two path segments, each 1-100
+    /// letters, digits, <c>.</c>, <c>_</c> or <c>-</c>, never made only of dots, never ending with <c>.</c>
+    /// (Windows would drop it and collide with another folder) and never starting with <c>-</c>; the
+    /// repository name keeps those rules once <c>.git</c> is stripped. The raw text is checked rather than a
+    /// parsed <see cref="Uri"/>, because parsing quietly resolves <c>..</c> segments. The agent applies the same rule.
     /// </summary>
     public static bool IsValidCloneUrl(string? url)
     {
@@ -181,19 +232,22 @@ public static class BridgeRules
         }
 
         var host = rest[..slash];
-        if (Uri.CheckHostName(host) != UriHostNameType.Dns || !host.Contains('.', StringComparison.Ordinal))
+        if (host.AsSpan().ContainsAnyExcept(HostChars) || Uri.CheckHostName(host) != UriHostNameType.Dns
+            || !host.Contains('.', StringComparison.Ordinal))
         {
             return false;
         }
 
         var segments = rest[(slash + 1)..].TrimEnd('/').Split('/');
-        // "owner/.git" would leave no repository name.
-        return segments.Length >= 2 && segments.All(IsValidRepoSegment) && segments[^1] != ".git";
+        // "owner/.git" would leave no repository name, "owner/rocket..git" one ending with a dot.
+        var repo = segments[^1];
+        var repoName = repo.EndsWith(".git", StringComparison.OrdinalIgnoreCase) ? repo[..^4] : repo;
+        return segments.Length >= 2 && segments.All(IsValidRepoSegment) && IsValidRepoSegment(repoName);
     }
 
     private static bool IsValidRepoSegment(string segment) =>
-        segment.Length is > 0 and <= MaxRepoSegmentLength && segment is not ("." or "..") && !segment.StartsWith('-')
-        && !segment.AsSpan().ContainsAnyExcept(RepoSegmentChars);
+        segment.Length is > 0 and <= MaxRepoSegmentLength && segment.Any(c => c != '.') && !segment.EndsWith('.')
+        && !segment.StartsWith('-') && !segment.AsSpan().ContainsAnyExcept(RepoSegmentChars);
 
     /// <summary>A known error code, else <c>internal</c>: whatever else the agent says is not shown or logged.</summary>
     public static string ErrorCodeOf(string? error) => error is not null && ErrorCodes.Contains(error) ? error : "internal";

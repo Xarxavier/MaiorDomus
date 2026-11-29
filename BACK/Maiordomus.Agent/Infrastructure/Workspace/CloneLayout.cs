@@ -13,9 +13,11 @@ internal sealed record CloneSource(string Url, string Host, IReadOnlyList<string
 /// <summary>
 /// Where a repository goes on this machine. The URL is checked as the server checks it (the agent is the
 /// last stop before git runs): plain <c>https://host/owner/repo[.git]</c>, no credentials, port, query,
-/// fragment, percent-encoding, backslash or whitespace, a DNS host, at least two segments of letters,
-/// digits, <c>.</c>, <c>_</c>, <c>-</c>, never <c>.</c> / <c>..</c> and never starting with <c>-</c>. The destination
-/// comes from the configured layout and must stay inside the projects root after full path normalization.
+/// fragment, percent-encoding, backslash or whitespace, an ASCII DNS host (no internationalized look-alike),
+/// at least two segments of letters, digits, <c>.</c>, <c>_</c>, <c>-</c>, never made only of dots, never ending
+/// with <c>.</c> (Windows would drop it and collide with another folder) and never starting with <c>-</c>. The
+/// destination comes from the configured layout and must stay inside a local projects root (no UNC or device
+/// path) after full path normalization.
 /// </summary>
 internal static class CloneLayout
 {
@@ -25,6 +27,9 @@ internal static class CloneLayout
     public const int MaxSegmentLength = 100;
 
     public static readonly IReadOnlyList<string> Placeholders = ["{root}", "{host}", "{owner}", "{repo}", "{path}"];
+
+    private static readonly SearchValues<char> HostChars =
+        SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-");
 
     private static readonly SearchValues<char> SegmentChars =
         SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-");
@@ -53,7 +58,8 @@ internal static class CloneLayout
         }
 
         var host = rest[..slash];
-        if (Uri.CheckHostName(host) != UriHostNameType.Dns || !host.Contains('.', StringComparison.Ordinal))
+        if (host.AsSpan().ContainsAnyExcept(HostChars) || Uri.CheckHostName(host) != UriHostNameType.Dns
+            || !host.Contains('.', StringComparison.Ordinal))
         {
             return null;
         }
@@ -88,7 +94,7 @@ internal static class CloneLayout
     /// </summary>
     public static string? Destination(CloneSource source, string projectsRoot, string? layout)
     {
-        if (!Path.IsPathFullyQualified(projectsRoot))
+        if (!LocalPaths.IsLocalAbsolute(projectsRoot))
         {
             return null;
         }
@@ -121,6 +127,6 @@ internal static class CloneLayout
     }
 
     private static bool IsValidSegment(string segment) =>
-        segment.Length is > 0 and <= MaxSegmentLength && segment is not ("." or "..") && !segment.StartsWith('-')
-        && !segment.AsSpan().ContainsAnyExcept(SegmentChars);
+        segment.Length is > 0 and <= MaxSegmentLength && segment.Any(c => c != '.') && !segment.EndsWith('.')
+        && !segment.StartsWith('-') && !segment.AsSpan().ContainsAnyExcept(SegmentChars);
 }

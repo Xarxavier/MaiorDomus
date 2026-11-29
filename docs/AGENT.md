@@ -90,7 +90,7 @@ The config file is `maiordomus-agent.json` in the per-user application data fold
 
 `workingDirectory` is the folder Claude Code starts in. Use an empty folder dedicated to the agent; Claude can read files there.
 
-`projectsRoot` is the folder repositories cloned from chat go into (absolute path; default `dev` in your user profile folder, e.g. `%USERPROFILE%\dev`). `cloneLayout` decides the folder under it: by default `{root}/github/{owner}/{repo}` for github.com and `{root}/{host}/{path}` for any other host; a configured layout applies to every host, must start with `{root}`, contain `{repo}` and use only `{root}`, `{host}`, `{owner}` (first path segment), `{repo}` (last segment, `.git` removed) and `{path}` (every segment). See "Repositories from chat" below.
+`projectsRoot` is the folder repositories cloned from chat go into (absolute local path, not a network share; default `dev` in your user profile folder, e.g. `%USERPROFILE%\dev`). `cloneLayout` decides the folder under it: by default `{root}/github/{owner}/{repo}` for github.com and `{root}/{host}/{path}` for any other host; a configured layout applies to every host, must start with `{root}`, contain `{repo}` and use only `{root}`, `{host}`, `{owner}` (first path segment), `{repo}` (last segment, `.git` removed) and `{path}` (every segment). See "Repositories from chat" below.
 
 On Windows, if Claude Code was installed through npm, `claude` resolves to a `claude.cmd` shim. Windows starts `.cmd` and `.bat` files through `cmd.exe`, which re-parses their arguments as shell syntax, so chat text could inject commands. The agent therefore refuses such a `claudePath`: `doctor` reports it and `run` stops with a message. Set `claudePath` to the full path of the native Claude Code executable instead (the native installer provides `claude.exe`).
 
@@ -122,10 +122,10 @@ If you use a terminal that implements the [terminal bridge](TERMINAL-BRIDGE.md),
 
 Your Claude can ask to clone a repository on one of your machines (the `repo_clone` tool), typically followed by opening a tab with Claude in it. Nothing happens until you press `✅ Hacer` on the confirmation the bot sends you. The agent:
 
-- accepts only plain `https://host/owner/repo[.git]` URLs: no credentials, port, query, fragment, percent-encoding or backslash, every path segment made of `A-Z a-z 0-9 . _ -`, never `.` or `..`, never starting with `-`;
+- accepts only plain `https://host/owner/repo[.git]` URLs: no credentials, port, query, fragment, percent-encoding or backslash, an ASCII host name (no internationalized look-alike), every path segment made of `A-Z a-z 0-9 . _ -`, never only dots, never ending with `.`, never starting with `-`;
 - computes the destination itself from `projectsRoot` and `cloneLayout` (the server only sends the URL) and refuses one that, after full path normalization, is not inside `projectsRoot`;
 - never touches a folder that already exists and is not empty: it answers `repo_exists` with its path, so Claude can open a tab there instead;
-- runs `git clone <url> <destination>` without a shell (arguments as a list), with `GIT_TERMINAL_PROMPT=0` so a repository that needs credentials fails instead of waiting for input, and stops it after 10 minutes. git uses your own credential helper for private repositories.
+- runs `git clone <url> <destination>` without a shell (arguments as a list), with `GIT_TERMINAL_PROMPT=0` and `GCM_INTERACTIVE=never` so a repository that needs credentials fails instead of waiting for input or opening a sign-in window, and stops it after 10 minutes. git uses your own credential helper for private repositories.
 
 
 ### Notifications

@@ -228,7 +228,8 @@ internal sealed class BridgeManager(
     private async Task<BridgeResultFrame> OpenTabAsync(BridgeCommandFrame command, CancellationToken ct)
     {
         var cwd = command.Cwd;
-        var valid = cwd is { Length: > 0 and <= BridgeRules.MaxPathLength } && !cwd.Any(char.IsControl) && Path.IsPathFullyQualified(cwd)
+        // Checked before Directory.Exists: a UNC or device path must never reach the file system.
+        var valid = cwd is { Length: > 0 and <= BridgeRules.MaxPathLength } && LocalPaths.IsLocalAbsolute(cwd) && !BridgeRules.HasFormatCharacter(cwd)
             && BridgeRules.IsValidOpenTabTitle(command.Title) && (command.Text is null || BridgeRules.IsValidText(command.Text))
             && (command.Claude || command.Text is null);
         if (!valid)

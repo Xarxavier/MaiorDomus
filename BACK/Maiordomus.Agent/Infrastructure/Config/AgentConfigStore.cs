@@ -73,8 +73,8 @@ internal sealed class AgentConfigStore(string directory)
             "agentName" when trimmed is not null && !BridgeRules.IsValidMachineName(trimmed) =>
                 throw new AgentConfigException("agentName must be 1-64 characters of A-Z a-z 0-9 . _ - (it names this machine in chat)."),
             "agentName" => config with { AgentName = trimmed },
-            "projectsRoot" when trimmed is not null && !Path.IsPathFullyQualified(trimmed) =>
-                throw new AgentConfigException("projectsRoot must be an absolute folder path (repositories are cloned under it)."),
+            "projectsRoot" when trimmed is not null && !LocalPaths.IsLocalAbsolute(trimmed) =>
+                throw new AgentConfigException("projectsRoot must be an absolute local folder path, not a network share (repositories are cloned under it)."),
             "projectsRoot" => config with { ProjectsRoot = trimmed is null ? null : Path.TrimEndingDirectorySeparator(Path.GetFullPath(trimmed)) },
             "cloneLayout" when trimmed is not null && (!trimmed.StartsWith("{root}", StringComparison.Ordinal) || !Workspace.CloneLayout.IsValidLayout(trimmed)) =>
                 throw new AgentConfigException("cloneLayout must start with {root}, contain {repo} and use only {root} {host} {owner} {repo} {path}, e.g. {root}/{host}/{owner}/{repo}."),

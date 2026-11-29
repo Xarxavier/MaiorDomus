@@ -38,6 +38,12 @@ public sealed class WorkspaceClonerTests : IDisposable
     [InlineData("https://127.0.0.1/acme/rocket")]
     [InlineData("-https://github.com/acme/rocket")]
     [InlineData("https://github.com/acme/rocket launcher")]
+    [InlineData("https://g\u0456thub.com/acme/rocket")]
+    [InlineData("https://b\u00FCcher.example/acme/rocket")]
+    [InlineData("https://github.com/acme/rocket.")]
+    [InlineData("https://github.com/acme./rocket")]
+    [InlineData("https://github.com/.../rocket")]
+    [InlineData("https://github.com/acme/rocket..git")]
     public async Task Urls_that_are_not_plain_https_are_refused_and_git_never_runs(string url)
     {
         var result = await Cloner().ExecuteAsync(Clone(url), Ct);
@@ -57,6 +63,7 @@ public sealed class WorkspaceClonerTests : IDisposable
         Assert.Equal(["clone", "https://github.com/Acme/rocket.git", destination], arguments);
         Assert.DoesNotContain(arguments.Skip(1), a => a.StartsWith('-'));
         Assert.Equal("0", environment["GIT_TERMINAL_PROMPT"]);
+        Assert.Equal("never", environment["GCM_INTERACTIVE"]);
         Assert.Equal(WorkspaceCloner.DefaultTimeout, timeout);
         Assert.True(Directory.Exists(Under("github", "Acme")));
     }
@@ -87,6 +94,19 @@ public sealed class WorkspaceClonerTests : IDisposable
         var source = CloneLayout.Parse("https://github.com/acme/rocket")!;
 
         Assert.Null(CloneLayout.Destination(source, _root, layout));
+    }
+
+    [Theory]
+    [InlineData(@"\\invalid.example\share\dev")]
+    [InlineData("//invalid.example/share/dev")]
+    [InlineData(@"\\?\D:\work")]
+    [InlineData(@"\\.\D:\work")]
+    [InlineData("relative")]
+    public void A_network_device_or_relative_projects_root_gives_no_destination(string root)
+    {
+        var source = CloneLayout.Parse("https://github.com/acme/rocket")!;
+
+        Assert.Null(CloneLayout.Destination(source, root, null));
     }
 
     [Fact]
