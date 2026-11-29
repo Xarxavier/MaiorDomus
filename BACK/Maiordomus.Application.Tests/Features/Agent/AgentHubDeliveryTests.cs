@@ -165,37 +165,86 @@ public class AgentHubDeliveryTests
     }
 
     /// <summary>
+    /// The window the stress test hit: a replaced socket is dropped by the hub at once but closed later.
+    /// A pump running in between sends the in-flight prompt to the replacing connection, and by then the
+    /// replaced socket is no longer current, so its late reply is ignored.
+    /// </summary>
+    [Fact]
+    public async Task A_prompt_resent_before_its_replaced_socket_is_closed_is_held_by_one_current_socket()
+    {
+        var old = new BlockingCloseSocket();
+        await _hub.ConnectAsync(Ana, Guid.NewGuid(), "desk", old, Ct);
+        var prompt = await QueueAsync("hi");
+        await _hub.PromptQueuedAsync(Ana, Ct);
+        Assert.Equal(1, Prompts(old.Inner));
+
+        var replacing = new FakeSocket();
+        var connecting = Task.Run(() => _hub.ConnectAsync(Ana, Guid.NewGuid(), "desk", replacing, Ct), Ct);
+        await old.Closing.Task; // replaced and dropped by the hub, close still pending
+
+        Assert.False(_hub.IsCurrent(old));
+        Assert.True(_hub.IsCurrent(replacing));
+        await _hub.PromptQueuedAsync(Ana, Ct);
+        Assert.Equal(1, Prompts(replacing));
+
+        await _hub.HandleFrameAsync(Ana, old, JsonSerializer.Serialize(new { type = "reply", id = prompt.MessageId.ToString(), text = "late", sessionId = "s" }), Ct);
+        Assert.Empty(_channel.Sent);
+
+        old.Release.SetResult();
+        await connecting;
+        Assert.Equal(AgentHub.ReplacedReason, old.Inner.ClosedWith);
+        Assert.Equal(1, Prompts(replacing)); // the connect's own pump does not send it a second time
+    }
+
+    /// <summary>
     /// Machines connect, replace each other and leave from parallel workers while prompts are queued.
     /// The seed fixes which machine each step touches; the interleaving still varies, so the checks are
-    /// invariants: a prompt is never running on two live sockets at once, and every prompt is answered
-    /// in chat exactly once.
+    /// invariants: the hub never sends a prompt while another socket it still considers current holds it,
+    /// and every prompt is answered in chat exactly once. "Current" is the hub's view, checked at the
+    /// moment it sends: a replaced socket stops being current before it is closed, and resending its
+    /// prompt to the replacing connection is the documented behavior.
     /// </summary>
     [Fact]
     public async Task Parallel_machines_answer_every_prompt_exactly_once()
     {
         const int PromptCount = 30;
         var violations = new ConcurrentBag<string>();
-        var holders = new ConcurrentDictionary<string, ConcurrentDictionary<AutoSocket, byte>>();
+        var holders = new Dictionary<string, HashSet<AutoSocket>>(StringComparer.Ordinal);
+
+        // Runs inside the hub's send, so it sees the hub's live set exactly as the hub decided on it.
+        void OnSent(AutoSocket socket, string id)
+        {
+            lock (holders)
+            {
+                if (!holders.TryGetValue(id, out var running))
+                {
+                    holders[id] = running = new HashSet<AutoSocket>(ReferenceEqualityComparer.Instance);
+                }
+
+                if (running.Any(other => !ReferenceEquals(other, socket) && _hub.IsCurrent(other)))
+                {
+                    violations.Add($"prompt {id} sent while another current socket holds it");
+                }
+
+                running.Add(socket);
+            }
+        }
 
         async Task OnPrompt(AutoSocket socket, string id)
         {
             await socket.Serial.WaitAsync(Ct);
             try
             {
-                var running = holders.GetOrAdd(id, _ => new(ReferenceEqualityComparer.Instance));
-                running.TryAdd(socket, 0);
-                if (running.Keys.Count(s => !s.Closed) > 1)
-                {
-                    violations.Add($"prompt {id} on several live sockets");
-                }
-
                 await Task.Delay(2, Ct);
                 if (!socket.Closed)
                 {
                     await _hub.HandleFrameAsync(Ana, socket, JsonSerializer.Serialize(new { type = "reply", id, text = "ok:" + id, sessionId = "s" }), Ct);
                 }
 
-                running.TryRemove(socket, out _);
+                lock (holders)
+                {
+                    holders[id].Remove(socket);
+                }
             }
             finally
             {
@@ -218,7 +267,7 @@ public class AgentHubDeliveryTests
                 var name = machines[random.Next(machines.Length)];
                 if (random.Next(2) == 0)
                 {
-                    var socket = new AutoSocket(OnPrompt);
+                    var socket = new AutoSocket(OnSent, OnPrompt);
                     await _hub.ConnectAsync(Ana, Guid.NewGuid(), name, socket, Ct);
                     // Like the real endpoint, a socket can only be dropped once its connect has returned.
                     current[name] = socket;
@@ -234,9 +283,12 @@ public class AgentHubDeliveryTests
         }, Ct)).ToArray();
         await Task.WhenAll(workers);
 
-        var stable = new AutoSocket(OnPrompt);
+        var stable = new AutoSocket(OnSent, OnPrompt);
         await _hub.ConnectAsync(Ana, Guid.NewGuid(), "final", stable, Ct);
-        for (var i = 0; i < 500 && AnsweredCount() < PromptCount; i++)
+        // A generous bound so a slow runner only waits longer; a healthy run ends in well under a second.
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(60));
+        while (AnsweredCount() < PromptCount && !deadline.IsCancellationRequested)
         {
             await _hub.TickAsync(Ct);
             await Task.Delay(10, Ct);
@@ -280,8 +332,25 @@ public class AgentHubDeliveryTests
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
+    /// <summary>Records frames like <see cref="FakeSocket"/>, but its close waits until the test releases it.</summary>
+    private sealed class BlockingCloseSocket : IAgentSocket
+    {
+        public FakeSocket Inner { get; } = new();
+        public TaskCompletionSource Closing { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task SendAsync(string json, CancellationToken ct) => Inner.SendAsync(json, ct);
+
+        public async Task CloseAsync(AgentCloseStatus status, string reason, CancellationToken ct)
+        {
+            Closing.TrySetResult();
+            await Release.Task.WaitAsync(ct);
+            await Inner.CloseAsync(status, reason, ct);
+        }
+    }
+
     /// <summary>An agent that answers each prompt it gets, one at a time, unless it was closed meanwhile.</summary>
-    private sealed class AutoSocket(Func<AutoSocket, string, Task> onPrompt) : IAgentSocket
+    private sealed class AutoSocket(Action<AutoSocket, string> onSent, Func<AutoSocket, string, Task> onPrompt) : IAgentSocket
     {
         public volatile bool Closed;
 
@@ -293,6 +362,7 @@ public class AgentHubDeliveryTests
             if (root.GetProperty("type").GetString() == "prompt")
             {
                 var id = root.GetProperty("id").GetString()!;
+                onSent(this, id);
                 _ = Task.Run(() => onPrompt(this, id), ct);
             }
 

@@ -50,6 +50,12 @@ public sealed class AgentHub(
     /// <summary>Terminal commands still waiting for their result; exposed for tests and diagnostics.</summary>
     public int PendingCommandCount => _commands.Count;
 
+    /// <summary>
+    /// Whether the hub still treats <paramref name="socket"/> as a live connection; exposed for tests and
+    /// diagnostics. A replaced or removed socket stops being current before it is closed.
+    /// </summary>
+    public bool IsCurrent(IAgentSocket socket) => _sockets.ContainsKey(socket);
+
     public AgentPresence GetPresence(Guid userId)
     {
         var machines = GetMachines(userId);
