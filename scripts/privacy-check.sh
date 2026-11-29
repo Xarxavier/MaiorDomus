@@ -65,20 +65,42 @@ scan_line() { # location, text
   return 0
 }
 
+# Scans many lines with one grep per rule (forking per line is far too slow on Windows).
+# $1 = file of locations, $2 = file of texts; line N of one describes line N of the other.
+scan_batch() {
+  local locs="$1" texts="$2" entry rule regex term hit n text matches
+  for entry in "${patterns[@]}"; do
+    rule="${entry%%|*}"
+    regex="${entry#*|}"
+    while IFS= read -r hit; do
+      n="${hit%%:*}"
+      text="${hit#*:}"
+      matches="$(grep -oE -- "$regex" <<< "$text" | grep -vE -- "$allow" || true)"
+      [[ -n "$matches" ]] && report "$(sed -n "${n}p" "$locs")" "$rule"
+    done < <(grep -nE -- "$regex" "$texts" || true)
+  done
+  for term in "${denylist[@]}"; do
+    while IFS= read -r n; do
+      report "$(sed -n "${n}p" "$locs")" "denylisted-term"
+    done < <(grep -niF -- "$term" "$texts" | cut -d: -f1 || true)
+  done
+  return 0
+}
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
 case "$mode" in
   --staged)
-    file=""
-    lineno=0
-    while IFS= read -r line; do
-      case "$line" in
-        '+++ b/'*) file="${line#+++ b/}" ;;
-        '@@'*) lineno="$(sed -E 's/^@@ -[0-9,]+ \+([0-9]+).*/\1/' <<< "$line")" ;;
-        '+'*)
-          [[ "$file" != "$self" ]] && scan_line "$file:$lineno" "${line#+}"
-          lineno=$((lineno + 1))
-          ;;
-      esac
-    done < <(git diff --cached -U0 --no-color --diff-filter=ACMR)
+    git diff --cached -U0 --no-color --diff-filter=ACMR | awk -v self="$self" \
+      -v locs="$work/locs" -v texts="$work/texts" '
+        /^\+\+\+ b\// { file = substr($0, 7); next }
+        /^\+\+\+ /    { file = ""; next }
+        /^@@/         { match($0, /\+[0-9]+/); line = substr($0, RSTART + 1, RLENGTH - 1) + 0; next }
+        /^\+/         { if (file != "" && file != self) { print file ":" line > locs; print substr($0, 2) > texts }; line++ }
+      '
+    touch "$work/locs" "$work/texts"
+    scan_batch "$work/locs" "$work/texts"
     # Staged file names can leak too.
     while IFS= read -r name; do scan_line "path:$name" "$name"; done \
       < <(git diff --cached --name-only --diff-filter=ACR)
@@ -113,12 +135,10 @@ case "$mode" in
     done
     ;;
   --message)
-    n=0
-    while IFS= read -r line || [[ -n "$line" ]]; do
-      n=$((n + 1))
-      [[ "$line" == \#* ]] && continue
-      scan_line "commit-message:$n" "$line"
-    done < "$2"
+    # Comment lines (git's template) are blanked so line numbers stay aligned.
+    sed -E 's/^#.*//' "$2" > "$work/texts"
+    awk '{ print "commit-message:" NR }' "$work/texts" > "$work/locs"
+    scan_batch "$work/locs" "$work/texts"
     ;;
   *)
     echo "usage: $0 --staged | --all | --message <file>" >&2
