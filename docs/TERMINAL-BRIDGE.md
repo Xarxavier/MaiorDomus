@@ -1,0 +1,75 @@
+# Terminal bridge protocol
+
+Lets a terminal application that hosts Claude Code sessions in tabs be driven from chat through the Maiordomus agent running on the same machine. Maiordomus defines the protocol; any terminal can implement it. Users without such a terminal simply never see Work mode.
+
+```
+terminal (tabs, one Claude Code session per tab)
+    ⇅  terminal bridge: newline-delimited JSON over TCP on 127.0.0.1, token-authenticated
+maiordomus-agent (same machine, same OS user)
+    ⇅  agent WebSocket (docs/ARCHITECTURE.md)
+Maiordomus server ── Telegram: live dashboard + commands
+```
+
+## Discovery
+
+Each running terminal window that implements the bridge:
+
+1. listens on `127.0.0.1` on an ephemeral port (never on other interfaces);
+2. generates a random token (at least 128 bits, e.g. a UUID v4) per process start;
+3. writes `<bridges dir>/<pid>.json` and deletes it on exit:
+
+```json
+{ "protocol": 1, "app": "<terminal name>", "pid": 12345, "port": 51234, "token": "<random>", "started": "2026-01-01T10:00:00Z" }
+```
+
+`<bridges dir>` is `%LOCALAPPDATA%\maiordomus\bridges` on Windows and `${XDG_STATE_HOME:-~/.local/state}/maiordomus/bridges` elsewhere. The file must be readable only by the current user. The agent ignores files whose `pid` is not a running process and deletes them.
+
+## Framing and authentication
+
+- One JSON object per line (UTF-8, `\n`). Maximum line length 1 MiB; longer lines close the connection.
+- The first line from the client must be `{"type":"hello","token":"<token>","client":"maiordomus-agent","protocol":1}`. A wrong token closes the connection without a reply. The server answers `{"type":"hello","app":"<name>","version":"<x.y.z>","protocol":1,"machine":"<host name>"}`.
+- After hello, requests carry an `id` (integer) and get exactly one response with the same `id`: `{"id":7,"ok":true,"result":{...}}` or `{"id":7,"ok":false,"error":"<code>"}`. Events have no `id` and may arrive at any time.
+
+## Tab model
+
+```json
+{
+  "tabId": "12345-3",
+  "title": "api",
+  "cwd": "<absolute path on that machine>",
+  "focused": true,
+  "claude": { "state": "working", "sessionId": "<uuid or null>", "since": "2026-01-01T10:02:00Z", "reason": "Permission: Bash(npm test)" },
+  "remote": true
+}
+```
+
+- `tabId` is stable for the tab's lifetime and matches `[A-Za-z0-9-]{1,64}`.
+- `claude.state`: `none` (no Claude in the tab), `idle`, `working`, `waiting` (Claude needs the user: permission or question; `reason` explains).
+- `remote`: whether this tab accepts remote input. Terminals should enable it by default for Claude tabs, show a visible indicator while enabled, and let the user turn it off per tab and per window. Requests that write to a tab with `remote:false` fail with `remote_disabled`.
+
+## Requests (client → terminal)
+
+| `type` | Fields | Result |
+|---|---|---|
+| `list` | — | `{ "tabs": [Tab] }` |
+| `send_text` | `tabId`, `text` (≤ 16 000 chars, no control characters except `\n`) | `{}` — typed into the tab as a paste followed by Enter, exactly as if the user typed it |
+| `clear` | `tabId` | `{}` — sends `/clear` + Enter to the tab's Claude |
+| `answer` | `tabId`, `choice`: `"1"`–`"9"` or `"escape"` | `{}` — answers the visible permission/selection prompt |
+| `focus` | `tabId` | `{}` — brings the tab to front (optional; may be a no-op) |
+| `last_reply` | `tabId` | `{ "text": "<last assistant text of the current Claude session, ≤ 16 000 chars>", "at": "<timestamp>" }` |
+
+Error codes: `unknown_tab`, `remote_disabled`, `no_claude`, `busy` (Claude is `working` and the terminal refuses to queue), `invalid`, `internal`.
+
+## Events (terminal → client)
+
+| `type` | Fields | When |
+|---|---|---|
+| `tabs` | `tabs`: [Tab] | Any change to the tab list or a tab's `title`, `focused`, `claude`, `remote` (coalesced, at most every 250 ms) |
+| `turn_finished` | `tabId`, `title`, `durationMs`, `text` (last assistant text, ≤ 16 000 chars) | A Claude turn ends (`working` → `idle`), for every tab, focused or not |
+| `needs_you` | `tabId`, `title`, `reason`, `options` (optional list of `{ "choice":"1", "label":"Yes" }`) | Claude starts waiting for the user |
+
+## Security
+
+- Loopback only, per-process random token, discovery file readable only by the user: other OS users and remote hosts cannot connect.
+- The terminal never executes anything except typing text into a tab whose `remote` flag is on; it is the user's own interactive Claude session with the permissions the user gave it.
+- The agent forwards only text, `/clear`, prompt answers and focus; it never asks the terminal to run shell commands.
