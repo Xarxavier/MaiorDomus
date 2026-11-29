@@ -11,7 +11,7 @@ Open-source personal assistant that lets you drive **your own** Claude Code from
 
 ## Development
 
-Requirements: .NET SDK 10, Node 24 (frontend, coming), PostgreSQL (optional for local runs).
+Requirements: .NET SDK 10, Node 24 (frontend), PostgreSQL (optional for local runs). Frontend: `cd FRONT && npm install && npm run dev` (proxies `/api` to the host). Agent: see [docs/AGENT.md](docs/AGENT.md). Server: see [infra/README.md](infra/README.md).
 
 ```sh
 cd BACK
