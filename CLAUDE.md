@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Maiordomus is an open-source personal assistant that lets each user drive **their own** Claude Code from a chat app (Telegram first). Users manage finances and accounts, notes and reminders, a persistent memory, and user-defined hooks by chatting with it.
 
-Status: pre-MVP, architecture agreed, no code yet. Update **Commands** as soon as tooling exists.
+Status: MVP deployed. Work happens directly on `main`; every push to `main` runs the CI (`azure-pipelines.yml`: front build + tests, backend tests, publish) and, when green, deploys to production. Keep `main` releasable. Contracts between server, frontend and agent live in `docs/ARCHITECTURE.md`; the agent is documented in `docs/AGENT.md`, self-hosting in `infra/README.md`.
 
 ## System shape
 
@@ -39,7 +39,7 @@ Hexagonal, feature-sliced (same conventions as the reference project this was mo
 
 ## Memory module ("mini engram")
 
-Postgres port of engram's model: `observations` (type, title, content, topic_key, scope, normalized_hash, revision/duplicate counts, pinned, review_after, soft delete) + `observation_versions`. Save = strip `<private>` blocks → upsert by `topic_key` (snapshot previous version) → else dedupe by content hash within 15 min → else insert. Search with weighted `tsvector` + GIN, `unaccent`, `pg_trgm` for short terms; progressive disclosure (search previews → get full observation). Claude decides what to save through MCP tools.
+Postgres port of engram's model: `observations` (type, title, content, topic_key, normalized_hash, revision/duplicate counts, pinned, review_after, soft delete) + `observation_versions`. Save = strip `<private>` blocks → upsert by `topic_key` (snapshot previous version) → else dedupe by content hash within 15 min → else insert. Search with weighted `tsvector` + GIN, `unaccent`, `pg_trgm` for short terms; progressive disclosure (search previews → get full observation). Claude decides what to save through MCP tools.
 
 ## Security rules
 
@@ -52,7 +52,8 @@ The repository is public. Nothing that identifies a contributor's machine or inf
 
 - No absolute user paths (`C:\Users\...`, `/home/...`, `/Users/...`), usernames, hostnames, IPs, emails, phone numbers, tokens or deployment-specific domains in any tracked file — code, tests, fixtures, docs, configs or commit messages.
 - Never name or reference other private projects, organizations, providers or deployment targets of contributors. Reuse ideas, not names.
-- Infrastructure lives only as generic templates (`infra/*.example`); real values stay on the server or in gitignored files. Deployment pipelines are defined outside this repository.
+- Infrastructure lives only as generic templates (`infra/*.example`); real values stay on the server or in gitignored files. The CI build (`azure-pipelines.yml`) is generic and names no agent pool; release/deployment definitions and anything organization-specific live outside this repository.
+- Commit author email must be a no-reply address (the hook enforces it).
 - Working notes (`odd/`) and the private term list (`.privacy-denylist`) are gitignored.
 - Guards: `git config core.hooksPath .githooks` enables `scripts/privacy-check.sh` on pre-commit and commit-msg; CI runs `scripts/privacy-check.sh --all` plus gitleaks.
 - Machine-specific notes go in `CLAUDE.local.md` (gitignored).
