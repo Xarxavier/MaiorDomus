@@ -1,5 +1,7 @@
+using Maiordomus.Application.Common.Abstractions;
 using Maiordomus.Application.Common.Db;
 using Maiordomus.Infrastructure.EntityFramework.Postgres;
+using Maiordomus.Infrastructure.EntityFramework.Postgres.Search;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 
@@ -15,6 +17,7 @@ public static class InMemoryPersistence
             .UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking)
             .ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning)));
         services.AddScoped<IMaiordomusDb>(sp => sp.GetRequiredService<MaiordomusDbContext>());
+        services.AddScoped<IObservationSearch, InMemoryObservationSearch>();
         return services;
     }
 }

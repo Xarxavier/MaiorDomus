@@ -2,6 +2,7 @@ using Maiordomus.Host.Endpoints.Admin;
 using Maiordomus.Host.Endpoints.Auth;
 using Maiordomus.Host.Endpoints.Health;
 using Maiordomus.Host.Endpoints.Tokens;
+using Maiordomus.Host.Mcp;
 
 namespace Maiordomus.Host.Endpoints;
 
@@ -15,6 +16,7 @@ public static class MapEndpoints
         api.MapAuth();
         api.MapAdmin();
         api.MapTokens();
+        api.MapMaiordomusMcp();
 
         return app;
     }

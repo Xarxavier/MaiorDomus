@@ -1,6 +1,7 @@
 using Maiordomus.Application.Common.Security;
 using Maiordomus.Application.Features.Auth;
 using Maiordomus.Application.Features.Invitations;
+using Maiordomus.Application.Features.Memory;
 using Maiordomus.Application.Features.Tokens;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -16,6 +17,7 @@ public static class ServiceExtensions
         services.AddAuthFeature();
         services.AddInvitationsFeature();
         services.AddTokensFeature();
+        services.AddMemoryFeature();
         return services;
     }
 }

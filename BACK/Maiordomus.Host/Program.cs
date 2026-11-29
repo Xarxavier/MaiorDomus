@@ -2,6 +2,7 @@ using Maiordomus.Application;
 using Maiordomus.Application.Common.Options;
 using Maiordomus.Host;
 using Maiordomus.Host.Endpoints;
+using Maiordomus.Host.Mcp;
 using Maiordomus.Host.Persistence;
 using Maiordomus.Host.Security;
 using Maiordomus.Infrastructure.Email;
@@ -29,6 +30,7 @@ builder.Services.Configure<AuthOptions>(builder.Configuration.GetSection(AuthOpt
 builder.Services.Configure<AppOptions>(builder.Configuration.GetSection(AppOptions.Section));
 builder.Services.AddMaiordomusEmail(builder.Configuration, builder.Environment);
 builder.Services.AddMaiordomusSecurity();
+builder.Services.AddMaiordomusMcp();
 if (inMemoryDatabase)
 {
     builder.Services.AddMaiordomusInMemoryPersistence();

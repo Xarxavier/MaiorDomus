@@ -22,4 +22,13 @@ public static class ErrorCodes
     public const string TokenNameRequired = "msnTokenNameRequired";
     public const string TokenNameTooLong = "msnTokenNameTooLong";
     public const string TokenNotFound = "msnTokenNotFound";
+
+    // Memory
+    public const string MemoryTitleRequired = "msnMemoryTitleRequired";
+    public const string MemoryTitleTooLong = "msnMemoryTitleTooLong";
+    public const string MemoryContentRequired = "msnMemoryContentRequired";
+    public const string MemoryInvalidType = "msnMemoryInvalidType";
+    public const string MemoryTopicKeyTooLong = "msnMemoryTopicKeyTooLong";
+    public const string MemoryQueryRequired = "msnMemoryQueryRequired";
+    public const string MemoryNotFound = "msnMemoryNotFound";
 }
