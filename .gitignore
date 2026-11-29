@@ -451,3 +451,4 @@ odd/
 
 ## Frontend build output copied into the host by CI
 BACK/Maiordomus.Host/wwwroot/
+.claude/worktrees/
