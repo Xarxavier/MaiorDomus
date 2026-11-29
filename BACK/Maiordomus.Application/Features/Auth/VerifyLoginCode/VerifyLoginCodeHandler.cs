@@ -1,0 +1,121 @@
+using Maiordomus.Application.Common.Db;
+using Maiordomus.Application.Common.Entities;
+using Maiordomus.Application.Common.Options;
+using Maiordomus.Application.Common.Security;
+using Maiordomus.Application.Exceptions;
+using Maiordomus.Application.Features.Auth.GetMe;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+
+namespace Maiordomus.Application.Features.Auth.VerifyLoginCode;
+
+public sealed class VerifyLoginCodeHandler(
+    IMaiordomusDb db,
+    IOptions<AuthOptions> authOptions,
+    TimeProvider time) : IVerifyLoginCodeHandler
+{
+    // Codes are 6 digits; anything this long is not worth a database round trip.
+    private const int MaxSubmittedCodeLength = 16;
+
+    public async Task<VerifyLoginCodeResponse> ExecuteAsync(CancellationToken ct, VerifyLoginCodeRequest request)
+    {
+        var submitted = request.Code?.Trim() ?? string.Empty;
+        if (!EmailAddresses.TryNormalize(request.Email, out var email)
+            || submitted.Length is 0 or > MaxSubmittedCodeLength)
+        {
+            throw Rejected();
+        }
+
+        var now = time.GetUtcNow();
+        var options = authOptions.Value;
+
+        var stored = await db.Set<LoginCode>()
+            .AsTracking()
+            .Where(c => c.Email == email && c.ConsumedAt == null && c.ExpiresAt > now)
+            .OrderByDescending(c => c.CreatedAt)
+            .FirstOrDefaultAsync(ct);
+        if (stored is null || stored.Attempts >= options.MaxCodeAttempts)
+        {
+            throw Rejected();
+        }
+
+        if (!TokenHash.FixedTimeEquals(stored.CodeHash, TokenHash.LoginCode(email, submitted)))
+        {
+            stored.Attempts++;
+            await SaveOrRejectAsync(ct);
+            throw Rejected();
+        }
+
+        var user = await db.Set<User>().AsTracking().SingleOrDefaultAsync(u => u.Email == email, ct)
+            ?? await CreateUserAsync(email, stored.InvitationId, now, ct);
+
+        if (authOptions.Value.IsBootstrapAdmin(email))
+        {
+            user.IsAdmin = true;
+        }
+
+        user.LastLoginAt = now;
+        stored.ConsumedAt = now;
+
+        // The concurrency tokens on the code and the invitation make parallel verifies of the same code,
+        // or parallel sign-ups through one invitation, end with exactly one success.
+        await SaveOrRejectAsync(ct);
+
+        return new VerifyLoginCodeResponse(GetMeHandler.ToMe(user));
+    }
+
+    /// <summary>
+    /// First sign-in. The bootstrap admin needs nothing else; anybody else needs the invitation the code
+    /// was issued through to still be open (and, when addressed, addressed to them).
+    /// </summary>
+    private async Task<User> CreateUserAsync(string email, Guid? invitationId, DateTimeOffset now, CancellationToken ct)
+    {
+        Invitation? invitation = null;
+        if (!authOptions.Value.IsBootstrapAdmin(email))
+        {
+            invitation = invitationId is null
+                ? null
+                : await db.Set<Invitation>()
+                    .AsTracking()
+                    .SingleOrDefaultAsync(i => i.Id == invitationId && i.UsedAt == null && i.ExpiresAt > now, ct);
+            if (invitation is null || (invitation.Email is not null && invitation.Email != email))
+            {
+                throw Rejected();
+            }
+        }
+
+        var user = new User
+        {
+            Id = Guid.CreateVersion7(now),
+            Email = email,
+            CreatedAt = now
+        };
+        db.Set<User>().Add(user);
+
+        if (invitation is not null)
+        {
+            invitation.UsedAt = now;
+            invitation.UsedByUserId = user.Id;
+        }
+
+        return user;
+    }
+
+    /// <summary>
+    /// A lost race (concurrency token) or a duplicate address (unique index) means somebody else used the
+    /// code or the invitation first. Saying so would leak state, so it is the same rejection.
+    /// </summary>
+    private async Task SaveOrRejectAsync(CancellationToken ct)
+    {
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException)
+        {
+            throw Rejected();
+        }
+    }
+
+    private static BusinessException Rejected() => new(ErrorCodes.InvalidCode);
+}

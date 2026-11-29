@@ -1,7 +1,10 @@
 using Maiordomus.Application;
+using Maiordomus.Application.Common.Options;
 using Maiordomus.Host;
 using Maiordomus.Host.Endpoints;
 using Maiordomus.Host.Persistence;
+using Maiordomus.Host.Security;
+using Maiordomus.Infrastructure.Email;
 using Maiordomus.Host.Serialization;
 using Maiordomus.Host.StaticSite;
 using Maiordomus.Infrastructure.EntityFramework.Postgres;
@@ -22,6 +25,10 @@ var inMemoryDatabase = ConfigHandler.UseInMemoryDatabase(
     builder.Configuration[ConfigHandler.DatabaseProviderKey], builder.Environment.IsDevelopment());
 
 builder.Services.AddMaiordomusApplication();
+builder.Services.Configure<AuthOptions>(builder.Configuration.GetSection(AuthOptions.Section));
+builder.Services.Configure<AppOptions>(builder.Configuration.GetSection(AppOptions.Section));
+builder.Services.AddMaiordomusEmail(builder.Configuration, builder.Environment);
+builder.Services.AddMaiordomusSecurity();
 if (inMemoryDatabase)
 {
     builder.Services.AddMaiordomusInMemoryPersistence();
@@ -51,6 +58,7 @@ app.UseForwardedHeaders();
 app.UseMaiordomusStaticSite();
 app.UseRouting();
 app.UseApiExceptionHandler();
+app.UseMaiordomusSecurity();
 
 app.MapApiEndpoints();
 app.MapMaiordomusSiteFallback();

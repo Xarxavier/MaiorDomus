@@ -1,4 +1,5 @@
 using Maiordomus.Application.Common.Db;
+using Maiordomus.Infrastructure.Email;
 using Maiordomus.Infrastructure.EntityFramework.Postgres;
 using Maiordomus.Infrastructure.EntityFramework.Postgres.Migrations;
 using Microsoft.AspNetCore.Hosting;
@@ -7,6 +8,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Maiordomus.Application.Tests.Support;
@@ -25,8 +27,12 @@ public sealed class TestHostFactory : WebApplicationFactory<Program>
 
     public Dictionary<string, string?> Settings { get; } = new()
     {
-        ["ConnectionStrings:Maiordomus"] = FakeConnectionString
+        ["ConnectionStrings:Maiordomus"] = FakeConnectionString,
+        ["Auth:AdminEmail"] = AdminEmail
     };
+
+    /// <summary>The bootstrap admin every test host is configured with.</summary>
+    public const string AdminEmail = "admin@example.com";
 
     /// <summary>Hosting environment; "Testing" unless a test needs Development or Production behavior.</summary>
     public string EnvironmentName { get; set; } = "Testing";
@@ -46,6 +52,11 @@ public sealed class TestHostFactory : WebApplicationFactory<Program>
         {
             services.RemoveAll<DataBaseInitializer>();
             services.AddSingleton<DataBaseInitializer>(new NoopInitializer());
+            // Queued emails stay in the outbox, where tests read the codes they must type.
+            foreach (var worker in services.Where(d => d.ServiceType == typeof(IHostedService) && d.ImplementationType == typeof(EmailOutboxWorker)).ToList())
+            {
+                services.Remove(worker);
+            }
             services.RemoveAll<IMaiordomusDb>();
             services.AddScoped<IMaiordomusDb>(_ => DatabaseReachable
                 ? new MaiordomusDbContext(_dbOptions)

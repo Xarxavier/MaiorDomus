@@ -1,4 +1,7 @@
+using Maiordomus.Host.Endpoints.Admin;
+using Maiordomus.Host.Endpoints.Auth;
 using Maiordomus.Host.Endpoints.Health;
+using Maiordomus.Host.Endpoints.Tokens;
 
 namespace Maiordomus.Host.Endpoints;
 
@@ -7,6 +10,11 @@ public static class MapEndpoints
     public static WebApplication MapApiEndpoints(this WebApplication app)
     {
         app.MapHealth();
+
+        var api = app.MapGroup("/api");
+        api.MapAuth();
+        api.MapAdmin();
+        api.MapTokens();
 
         return app;
     }

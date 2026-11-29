@@ -1,3 +1,7 @@
+using Maiordomus.Application.Common.Security;
+using Maiordomus.Application.Features.Auth;
+using Maiordomus.Application.Features.Invitations;
+using Maiordomus.Application.Features.Tokens;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Maiordomus.Application;
@@ -8,6 +12,10 @@ public static class ServiceExtensions
     public static IServiceCollection AddMaiordomusApplication(this IServiceCollection services)
     {
         services.AddSingleton(TimeProvider.System);
+        services.AddSingleton<ISecretGenerator, SecretGenerator>();
+        services.AddAuthFeature();
+        services.AddInvitationsFeature();
+        services.AddTokensFeature();
         return services;
     }
 }

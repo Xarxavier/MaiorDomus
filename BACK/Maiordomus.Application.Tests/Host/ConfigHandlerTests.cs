@@ -52,6 +52,29 @@ public class ConfigHandlerTests
     }
 
     [Theory]
+    [InlineData("ADMIN_EMAIL", "Auth:AdminEmail", "admin@example.com")]
+    [InlineData("APP_PUBLIC_BASE_URL", "App:PublicBaseUrl", "https://maiordomus.example.com")]
+    [InlineData("SMTP_HOST", "Smtp:Host", "smtp.example.com")]
+    [InlineData("SMTP_PORT", "Smtp:Port", "465")]
+    [InlineData("SMTP_USER", "Smtp:User", "mailer@example.com")]
+    [InlineData("SMTP_PASSWORD", "Smtp:Password", "s3cret")]
+    [InlineData("SMTP_FROM", "Smtp:From", "noreply@example.com")]
+    public void Maps_auth_and_mail_variables_onto_their_keys(string variable, string key, string value)
+    {
+        var configuration = Apply(new() { [variable] = value }, new() { [key] = "" });
+
+        Assert.Equal(value, configuration[key]);
+    }
+
+    [Fact]
+    public void Unset_auth_and_mail_variables_keep_the_configured_values()
+    {
+        var configuration = Apply([], new() { ["Smtp:Host"] = "from-secrets" });
+
+        Assert.Equal("from-secrets", configuration["Smtp:Host"]);
+    }
+
+    [Theory]
     [InlineData(null, true, false)]
     [InlineData("", false, false)]
     [InlineData("Postgres", false, false)]

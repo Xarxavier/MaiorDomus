@@ -19,7 +19,16 @@ public static class ConfigHandler
     private static readonly (string Variable, string Key)[] Mappings =
     [
         // Development only: InMemory runs without Postgres (refused in any other environment).
-        (DatabaseProviderVariable, DatabaseProviderKey)
+        (DatabaseProviderVariable, DatabaseProviderKey),
+        // Bootstrap admin: may always request a sign-in code and is admin on every sign-in.
+        ("ADMIN_EMAIL", "Auth:AdminEmail"),
+        ("APP_PUBLIC_BASE_URL", "App:PublicBaseUrl"),
+        // Outgoing mail for sign-in codes; without SMTP_HOST, Development logs the code instead.
+        ("SMTP_HOST", "Smtp:Host"),
+        ("SMTP_PORT", "Smtp:Port"),
+        ("SMTP_USER", "Smtp:User"),
+        ("SMTP_PASSWORD", "Smtp:Password"),
+        ("SMTP_FROM", "Smtp:From")
     ];
 
     public static IConfiguration AddMaiordomusEnvironmentVariables(this IConfiguration configuration) =>

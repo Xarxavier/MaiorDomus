@@ -15,6 +15,7 @@
     <ItemGroup>
         <ProjectReference Include="..\Maiordomus.Application\Maiordomus.Application.csproj" />
         <ProjectReference Include="..\Maiordomus.Infrastructure.EntityFramework.Postgres\Maiordomus.Infrastructure.EntityFramework.Postgres.csproj" />
+        <ProjectReference Include="..\Maiordomus.Infrastructure.Email\Maiordomus.Infrastructure.Email.csproj" />
     </ItemGroup>
 
 </Project>

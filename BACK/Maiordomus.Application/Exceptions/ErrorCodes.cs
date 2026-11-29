@@ -10,4 +10,16 @@ public static class ErrorCodes
     public const string BusinessException = "msnBusinessException";
     public const string BadRequest = "msnBadRequest";
     public const string Unauthorized = "msnUnauthorized";
+
+    // Auth: one code for every way a sign-in code can fail, so callers learn nothing about addresses.
+    public const string InvalidEmail = "msnInvalidEmail";
+    public const string InvalidCode = "msnInvalidCode";
+
+    // Invitations
+    public const string InvitationNoteTooLong = "msnInvitationNoteTooLong";
+
+    // Personal access tokens
+    public const string TokenNameRequired = "msnTokenNameRequired";
+    public const string TokenNameTooLong = "msnTokenNameTooLong";
+    public const string TokenNotFound = "msnTokenNotFound";
 }
