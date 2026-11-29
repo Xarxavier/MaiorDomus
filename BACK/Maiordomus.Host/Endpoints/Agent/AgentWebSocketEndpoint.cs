@@ -24,11 +24,13 @@ public static class AgentWebSocketEndpoint
                 }
 
                 var userId = user.GetUserId();
+                var tokenId = user.GetTokenId()
+                    ?? throw new InvalidOperationException("The agent socket requires a personal access token.");
                 using var webSocket = await context.WebSockets.AcceptWebSocketAsync();
                 using var socket = new WebSocketAgentSocket(webSocket);
                 using var stop = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, lifetime.ApplicationStopping);
 
-                await hub.ConnectAsync(userId, socket, stop.Token);
+                await hub.ConnectAsync(userId, tokenId, socket, stop.Token);
                 try
                 {
                     await foreach (var frame in socket.ReceiveAsync(stop.Token))

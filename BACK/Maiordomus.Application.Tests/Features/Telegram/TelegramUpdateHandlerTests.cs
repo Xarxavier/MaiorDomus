@@ -38,7 +38,10 @@ public class TelegramUpdateHandlerTests
             NullLogger<TelegramUpdateHandler>.Instance);
 
     private Task Send(long chat, int messageId, string? text, string? publicBaseUrl = "https://maiordomus.example.com") =>
-        Handler(publicBaseUrl).HandleAsync(new TelegramIncomingMessage(chat, messageId, text), Ct);
+        Handler(publicBaseUrl).HandleAsync(new TelegramIncomingMessage(chat, messageId, text, IsPrivateChat: true), Ct);
+
+    private Task SendFromGroup(long chat, int messageId, string? text) =>
+        Handler().HandleAsync(new TelegramIncomingMessage(chat, messageId, text, IsPrivateChat: false), Ct);
 
     private async Task LinkAnaAsync()
     {
@@ -222,6 +225,41 @@ public class TelegramUpdateHandlerTests
         Assert.Empty(await _db.AllAsync<ConversationMessage>());
     }
 
+    [Fact]
+    public async Task Start_with_a_valid_code_from_a_group_links_nothing_and_points_to_a_private_chat()
+    {
+        const long Group = -500;
+        var code = await new CreateLinkCodeHandler(_db.New(), new FixedSecrets(), _clock).ExecuteAsync(Ct, new CreateLinkCodeRequest(Ana));
+
+        await SendFromGroup(Group, 1, $"/start {code.Code}");
+
+        Assert.Empty(await _db.AllAsync<TelegramLink>());
+        var reply = Assert.Single(_telegram.Sent);
+        Assert.Equal(Group, reply.ChatId);
+        Assert.Equal(TelegramBotTexts.PrivateChatOnly, reply.Text);
+        Assert.Empty(await _db.AllAsync<ConversationMessage>());
+    }
+
+    [Theory]
+    [InlineData("hello agent")]
+    [InlineData("/new")]
+    [InlineData("/status")]
+    [InlineData(null)]
+    public async Task A_group_message_never_reaches_an_agent_even_when_the_chat_id_is_linked(string? text)
+    {
+        await LinkAnaAsync();
+        _relay.Online = true;
+
+        // Same chat id as a linked chat, but the update says it is not private: nothing is trusted.
+        await SendFromGroup(AnaChat, 8, text);
+
+        Assert.Equal(TelegramBotTexts.PrivateChatOnly, Assert.Single(_telegram.Sent).Text);
+        Assert.Empty(await _db.AllAsync<ConversationMessage>());
+        Assert.Empty(await _db.AllAsync<Conversation>());
+        Assert.Empty(_relay.Queued);
+        Assert.Empty(_relay.Resets);
+    }
+
     public sealed class FakeTelegramApi : ITelegramApi
     {
         public List<(long ChatId, string Text)> Sent { get; } = [];
@@ -239,6 +277,7 @@ public class TelegramUpdateHandlerTests
         public AgentPresence Presence { get; set; } = new(false, null, null);
         public List<Guid> Queued { get; } = [];
         public List<(Guid UserId, Guid ConversationId)> Resets { get; } = [];
+        public List<Guid> DisconnectedTokens { get; } = [];
 
         public AgentPresence GetPresence(Guid userId) => Presence;
 
@@ -251,6 +290,12 @@ public class TelegramUpdateHandlerTests
         public Task ResetAsync(Guid userId, Guid conversationId, CancellationToken ct)
         {
             Resets.Add((userId, conversationId));
+            return Task.CompletedTask;
+        }
+
+        public Task DisconnectTokenAsync(Guid tokenId, CancellationToken ct)
+        {
+            DisconnectedTokens.Add(tokenId);
             return Task.CompletedTask;
         }
     }

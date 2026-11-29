@@ -5,6 +5,7 @@ using Maiordomus.Application.Features.Tokens.CreateToken;
 using Maiordomus.Application.Features.Tokens.ListTokens;
 using Maiordomus.Application.Features.Tokens.ResolveToken;
 using Maiordomus.Application.Features.Tokens.RevokeToken;
+using Maiordomus.Application.Tests.Features.Telegram;
 using Maiordomus.Application.Tests.Support;
 
 namespace Maiordomus.Application.Tests.Features.Tokens;
@@ -17,6 +18,7 @@ public class TokenHandlersTests
     private readonly TestDb _db = new();
     private readonly TestClock _clock = new();
     private readonly FixedSecrets _secrets = new();
+    private readonly TelegramUpdateHandlerTests.FakeAgentRelay _relay = new();
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -27,7 +29,7 @@ public class TokenHandlersTests
         new ResolveTokenHandler(_db.New(), _clock).ExecuteAsync(Ct, new ResolveTokenRequest(token));
 
     private Task<RevokeTokenResponse> Revoke(Guid user, Guid id) =>
-        new RevokeTokenHandler(_db.New(), _clock).ExecuteAsync(Ct, new RevokeTokenRequest(user, id));
+        new RevokeTokenHandler(_db.New(), _clock, _relay).ExecuteAsync(Ct, new RevokeTokenRequest(user, id));
 
     [Fact]
     public async Task Creates_a_prefixed_token_and_stores_only_its_hash()
@@ -121,6 +123,7 @@ public class TokenHandlersTests
 
         Assert.Null(await Resolve(created.Token));
         Assert.Equal(_clock.GetUtcNow(), Assert.Single(await _db.AllAsync<PersonalAccessToken>()).RevokedAt);
+        Assert.Equal([created.Id], _relay.DisconnectedTokens);
     }
 
     [Fact]
@@ -132,5 +135,6 @@ public class TokenHandlersTests
 
         Assert.Equal(ErrorCodes.TokenNotFound, error.Code);
         Assert.Null(Assert.Single(await _db.AllAsync<PersonalAccessToken>()).RevokedAt);
+        Assert.Empty(_relay.DisconnectedTokens);
     }
 }

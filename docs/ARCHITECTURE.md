@@ -61,7 +61,7 @@ The first admin is the address in `ADMIN_EMAIL`; it can always request a code (b
 |---|---|---|---|
 | POST | `/api/tokens` | `{ "name" }` | `200 { "id", "name", "token", "createdAt" }` — `token` is returned only here. Cookie only. |
 | GET | `/api/tokens` | — | `200 [{ "id", "name", "createdAt", "lastUsedAt"? }]` |
-| DELETE | `/api/tokens/{id}` | — | `204` |
+| DELETE | `/api/tokens/{id}` | — | `204`. The token stops authenticating at once, and a live agent socket opened with it is closed (normal closure, reason `Token revoked`). |
 
 ## Telegram
 
@@ -76,6 +76,7 @@ Tables: `telegram_links` (`user_id` primary key, `chat_id` unique) and `telegram
 
 Bot behavior:
 
+- Only private chats are served. A message from a group, supergroup or channel gets one short "Maiordomus only works in a private chat with this bot" reply and nothing else: it never links an account (not even `/start <code>`) and never reaches any agent, because anyone in such a chat could speak for the linked user.
 - `/start <code>` links the Telegram chat to the user. Unknown chats get a short "link your account at <site>" reply and nothing else; their text never reaches any agent.
 - Text from a linked chat becomes an inbound message for that user (see Conversations).
 - Bot commands: `/new` (start a fresh Claude session), `/status` (agent online/offline and last seen), `/help`. Unknown commands answer `/help`; non-text messages are not relayed.
@@ -108,11 +109,12 @@ Agent → server:
 
 - `prompt.sessionId` null means "start a new Claude session". The agent always reports the session it used; the server stores it on the conversation.
 - If no agent is connected, the server stores the inbound message as `pending` and replies on the channel that the agent is offline; pending prompts are delivered in order when the agent connects.
-- The server sends at most one in-flight prompt per user; the next waits for the reply or a 10-minute timeout (the prompt is then `failed` and the user told on the chat). An `error` frame also fails the prompt and tells the user.
+- The server sends at most one in-flight prompt per user; the next waits for the reply or a 10-minute timeout (the prompt is then `failed` and the user told on the chat). An `error` frame also fails the prompt and tells the user. Agent error codes are `msnAgentClaudeFailed`, `msnAgentClaudeTimeout` and `msnAgentClaudeOutputTooLarge` (Claude printed more than 256 KiB; the run is killed). The server accepts only `msn` followed by ASCII letters (at most 64 characters) and treats anything else as `msnAgentClaudeFailed`; a rejected value is logged truncated to 200 characters.
 - Message statuses: inbound `pending` → `delivered` (in flight, `delivered_at` set) → `answered` | `failed`; outbound replies are stored `delivered`. A prompt still in flight when the agent reconnects is sent again (the agent drops prompts whose connection died).
 - Idempotency key: `(conversation_id, channel_message_id)`; Telegram ids are `<chatId>:<messageId>`, because Telegram message ids are only unique per chat.
 - A reply never restores a Claude session cleared by `/new` after its prompt was sent.
-- The socket accepts the personal access token only (never the session cookie). The server pings every 30 s; presence (online, last seen, agent version from `hello`) is kept in memory and shown by `/status`.
+- The socket accepts the personal access token only (never the session cookie). The server remembers which token opened each socket; revoking that token closes the socket (normal closure, `Token revoked`), later frames on it are ignored, and its in-flight prompt is handled as on any disconnect (sent again on the next connection or failed by the timeout).
+- The server pings every 30 s; presence (online, last seen, agent version from `hello`) is kept in memory and shown by `/status`.
 
 ## MCP server: `/api/mcp`
 
@@ -146,7 +148,7 @@ Streamable HTTP MCP endpoint (official C# SDK) in **stateless** mode: agent runs
 
 `BACK/Maiordomus.Agent` — .NET worker, self-contained (references no server project).
 
-- Config file `maiordomus-agent.json` in the user's config directory (path printed by `maiordomus-agent config path`): `serverUrl`, `token`, `claudePath` (default `claude`), `workingDirectory`, `model`?.
+- Config file `maiordomus-agent.json` in the user's config directory (path printed by `maiordomus-agent config path`): `serverUrl` (`https://`; plain `http://` only for `localhost`, `127.0.0.1` or `[::1]`, because the token travels in every request), `token`, `claudePath` (default `claude`), `workingDirectory`, `model`?.
 - Commands: `maiordomus-agent run` (connect and serve), `maiordomus-agent config set <key> <value>`, `maiordomus-agent mcp-hooks` (stdio MCP server exposing local hooks), `maiordomus-agent doctor`.
 - For each `prompt` it runs the Claude Code CLI headless (arguments as a list, never a shell string):
   `claude -p --output-format json [--resume <sessionId>] --mcp-config <generated file> --strict-mcp-config --permission-mode dontAsk --allowedTools mcp__maiordomus__* mcp__hooks__* [--model <model>] -- <text>`

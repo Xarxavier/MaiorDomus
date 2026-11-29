@@ -26,6 +26,9 @@ internal enum ClaudeRunStatus
 {
     Succeeded,
     Failed,
+
+    /// <summary>Claude printed more than the agent accepts; the run was killed and no text is relayed.</summary>
+    OutputTooLarge,
 }
 
 /// <summary>
@@ -37,4 +40,6 @@ internal sealed record ClaudeRunResult(ClaudeRunStatus Status, string? Text, str
     public static ClaudeRunResult Success(string text, string sessionId) => new(ClaudeRunStatus.Succeeded, text, sessionId, null);
 
     public static ClaudeRunResult Failure(string detail) => new(ClaudeRunStatus.Failed, null, null, detail);
+
+    public static ClaudeRunResult OutputTooLarge(string detail) => new(ClaudeRunStatus.OutputTooLarge, null, null, detail);
 }

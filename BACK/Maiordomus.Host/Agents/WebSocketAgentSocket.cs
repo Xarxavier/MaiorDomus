@@ -25,11 +25,12 @@ public sealed class WebSocketAgentSocket(WebSocket socket) : IAgentSocket, IDisp
         }
     }
 
-    public async Task CloseAsync(string reason, CancellationToken ct)
+    public async Task CloseAsync(AgentCloseStatus status, string reason, CancellationToken ct)
     {
         if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
         {
-            await socket.CloseOutputAsync(WebSocketCloseStatus.PolicyViolation, reason, ct);
+            var closeStatus = status == AgentCloseStatus.Normal ? WebSocketCloseStatus.NormalClosure : WebSocketCloseStatus.PolicyViolation;
+            await socket.CloseOutputAsync(closeStatus, reason, ct);
         }
     }
 

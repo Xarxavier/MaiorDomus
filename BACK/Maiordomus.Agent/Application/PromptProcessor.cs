@@ -44,6 +44,11 @@ internal sealed class PromptProcessor(IClaudeRunner runner, TimeProvider time, T
             {
                 response = new ReplyFrame(prompt.Id, result.Text, result.SessionId);
             }
+            else if (result.Status == ClaudeRunStatus.OutputTooLarge)
+            {
+                log?.Invoke($"Claude output too large for prompt {prompt.Id}: {result.Detail}");
+                response = new ErrorFrame(prompt.Id, ErrorFrame.ClaudeOutputTooLarge);
+            }
             else
             {
                 log?.Invoke($"Claude failed for prompt {prompt.Id}: {result.Detail}");

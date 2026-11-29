@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Telegram.Bot.Types.Enums;
 
 namespace Maiordomus.Infrastructure.Telegram;
 
@@ -39,7 +40,7 @@ public sealed class TelegramPollingService(
                     {
                         await using var scope = scopes.CreateAsyncScope();
                         await scope.ServiceProvider.GetRequiredService<TelegramUpdateHandler>()
-                            .HandleAsync(new TelegramIncomingMessage(message.Chat.Id, message.Id, message.Text), stoppingToken);
+                            .HandleAsync(new TelegramIncomingMessage(message.Chat.Id, message.Id, message.Text, message.Chat.Type == ChatType.Private), stoppingToken);
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {

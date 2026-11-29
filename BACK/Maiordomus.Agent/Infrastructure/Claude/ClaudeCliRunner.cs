@@ -11,6 +11,12 @@ internal sealed class ClaudeCliRunner(
     HooksServerCommand hooksCommand,
     CommandResolver? resolver = null) : IClaudeRunner
 {
+    /// <summary>
+    /// Cap on Claude's stdout (characters, about 256 KiB of ASCII). A chat reply is far smaller; anything
+    /// larger is a runaway run that would bloat memory and the reply frame, so the run is killed instead.
+    /// </summary>
+    public const int MaxOutputChars = 256 * 1024;
+
     public async Task<ClaudeRunResult> RunAsync(ClaudeRunRequest request, CancellationToken ct)
     {
         // Chat text is a process argument, so a cmd.exe shim would let a message inject shell commands.
@@ -27,7 +33,11 @@ internal sealed class ClaudeCliRunner(
             PrivateFile.Write(mcpConfigPath, json);
 
             var args = ClaudeArgumentBuilder.Build(request.Prompt, request.ResumeSessionId, mcpConfigPath, config.Model);
-            var result = await ProcessRunner.RunAsync(config.ClaudePath, args, config.WorkingDirectory, timeout: null, ct);
+            var result = await ProcessRunner.RunAsync(config.ClaudePath, args, config.WorkingDirectory, timeout: null, ct, maxStdoutChars: MaxOutputChars);
+            if (result.OutputLimitExceeded)
+            {
+                return ClaudeRunResult.OutputTooLarge($"Claude printed more than {MaxOutputChars} characters; the run was killed.");
+            }
 
             var parsed = ClaudeOutputParser.Parse(result.StandardOutput);
             if (parsed.Status == ClaudeRunStatus.Failed)

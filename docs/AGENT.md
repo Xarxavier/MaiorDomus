@@ -33,6 +33,8 @@ maiordomus-agent config show                                   # token is masked
 maiordomus-agent doctor                                        # checks config, Claude, server
 ```
 
+`serverUrl` must use `https://`: the token is sent as a bearer header on every request (the WebSocket upgrade and each MCP call), so plain `http://` would expose it. `config set serverUrl`, `run` and `doctor` refuse `http://` unless the host is `localhost`, `127.0.0.1` or `[::1]` (local development against a server on the same machine).
+
 The config file is `maiordomus-agent.json` in the per-user application data folder (`<AppData>/maiordomus` on Windows, `~/.config/maiordomus` on Linux and macOS). Set the environment variable `MAIORDOMUS_AGENT_CONFIG_DIR` to use another folder. The file holds your token: on Linux and macOS it is created readable only by you.
 
 `workingDirectory` is the folder Claude Code starts in. Use an empty folder dedicated to the agent; Claude can read files there.
@@ -57,7 +59,7 @@ claude -p --output-format json [--resume <sessionId>] --mcp-config <temp file> -
 - The temporary MCP config declares the remote `maiordomus` server (`<serverUrl>/api/mcp`, bearer token) and the local `hooks` server (this executable with `mcp-hooks`). It is deleted after the run.
 - `--strict-mcp-config` ignores your other MCP servers; `--permission-mode dontAsk` denies every tool that would ask for approval (Bash, file edits, web access), so Claude only acts through the two MCP servers. Tools that need no approval in Claude Code (such as reading files inside `workingDirectory`) remain available.
 - The prompt text is passed after `--` as a single argument, so chat text can never be read as a CLI option.
-- A run that exceeds 10 minutes is killed (whole process tree) and answered with `msnAgentClaudeTimeout`; any other failure with `msnAgentClaudeFailed`.
+- A run that exceeds 10 minutes is killed (whole process tree) and answered with `msnAgentClaudeTimeout`. A run whose output passes 256 KiB (262 144 characters) is killed the same way and answered with `msnAgentClaudeOutputTooLarge`, so a runaway run never fills memory or sends a giant frame. Any other failure is answered with `msnAgentClaudeFailed`.
 
 ### As a Linux service (systemd user unit)
 

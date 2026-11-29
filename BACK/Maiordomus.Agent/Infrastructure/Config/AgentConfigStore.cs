@@ -59,8 +59,8 @@ internal sealed class AgentConfigStore(string directory)
         var trimmed = Blank(value);
         config = key switch
         {
-            "serverUrl" when trimmed is not null && !AgentEndpoints.IsValidServerUrl(trimmed) =>
-                throw new AgentConfigException("serverUrl must be an absolute http or https URL."),
+            "serverUrl" when trimmed is not null && AgentEndpoints.ServerUrlProblem(trimmed) is { } problem =>
+                throw new AgentConfigException(problem),
             "serverUrl" => config with { ServerUrl = trimmed?.TrimEnd('/') },
             "token" => config with { Token = trimmed },
             "claudePath" => config with { ClaudePath = trimmed ?? AgentConfig.DefaultClaudePath },

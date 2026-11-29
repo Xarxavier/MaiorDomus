@@ -19,10 +19,17 @@ public sealed class AgentHub(
     ILogger<AgentHub> logger) : IAgentRelay
 {
     public const string ReplacedReason = "Replaced by a newer agent connection";
+    public const string RevokedReason = "Token revoked";
     public const string TimedOutText = "Your agent did not answer within 10 minutes, so I stopped waiting. Please send your message again.";
+    public const string FallbackErrorCode = "msnAgentClaudeFailed";
+    public const int MaxErrorCodeLength = 64;
+    public const int MaxLoggedErrorLength = 200;
     public const string AgentErrorText = "Your agent could not answer this message. Please try again.";
 
     private readonly ConcurrentDictionary<Guid, IAgentSocket> _connections = new();
+
+    /// <summary>The personal access token each live socket authenticated with, so revoking it can close that socket.</summary>
+    private readonly ConcurrentDictionary<IAgentSocket, Guid> _socketTokens = new(ReferenceEqualityComparer.Instance);
     private readonly ConcurrentDictionary<Guid, Presence> _presence = new();
     private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _pumpLocks = new();
     private readonly Dictionary<string, IChatChannel> _channels = channels.ToDictionary(c => c.Name);
@@ -32,8 +39,9 @@ public sealed class AgentHub(
             ? new AgentPresence(_connections.ContainsKey(userId), presence.LastSeenAt, presence.AgentVersion)
             : new AgentPresence(false, null, null);
 
-    public async Task ConnectAsync(Guid userId, IAgentSocket socket, CancellationToken ct)
+    public async Task ConnectAsync(Guid userId, Guid tokenId, IAgentSocket socket, CancellationToken ct)
     {
+        _socketTokens[socket] = tokenId;
         IAgentSocket? previous = null;
         _connections.AddOrUpdate(userId, socket, (_, existing) =>
         {
@@ -45,7 +53,7 @@ public sealed class AgentHub(
 
         if (previous is not null && !ReferenceEquals(previous, socket))
         {
-            await CloseQuietlyAsync(previous, ReplacedReason, ct);
+            await CloseQuietlyAsync(previous, AgentCloseStatus.PolicyViolation, ReplacedReason, ct);
         }
 
         // Whatever was in flight went out on a connection that is gone; the agent expects it again.
@@ -54,10 +62,10 @@ public sealed class AgentHub(
 
     public Task DisconnectAsync(Guid userId, IAgentSocket socket)
     {
+        _socketTokens.TryRemove(socket, out _);
         // Only the current socket counts: a replaced one closing late must not mark the user offline.
-        if (((ICollection<KeyValuePair<Guid, IAgentSocket>>)_connections).Remove(new KeyValuePair<Guid, IAgentSocket>(userId, socket)))
+        if (RemoveCurrent(userId, socket))
         {
-            Touch(userId, agentVersion: null);
             logger.LogInformation("Agent of user {UserId} disconnected.", userId);
         }
 
@@ -112,6 +120,25 @@ public sealed class AgentHub(
     }
 
     /// <summary>
+    /// The socket stops being current before it is closed, so frames it still sends are ignored and no
+    /// prompt goes out on it. An in-flight prompt is treated as on any disconnect: it stays in flight
+    /// and is sent again when the agent reconnects with a valid token (or times out).
+    /// </summary>
+    public async Task DisconnectTokenAsync(Guid tokenId, CancellationToken ct)
+    {
+        foreach (var (userId, socket) in _connections.ToArray())
+        {
+            if (!_socketTokens.TryGetValue(socket, out var socketToken) || socketToken != tokenId || !RemoveCurrent(userId, socket))
+            {
+                continue;
+            }
+
+            logger.LogInformation("Agent of user {UserId} disconnected: its token was revoked.", userId);
+            await CloseQuietlyAsync(socket, AgentCloseStatus.Normal, RevokedReason, ct);
+        }
+    }
+
+    /// <summary>
     /// Heartbeat: pings every agent (the agent answers pong, which refreshes last seen) and re-checks
     /// each queue so a prompt stuck past the in-flight timeout is failed and the next one goes out.
     /// </summary>
@@ -156,8 +183,15 @@ public sealed class AgentHub(
             return;
         }
 
-        // The code is a stable msn* value, never Claude output, so it is safe to log.
-        logger.LogInformation("Agent of user {UserId} failed prompt {PromptId}: {Code}.", userId, error.Id, error.Message);
+        var code = ErrorCodeOf(error.Message);
+        if (code != error.Message)
+        {
+            logger.LogWarning(
+                "Agent of user {UserId} sent an error that is not an msn code for prompt {PromptId} (truncated): {Message}",
+                userId, error.Id, TruncateForLog(error.Message));
+        }
+
+        logger.LogInformation("Agent of user {UserId} failed prompt {PromptId}: {Code}.", userId, error.Id, code);
         await DeliverAsync(recorded.Channel, recorded.ExternalChatId, AgentErrorText, ct);
     }
 
@@ -212,6 +246,18 @@ public sealed class AgentHub(
         }
     }
 
+    /// <summary>Removes the user's connection only if it is still this socket; marks the user offline when it was.</summary>
+    private bool RemoveCurrent(Guid userId, IAgentSocket socket)
+    {
+        if (!((ICollection<KeyValuePair<Guid, IAgentSocket>>)_connections).Remove(new KeyValuePair<Guid, IAgentSocket>(userId, socket)))
+        {
+            return false;
+        }
+
+        Touch(userId, agentVersion: null);
+        return true;
+    }
+
     private bool IsCurrent(Guid userId, IAgentSocket socket) =>
         _connections.TryGetValue(userId, out var current) && ReferenceEquals(current, socket);
 
@@ -234,17 +280,35 @@ public sealed class AgentHub(
         }
     }
 
-    private async Task CloseQuietlyAsync(IAgentSocket socket, string reason, CancellationToken ct)
+    private async Task CloseQuietlyAsync(IAgentSocket socket, AgentCloseStatus status, string reason, CancellationToken ct)
     {
         try
         {
-            await socket.CloseAsync(reason, ct);
+            await socket.CloseAsync(status, reason, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger.LogDebug(ex, "Closing a replaced agent connection failed.");
+            logger.LogDebug(ex, "Closing an agent connection failed.");
         }
     }
+
+    /// <summary>
+    /// The agent's error code if it looks like one (<c>msn</c> + ASCII letters, short), else
+    /// <see cref="FallbackErrorCode"/>. The agent is outside the server's trust boundary: whatever it puts
+    /// in <c>message</c> must not reach storage, chat or logs as free text.
+    /// </summary>
+    public static string ErrorCodeOf(string? message) =>
+        message is { Length: > 3 and <= MaxErrorCodeLength }
+        && message.StartsWith("msn", StringComparison.Ordinal)
+        && !message.AsSpan(3).ContainsAnyExcept(AsciiLetters)
+            ? message
+            : FallbackErrorCode;
+
+    private static readonly System.Buffers.SearchValues<char> AsciiLetters =
+        System.Buffers.SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz");
+
+    private static string TruncateForLog(string? text) =>
+        text is null ? string.Empty : text.Length <= MaxLoggedErrorLength ? text : text[..MaxLoggedErrorLength] + "...";
 
     private sealed record Presence(DateTimeOffset LastSeenAt, string? AgentVersion);
 }

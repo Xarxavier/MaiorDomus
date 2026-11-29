@@ -8,7 +8,7 @@ using Maiordomus.Application.Features.Conversations.ReceiveInboundMessage;
 using Maiordomus.Application.Tests.Support;
 using Maiordomus.Host.Agents;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging;
 
 namespace Maiordomus.Application.Tests.Features.Agent;
 
@@ -20,6 +20,7 @@ public class AgentHubTests
     private readonly TestDb _db = new();
     private readonly TestClock _clock = new();
     private readonly FakeChannel _channel = new();
+    private readonly CapturingLogger _log = new();
     private readonly ServiceProvider _services;
     private readonly AgentHub _hub;
 
@@ -30,7 +31,7 @@ public class AgentHubTests
         services.AddSingleton<TimeProvider>(_clock);
         services.AddScoped<IMaiordomusDb>(_ => _db.New());
         _services = services.BuildServiceProvider();
-        _hub = new AgentHub(_services.GetRequiredService<IServiceScopeFactory>(), [_channel], _clock, NullLogger<AgentHub>.Instance);
+        _hub = new AgentHub(_services.GetRequiredService<IServiceScopeFactory>(), [_channel], _clock, _log);
     }
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
@@ -44,10 +45,10 @@ public class AgentHubTests
         return result;
     }
 
-    private async Task<FakeSocket> ConnectAsync(Guid user)
+    private async Task<FakeSocket> ConnectAsync(Guid user, Guid? tokenId = null)
     {
         var socket = new FakeSocket();
-        await _hub.ConnectAsync(user, socket, Ct);
+        await _hub.ConnectAsync(user, tokenId ?? Guid.NewGuid(), socket, Ct);
         return socket;
     }
 
@@ -189,6 +190,40 @@ public class AgentHubTests
         Assert.Equal(second.MessageId.ToString(), socket.Frames[1].GetProperty("id").GetString());
     }
 
+    [Theory]
+    [InlineData("msnAgentClaudeTimeout", "msnAgentClaudeTimeout")]
+    [InlineData("msnAgentClaudeOutputTooLarge", "msnAgentClaudeOutputTooLarge")]
+    [InlineData("Claude said: rm -rf /", "msnAgentClaudeFailed")]
+    [InlineData("msnFake\nINFO forged log line", "msnAgentClaudeFailed")]
+    [InlineData("msn_with_underscores", "msnAgentClaudeFailed")]
+    [InlineData("", "msnAgentClaudeFailed")]
+    [InlineData(null, "msnAgentClaudeFailed")]
+    public void Only_msn_codes_from_the_agent_are_accepted(string? message, string expected)
+    {
+        Assert.Equal(expected, AgentHub.ErrorCodeOf(message));
+    }
+
+    [Fact]
+    public void An_overlong_msn_code_is_not_accepted()
+    {
+        Assert.Equal("msnAgentClaudeFailed", AgentHub.ErrorCodeOf("msn" + new string('A', 300)));
+    }
+
+    [Fact]
+    public async Task A_huge_agent_error_message_is_never_logged_whole_and_still_fails_the_prompt()
+    {
+        var queued = await QueueAsync(Ana, "one");
+        var socket = await ConnectAsync(Ana);
+        var huge = "leaked claude output " + new string('x', 10_000);
+
+        await FrameAsync(Ana, socket, new { type = "error", id = queued.MessageId.ToString(), message = huge });
+
+        Assert.Equal(ConversationMessageStatus.Failed, (await MessageAsync(queued.MessageId)).Status);
+        Assert.Equal([("100", AgentHub.AgentErrorText)], _channel.Sent);
+        Assert.All(_log.Messages, m => Assert.True(m.Length < 500, $"log line of {m.Length} chars"));
+        Assert.Contains(_log.Messages, m => m.Contains("msnAgentClaudeFailed"));
+    }
+
     [Fact]
     public async Task The_heartbeat_pings_and_fails_a_prompt_stuck_for_ten_minutes()
     {
@@ -234,6 +269,42 @@ public class AgentHubTests
         Assert.Equal(conversationId.ToString(), reset.GetProperty("conversationId").GetString());
     }
 
+    [Fact]
+    public async Task Revoking_a_token_closes_only_its_socket_and_leaves_the_prompt_for_the_next_connection()
+    {
+        var anaToken = Guid.NewGuid();
+        var queued = await QueueAsync(Ana, "hi");
+        var anaSocket = await ConnectAsync(Ana, anaToken);
+        var bobSocket = await ConnectAsync(Bob);
+
+        await _hub.DisconnectTokenAsync(anaToken, Ct);
+        // A late reply on the revoked socket is not trusted any more.
+        await FrameAsync(Ana, anaSocket, new { type = "reply", id = queued.MessageId.ToString(), text = "late", sessionId = "s" });
+
+        Assert.Equal(AgentHub.RevokedReason, anaSocket.ClosedWith);
+        Assert.Equal(AgentCloseStatus.Normal, anaSocket.ClosedStatus);
+        Assert.Null(bobSocket.ClosedWith);
+        Assert.False(_hub.GetPresence(Ana).Online);
+        Assert.True(_hub.GetPresence(Bob).Online);
+        Assert.Empty(_channel.Sent);
+        Assert.Equal(ConversationMessageStatus.Delivered, (await MessageAsync(queued.MessageId)).Status);
+        Assert.False(await _hub.PromptQueuedAsync(Ana, Ct));
+
+        var next = await ConnectAsync(Ana);
+        Assert.Equal(queued.MessageId.ToString(), Assert.Single(next.Frames).GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public async Task Revoking_a_token_without_a_live_socket_changes_nothing()
+    {
+        var socket = await ConnectAsync(Ana);
+
+        await _hub.DisconnectTokenAsync(Guid.NewGuid(), Ct);
+
+        Assert.Null(socket.ClosedWith);
+        Assert.True(_hub.GetPresence(Ana).Online);
+    }
+
     [Theory]
     [InlineData("not json")]
     [InlineData("[]")]
@@ -254,6 +325,7 @@ public class AgentHubTests
     {
         public List<JsonElement> Frames { get; } = [];
         public string? ClosedWith { get; private set; }
+        public AgentCloseStatus? ClosedStatus { get; private set; }
 
         public Task SendAsync(string json, CancellationToken ct)
         {
@@ -261,9 +333,10 @@ public class AgentHubTests
             return Task.CompletedTask;
         }
 
-        public Task CloseAsync(string reason, CancellationToken ct)
+        public Task CloseAsync(AgentCloseStatus status, string reason, CancellationToken ct)
         {
             ClosedWith = reason;
+            ClosedStatus = status;
             return Task.CompletedTask;
         }
     }
@@ -281,6 +354,34 @@ public class AgentHubTests
             }
 
             return Task.FromResult(true);
+        }
+    }
+
+    public sealed class CapturingLogger : ILogger<AgentHub>
+    {
+        private readonly List<string> _messages = [];
+
+        public IReadOnlyList<string> Messages
+        {
+            get
+            {
+                lock (_messages)
+                {
+                    return [.. _messages];
+                }
+            }
+        }
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            lock (_messages)
+            {
+                _messages.Add(formatter(state, exception));
+            }
         }
     }
 }

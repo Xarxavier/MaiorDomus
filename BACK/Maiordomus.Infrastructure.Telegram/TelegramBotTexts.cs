@@ -12,6 +12,8 @@ public static class TelegramBotTexts
 
     public const string NewConversation = "Started a new conversation. Your next message opens a fresh Claude session.";
 
+    public const string PrivateChatOnly = "Maiordomus only works in a private chat with this bot. Open a direct chat with me to use it.";
+
     public const string OnlyText = "I can only read text messages for now.";
 
     public const string Help =

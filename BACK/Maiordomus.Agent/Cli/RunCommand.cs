@@ -20,6 +20,13 @@ internal static class RunCommand
             return 2;
         }
 
+        // A config file edited by hand (or written by an older version) may still hold a plain http URL.
+        if (AgentEndpoints.ServerUrlProblem(config.ServerUrl) is { } urlProblem)
+        {
+            Console.Error.WriteLine(urlProblem);
+            return 2;
+        }
+
         if (ClaudeCliRunner.ShellScriptProblem(config.ClaudePath, CommandResolver.Current()) is { } problem)
         {
             Console.Error.WriteLine(problem);

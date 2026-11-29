@@ -63,6 +63,28 @@ public sealed class AgentConfigStoreTests : IDisposable
     }
 
     [Fact]
+    public void Set_rejects_plain_http_to_a_remote_server_and_keeps_the_previous_value()
+    {
+        var store = new AgentConfigStore(_dir);
+        store.Set("serverUrl", "https://maiordomus.example.com");
+
+        var error = Assert.Throws<AgentConfigException>(() => store.Set("serverUrl", "http://maiordomus.example.com"));
+
+        Assert.Contains("https", error.Message);
+        Assert.Equal("https://maiordomus.example.com", new AgentConfigStore(_dir).Load().ServerUrl);
+    }
+
+    [Fact]
+    public void Set_accepts_plain_http_to_localhost_for_development()
+    {
+        var store = new AgentConfigStore(_dir);
+
+        store.Set("serverUrl", "http://localhost:5180");
+
+        Assert.Equal("http://localhost:5180", store.Load().ServerUrl);
+    }
+
+    [Fact]
     public void Set_rejects_non_http_server_url()
     {
         Assert.Throws<AgentConfigException>(() => new AgentConfigStore(_dir).Set("serverUrl", "ftp://maiordomus.example.com"));

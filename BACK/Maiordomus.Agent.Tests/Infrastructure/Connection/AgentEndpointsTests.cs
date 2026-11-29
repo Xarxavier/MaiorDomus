@@ -30,4 +30,28 @@ public class AgentEndpointsTests
         Assert.False(AgentEndpoints.IsValidServerUrl(serverUrl));
         Assert.Throws<ArgumentException>(() => AgentEndpoints.WebSocket(serverUrl));
     }
+
+    [Theory]
+    [InlineData("http://maiordomus.example.com")]
+    [InlineData("http://0.0.0.0:5180")]
+    [InlineData("http://localhost.example.com")]
+    public void Plain_http_to_a_remote_host_is_rejected_because_the_token_would_travel_in_clear(string serverUrl)
+    {
+        Assert.False(AgentEndpoints.IsValidServerUrl(serverUrl));
+        Assert.Contains("https", AgentEndpoints.ServerUrlProblem(serverUrl));
+        Assert.Throws<ArgumentException>(() => AgentEndpoints.WebSocket(serverUrl));
+        Assert.Throws<ArgumentException>(() => AgentEndpoints.Mcp(serverUrl));
+    }
+
+    [Theory]
+    [InlineData("http://localhost:5180")]
+    [InlineData("http://LOCALHOST:5180")]
+    [InlineData("http://127.0.0.1:5180")]
+    [InlineData("http://[::1]:5180")]
+    [InlineData("https://maiordomus.example.com")]
+    public void Https_or_plain_http_to_the_local_machine_is_accepted(string serverUrl)
+    {
+        Assert.True(AgentEndpoints.IsValidServerUrl(serverUrl));
+        Assert.Null(AgentEndpoints.ServerUrlProblem(serverUrl));
+    }
 }

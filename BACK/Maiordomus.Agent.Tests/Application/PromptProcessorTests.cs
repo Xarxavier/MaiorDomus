@@ -28,6 +28,16 @@ public class PromptProcessorTests
     }
 
     [Fact]
+    public async Task Claude_output_over_the_limit_is_answered_with_a_stable_code_and_no_text()
+    {
+        _runner.Returns(ClaudeRunResult.OutputTooLarge("stdout passed 256 KiB"));
+
+        await CreateProcessor().ProcessAsync(new PromptFrame("p-1", "c-1", "hello", null), _connection, CancellationToken.None);
+
+        Assert.Equal([new ErrorFrame("p-1", "msnAgentClaudeOutputTooLarge")], _connection.Sent);
+    }
+
+    [Fact]
     public async Task Prompt_with_session_resumes_it()
     {
         _runner.Returns(ClaudeRunResult.Success("answer", "s-1"));

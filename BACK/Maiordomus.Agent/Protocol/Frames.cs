@@ -26,6 +26,7 @@ internal sealed record ErrorFrame(string Id, string Message) : AgentFrame
 {
     public const string ClaudeFailed = "msnAgentClaudeFailed";
     public const string ClaudeTimeout = "msnAgentClaudeTimeout";
+    public const string ClaudeOutputTooLarge = "msnAgentClaudeOutputTooLarge";
 }
 
 internal sealed record PongFrame : AgentFrame;

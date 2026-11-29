@@ -16,6 +16,12 @@ public interface IAgentRelay
 
     /// <summary>Tells a connected agent that the conversation started over (<c>/new</c>).</summary>
     Task ResetAsync(Guid userId, Guid conversationId, CancellationToken ct);
+
+    /// <summary>
+    /// Closes every live agent connection that authenticated with this personal access token. Revoking a
+    /// token must cut off an agent that is already connected, not only stop new sign-ins with it.
+    /// </summary>
+    Task DisconnectTokenAsync(Guid tokenId, CancellationToken ct);
 }
 
 /// <param name="LastSeenAt">Last frame or connection change of the agent; null when it never connected since the server started.</param>

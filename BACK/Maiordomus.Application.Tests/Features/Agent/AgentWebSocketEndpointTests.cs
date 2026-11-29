@@ -8,6 +8,7 @@ using Maiordomus.Application.Common.Entities;
 using Maiordomus.Application.Features.Conversations;
 using Maiordomus.Application.Features.Conversations.ReceiveInboundMessage;
 using Maiordomus.Application.Tests.Support;
+using Maiordomus.Host.Agents;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -79,6 +80,26 @@ public class AgentWebSocketEndpointTests
         Assert.Equal(ConversationMessageStatus.Answered, check.Set<ConversationMessage>().Single(m => m.Id == queued.MessageId).Status);
         Assert.Equal("session-1", check.Set<Conversation>().Single().ClaudeSessionId);
         Assert.Single(check.Set<ConversationMessage>(), m => m.Direction == ConversationMessageDirection.Outbound && m.Text == "hello human");
+    }
+
+    [Fact]
+    public async Task Revoking_the_token_closes_its_live_agent_socket()
+    {
+        using var factory = new TestHostFactory();
+        var session = await factory.SignedInClientAsync("ana@example.com");
+        var created = await (await session.PostAsJsonAsync("/api/tokens", new { name = "agent" }, Ct)).Content.ReadFromJsonAsync<JsonElement>(Ct);
+        using var socket = await ConnectAsync(factory, created.GetProperty("token").GetString()!);
+        await SendAsync(socket, new { type = "hello", agentVersion = "0.1.0", claudeVersion = "2.1" });
+
+        var revoked = await session.DeleteAsync($"/api/tokens/{created.GetProperty("id").GetString()}", Ct);
+
+        Assert.Equal(HttpStatusCode.NoContent, revoked.StatusCode);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        var result = await socket.ReceiveAsync(new byte[1024], timeout.Token);
+        Assert.Equal(WebSocketMessageType.Close, result.MessageType);
+        Assert.Equal(WebSocketCloseStatus.NormalClosure, socket.CloseStatus);
+        Assert.Equal(AgentHub.RevokedReason, socket.CloseStatusDescription);
     }
 
     [Fact]

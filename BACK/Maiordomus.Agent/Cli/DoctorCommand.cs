@@ -64,9 +64,16 @@ internal static class DoctorCommand
             Report(false, ex.Message);
         }
 
-        if (config.ServerUrl is { } serverUrl && AgentEndpoints.IsValidServerUrl(serverUrl))
+        if (config.ServerUrl is { } serverUrl)
         {
-            Report(await IsReachableAsync(AgentEndpoints.HealthLive(serverUrl), ct), $"server {AgentEndpoints.HealthLive(serverUrl)}");
+            if (AgentEndpoints.ServerUrlProblem(serverUrl) is { } urlProblem)
+            {
+                Report(false, urlProblem);
+            }
+            else
+            {
+                Report(await IsReachableAsync(AgentEndpoints.HealthLive(serverUrl), ct), $"server {AgentEndpoints.HealthLive(serverUrl)}");
+            }
         }
 
         return failures == 0 ? 0 : 1;

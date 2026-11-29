@@ -3,9 +3,30 @@ namespace Maiordomus.Agent.Infrastructure.Connection;
 /// <summary>Server routes the agent uses, all derived from the configured <c>serverUrl</c>.</summary>
 internal static class AgentEndpoints
 {
-    public static bool IsValidServerUrl(string? serverUrl) =>
-        Uri.TryCreate(serverUrl, UriKind.Absolute, out var uri)
-        && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
+    /// <summary>Hosts where plain http is tolerated: traffic never leaves the machine (local development).</summary>
+    private static readonly string[] LoopbackHosts = ["localhost", "127.0.0.1", "[::1]"];
+
+    public static bool IsValidServerUrl(string? serverUrl) => ServerUrlProblem(serverUrl) is null;
+
+    /// <summary>
+    /// Why <paramref name="serverUrl"/> cannot be used, or null when it can. Plain http is refused for any
+    /// remote host because the bearer token travels in every request (WebSocket upgrade and MCP calls).
+    /// </summary>
+    public static string? ServerUrlProblem(string? serverUrl)
+    {
+        if (!Uri.TryCreate(serverUrl, UriKind.Absolute, out var uri)
+            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            return "serverUrl must be an absolute https URL.";
+        }
+
+        if (uri.Scheme == Uri.UriSchemeHttp && !LoopbackHosts.Contains(uri.Host, StringComparer.OrdinalIgnoreCase))
+        {
+            return "serverUrl must use https: the token is sent with every request. Plain http is only allowed for localhost, 127.0.0.1 or [::1].";
+        }
+
+        return null;
+    }
 
     public static Uri WebSocket(string serverUrl)
     {
@@ -20,9 +41,9 @@ internal static class AgentEndpoints
 
     private static Uri Combine(string serverUrl, string relative)
     {
-        if (!IsValidServerUrl(serverUrl))
+        if (ServerUrlProblem(serverUrl) is { } problem)
         {
-            throw new ArgumentException("serverUrl must be an absolute http or https URL.", nameof(serverUrl));
+            throw new ArgumentException(problem, nameof(serverUrl));
         }
 
         // A trailing slash keeps a base path (reverse proxy prefix) when combining.

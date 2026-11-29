@@ -11,12 +11,17 @@ using Microsoft.Extensions.Options;
 
 namespace Maiordomus.Infrastructure.Telegram;
 
-/// <summary>A message the bot received. <see cref="Text"/> is null for anything that is not text (photos, stickers...).</summary>
-public sealed record TelegramIncomingMessage(long ChatId, int MessageId, string? Text);
+/// <summary>
+/// A message the bot received. <see cref="Text"/> is null for anything that is not text (photos, stickers...).
+/// <see cref="IsPrivateChat"/> is false for groups, supergroups and channels, where anyone in the chat could
+/// speak for the linked user.
+/// </summary>
+public sealed record TelegramIncomingMessage(long ChatId, int MessageId, string? Text, bool IsPrivateChat);
 
 /// <summary>
 /// The bot's behavior for one incoming message. Chat text is untrusted: it is stored and relayed but
-/// never logged, and a chat that is not linked to a user gets one fixed reply and reaches nothing else.
+/// never logged, and a chat that is not linked to a user, or is not a private chat, gets one fixed reply
+/// and reaches nothing else.
 /// </summary>
 public sealed class TelegramUpdateHandler(
     IResolveTelegramChatHandler resolveChat,
@@ -30,6 +35,15 @@ public sealed class TelegramUpdateHandler(
 {
     public async Task HandleAsync(TelegramIncomingMessage message, CancellationToken ct)
     {
+        if (!message.IsPrivateChat)
+        {
+            // In a group anyone could send "/start <code>" or speak for a linked user, so nothing from a
+            // non-private chat is trusted: one fixed reply, no linking, no lookup, no relay.
+            logger.LogInformation("Ignored a Telegram message from non-private chat {ChatId}.", message.ChatId);
+            await ReplyAsync(message, TelegramBotTexts.PrivateChatOnly, ct);
+            return;
+        }
+
         var publicBaseUrl = appOptions.Value.PublicBaseUrl;
         var (command, argument) = ParseCommand(message.Text);
 
