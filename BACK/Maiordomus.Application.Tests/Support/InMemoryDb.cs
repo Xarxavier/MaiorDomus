@@ -1,5 +1,6 @@
 using Maiordomus.Infrastructure.EntityFramework.Postgres;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Maiordomus.Application.Tests.Support;
@@ -11,6 +12,7 @@ public static class InMemoryDb
         new DbContextOptionsBuilder<MaiordomusDbContext>()
             .UseInMemoryDatabase(name, root)
             .UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking)
+            .ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning))
             .Options;
 
     public static MaiordomusDbContext Create() =>

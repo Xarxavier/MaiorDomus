@@ -1,6 +1,7 @@
 using Maiordomus.Application.Common.Db;
 using Maiordomus.Infrastructure.EntityFramework.Postgres;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace Maiordomus.Host.Persistence;
 
@@ -11,7 +12,8 @@ public static class InMemoryPersistence
     {
         services.AddDbContext<MaiordomusDbContext>(options => options
             .UseInMemoryDatabase("maiordomus-dev")
-            .UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking));
+            .UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking)
+            .ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning)));
         services.AddScoped<IMaiordomusDb>(sp => sp.GetRequiredService<MaiordomusDbContext>());
         return services;
     }

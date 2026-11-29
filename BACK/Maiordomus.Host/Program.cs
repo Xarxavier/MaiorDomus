@@ -50,6 +50,7 @@ else
 app.UseForwardedHeaders();
 app.UseMaiordomusStaticSite();
 app.UseRouting();
+app.UseApiExceptionHandler();
 
 app.MapApiEndpoints();
 app.MapMaiordomusSiteFallback();
