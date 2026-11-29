@@ -22,4 +22,8 @@ public static class ErrorCodes
     public const string TokenNameRequired = "msnTokenNameRequired";
     public const string TokenNameTooLong = "msnTokenNameTooLong";
     public const string TokenNotFound = "msnTokenNotFound";
+
+    // Telegram: no bot token configured, or the Bot API could not be reached to build the deep link.
+    public const string TelegramDisabled = "msnTelegramDisabled";
+    public const string TelegramUnavailable = "msnTelegramUnavailable";
 }

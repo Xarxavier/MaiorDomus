@@ -28,7 +28,9 @@ public static class ConfigHandler
         ("SMTP_PORT", "Smtp:Port"),
         ("SMTP_USER", "Smtp:User"),
         ("SMTP_PASSWORD", "Smtp:Password"),
-        ("SMTP_FROM", "Smtp:From")
+        ("SMTP_FROM", "Smtp:From"),
+        // The central Telegram bot; without it no bot runs and chat linking is unavailable.
+        ("TELEGRAM_BOT_TOKEN", "Telegram:BotToken")
     ];
 
     public static IConfiguration AddMaiordomusEnvironmentVariables(this IConfiguration configuration) =>

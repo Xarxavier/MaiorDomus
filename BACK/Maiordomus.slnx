@@ -4,6 +4,7 @@
   <Project Path="Maiordomus.Host/Maiordomus.Host.csproj" />
   <Project Path="Maiordomus.Infrastructure.EntityFramework.Postgres/Maiordomus.Infrastructure.EntityFramework.Postgres.csproj" />
   <Project Path="Maiordomus.Infrastructure.Email/Maiordomus.Infrastructure.Email.csproj" />
+  <Project Path="Maiordomus.Infrastructure.Telegram/Maiordomus.Infrastructure.Telegram.csproj" />
   <Project Path="Maiordomus.Agent/Maiordomus.Agent.csproj" />
   <Project Path="Maiordomus.Agent.Tests/Maiordomus.Agent.Tests.csproj" />
 </Solution>

@@ -1,0 +1,69 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+namespace Maiordomus.Infrastructure.Telegram;
+
+/// <summary>
+/// Long-polls the Bot API for the lifetime of the host. Polling needs no public webhook URL, which
+/// keeps self-hosting behind NAT possible. Updates are handled one at a time, in order, so a user's
+/// messages are queued in the order they were sent.
+/// </summary>
+public sealed class TelegramPollingService(
+    TelegramBotApi api,
+    IServiceScopeFactory scopes,
+    TimeProvider time,
+    ILogger<TelegramPollingService> logger) : BackgroundService
+{
+    public static readonly TimeSpan LongPoll = TimeSpan.FromSeconds(30);
+    public static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(5);
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        var offset = 0;
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                var updates = await api.GetUpdatesAsync(offset, LongPoll, stoppingToken);
+                foreach (var update in updates)
+                {
+                    // Acknowledged even when handling fails: a poison update must not block the bot forever.
+                    offset = update.Id + 1;
+                    if (update.Message is not { } message)
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        await using var scope = scopes.CreateAsyncScope();
+                        await scope.ServiceProvider.GetRequiredService<TelegramUpdateHandler>()
+                            .HandleAsync(new TelegramIncomingMessage(message.Chat.Id, message.Id, message.Text), stoppingToken);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        logger.LogError(ex, "Handling Telegram update {UpdateId} failed.", update.Id);
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                // Network or Bot API outage: keep the bot alive and try again shortly.
+                logger.LogWarning(ex, "Telegram polling failed; retrying in {Delay}.", RetryDelay);
+                try
+                {
+                    await Task.Delay(RetryDelay, time, stoppingToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+            }
+        }
+    }
+}

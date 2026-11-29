@@ -1,0 +1,257 @@
+using Maiordomus.Application.Common.Abstractions;
+using Maiordomus.Application.Common.Entities;
+using Maiordomus.Application.Common.Options;
+using Maiordomus.Application.Features.Conversations.ReceiveInboundMessage;
+using Maiordomus.Application.Features.Conversations.ResetConversation;
+using Maiordomus.Application.Features.Telegram.CreateLinkCode;
+using Maiordomus.Application.Features.Telegram.LinkTelegramChat;
+using Maiordomus.Application.Features.Telegram.ResolveTelegramChat;
+using Maiordomus.Application.Tests.Support;
+using Maiordomus.Infrastructure.Telegram;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+
+namespace Maiordomus.Application.Tests.Features.Telegram;
+
+public class TelegramUpdateHandlerTests
+{
+    private const long AnaChat = 100;
+    private const long Stranger = 999;
+    private static readonly Guid Ana = Guid.NewGuid();
+
+    private readonly TestDb _db = new();
+    private readonly TestClock _clock = new();
+    private readonly FakeTelegramApi _telegram = new();
+    private readonly FakeAgentRelay _relay = new();
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private TelegramUpdateHandler Handler(string? publicBaseUrl = "https://maiordomus.example.com") =>
+        new(
+            new ResolveTelegramChatHandler(_db.New()),
+            new LinkTelegramChatHandler(_db.New(), _clock),
+            new ReceiveInboundMessageHandler(_db.New(), _clock),
+            new ResetConversationHandler(_db.New(), _clock),
+            _relay,
+            _telegram,
+            Options.Create(new AppOptions { PublicBaseUrl = publicBaseUrl }),
+            NullLogger<TelegramUpdateHandler>.Instance);
+
+    private Task Send(long chat, int messageId, string? text, string? publicBaseUrl = "https://maiordomus.example.com") =>
+        Handler(publicBaseUrl).HandleAsync(new TelegramIncomingMessage(chat, messageId, text), Ct);
+
+    private async Task LinkAnaAsync()
+    {
+        var code = await new CreateLinkCodeHandler(_db.New(), new FixedSecrets(), _clock).ExecuteAsync(Ct, new CreateLinkCodeRequest(Ana));
+        await Send(AnaChat, 1, $"/start {code.Code}");
+        _telegram.Sent.Clear();
+    }
+
+    [Fact]
+    public async Task Start_with_a_valid_code_links_the_chat_and_confirms()
+    {
+        var code = await new CreateLinkCodeHandler(_db.New(), new FixedSecrets(), _clock).ExecuteAsync(Ct, new CreateLinkCodeRequest(Ana));
+
+        await Send(AnaChat, 1, $"/start {code.Code}");
+
+        var link = Assert.Single(await _db.AllAsync<TelegramLink>());
+        Assert.Equal(Ana, link.UserId);
+        Assert.Equal(AnaChat, link.ChatId);
+        var reply = Assert.Single(_telegram.Sent);
+        Assert.Equal(AnaChat, reply.ChatId);
+        Assert.Equal(TelegramBotTexts.Linked, reply.Text);
+        Assert.Empty(await _db.AllAsync<ConversationMessage>());
+    }
+
+    [Fact]
+    public async Task Start_with_a_bad_code_links_nothing_and_says_so()
+    {
+        await Send(Stranger, 1, "/start WRONG");
+
+        Assert.Empty(await _db.AllAsync<TelegramLink>());
+        var reply = Assert.Single(_telegram.Sent);
+        Assert.Equal(TelegramBotTexts.InvalidLinkCode("https://maiordomus.example.com"), reply.Text);
+    }
+
+    [Theory]
+    [InlineData("hello agent")]
+    [InlineData("/new")]
+    [InlineData("/status")]
+    [InlineData("/start")]
+    [InlineData(null)]
+    public async Task An_unknown_chat_gets_one_short_reply_and_nothing_reaches_an_agent(string? text)
+    {
+        await Send(Stranger, 1, text);
+
+        var reply = Assert.Single(_telegram.Sent);
+        Assert.Equal(Stranger, reply.ChatId);
+        Assert.Equal(TelegramBotTexts.NotLinked("https://maiordomus.example.com"), reply.Text);
+        Assert.Contains("https://maiordomus.example.com", reply.Text);
+        Assert.Empty(await _db.AllAsync<ConversationMessage>());
+        Assert.Empty(await _db.AllAsync<Conversation>());
+        Assert.Empty(_relay.Queued);
+        Assert.Empty(_relay.Resets);
+    }
+
+    [Fact]
+    public async Task Without_a_public_url_the_unknown_chat_reply_still_points_to_the_panel()
+    {
+        await Send(Stranger, 1, "hi", publicBaseUrl: null);
+
+        Assert.Equal(TelegramBotTexts.NotLinked(null), Assert.Single(_telegram.Sent).Text);
+    }
+
+    [Fact]
+    public async Task Text_from_a_linked_chat_is_queued_and_relayed_silently_when_the_agent_is_online()
+    {
+        await LinkAnaAsync();
+        _relay.Online = true;
+
+        await Send(AnaChat, 7, "what did I spend?");
+
+        var message = Assert.Single(await _db.AllAsync<ConversationMessage>());
+        Assert.Equal(Ana, message.UserId);
+        Assert.Equal("what did I spend?", message.Text);
+        Assert.Equal($"{AnaChat}:7", message.ChannelMessageId);
+        Assert.Equal(ConversationMessageStatus.Pending, message.Status);
+        var conversation = Assert.Single(await _db.AllAsync<Conversation>());
+        Assert.Equal("telegram", conversation.Channel);
+        Assert.Equal(AnaChat.ToString(), conversation.ExternalChatId);
+        Assert.Equal([Ana], _relay.Queued);
+        Assert.Empty(_telegram.Sent);
+    }
+
+    [Fact]
+    public async Task When_the_agent_is_offline_the_user_is_told_and_the_message_stays_pending()
+    {
+        await LinkAnaAsync();
+        _relay.Online = false;
+
+        await Send(AnaChat, 7, "hello");
+
+        Assert.Equal("Your agent is offline; I'll deliver this when it reconnects.", Assert.Single(_telegram.Sent).Text);
+        Assert.Equal(ConversationMessageStatus.Pending, Assert.Single(await _db.AllAsync<ConversationMessage>()).Status);
+    }
+
+    [Fact]
+    public async Task A_redelivered_update_is_neither_stored_nor_relayed_twice()
+    {
+        await LinkAnaAsync();
+        _relay.Online = true;
+
+        await Send(AnaChat, 7, "hello");
+        await Send(AnaChat, 7, "hello");
+
+        Assert.Single(await _db.AllAsync<ConversationMessage>());
+        Assert.Single(_relay.Queued);
+    }
+
+    [Fact]
+    public async Task New_resets_the_conversation_and_tells_the_agent()
+    {
+        await LinkAnaAsync();
+        _relay.Online = true;
+        await Send(AnaChat, 7, "hello");
+        var conversation = Assert.Single(await _db.AllAsync<Conversation>());
+
+        await Send(AnaChat, 8, "/new@MaiordomusBot");
+
+        Assert.Equal(TelegramBotTexts.NewConversation, Assert.Single(_telegram.Sent).Text);
+        Assert.Equal([(Ana, conversation.Id)], _relay.Resets);
+        Assert.NotNull(Assert.Single(await _db.AllAsync<Conversation>()).ResetAt);
+        Assert.Single(await _db.AllAsync<ConversationMessage>());
+    }
+
+    [Fact]
+    public async Task New_before_any_conversation_only_confirms()
+    {
+        await LinkAnaAsync();
+
+        await Send(AnaChat, 8, "/new");
+
+        Assert.Equal(TelegramBotTexts.NewConversation, Assert.Single(_telegram.Sent).Text);
+        Assert.Empty(_relay.Resets);
+    }
+
+    [Fact]
+    public async Task Status_reports_the_agent_presence()
+    {
+        await LinkAnaAsync();
+        var seen = new DateTimeOffset(2026, 1, 15, 9, 30, 0, TimeSpan.Zero);
+        _relay.Presence = new AgentPresence(true, seen, "0.1.0");
+
+        await Send(AnaChat, 8, "/status");
+        _relay.Presence = new AgentPresence(false, seen, "0.1.0");
+        await Send(AnaChat, 9, "/status");
+        _relay.Presence = new AgentPresence(false, null, null);
+        await Send(AnaChat, 10, "/status");
+
+        Assert.Equal(
+            [
+                "Your agent is online (version 0.1.0). Last seen 2026-01-15 09:30 UTC.",
+                "Your agent is offline. Last seen 2026-01-15 09:30 UTC.",
+                "Your agent is offline. It has not connected since the server started."
+            ],
+            _telegram.Sent.Select(s => s.Text));
+        Assert.Empty(await _db.AllAsync<ConversationMessage>());
+    }
+
+    [Theory]
+    [InlineData("/help")]
+    [InlineData("/start")]
+    [InlineData("/unknown")]
+    public async Task Help_and_unknown_commands_list_the_commands_without_reaching_the_agent(string text)
+    {
+        await LinkAnaAsync();
+
+        await Send(AnaChat, 8, text);
+
+        Assert.Equal(TelegramBotTexts.Help, Assert.Single(_telegram.Sent).Text);
+        Assert.Empty(await _db.AllAsync<ConversationMessage>());
+        Assert.Empty(_relay.Queued);
+    }
+
+    [Fact]
+    public async Task A_non_text_message_from_a_linked_chat_is_not_relayed()
+    {
+        await LinkAnaAsync();
+
+        await Send(AnaChat, 8, null);
+
+        Assert.Equal(TelegramBotTexts.OnlyText, Assert.Single(_telegram.Sent).Text);
+        Assert.Empty(await _db.AllAsync<ConversationMessage>());
+    }
+
+    public sealed class FakeTelegramApi : ITelegramApi
+    {
+        public List<(long ChatId, string Text)> Sent { get; } = [];
+
+        public Task SendMessageAsync(long chatId, string text, CancellationToken ct)
+        {
+            Sent.Add((chatId, text));
+            return Task.CompletedTask;
+        }
+    }
+
+    public sealed class FakeAgentRelay : IAgentRelay
+    {
+        public bool Online { get; set; }
+        public AgentPresence Presence { get; set; } = new(false, null, null);
+        public List<Guid> Queued { get; } = [];
+        public List<(Guid UserId, Guid ConversationId)> Resets { get; } = [];
+
+        public AgentPresence GetPresence(Guid userId) => Presence;
+
+        public Task<bool> PromptQueuedAsync(Guid userId, CancellationToken ct)
+        {
+            Queued.Add(userId);
+            return Task.FromResult(Online);
+        }
+
+        public Task ResetAsync(Guid userId, Guid conversationId, CancellationToken ct)
+        {
+            Resets.Add((userId, conversationId));
+            return Task.CompletedTask;
+        }
+    }
+}

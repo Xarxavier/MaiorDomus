@@ -1,6 +1,8 @@
 using Maiordomus.Application.Common.Security;
 using Maiordomus.Application.Features.Auth;
+using Maiordomus.Application.Features.Conversations;
 using Maiordomus.Application.Features.Invitations;
+using Maiordomus.Application.Features.Telegram;
 using Maiordomus.Application.Features.Tokens;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -16,6 +18,8 @@ public static class ServiceExtensions
         services.AddAuthFeature();
         services.AddInvitationsFeature();
         services.AddTokensFeature();
+        services.AddConversationsFeature();
+        services.AddTelegramFeature();
         return services;
     }
 }

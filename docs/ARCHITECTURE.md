@@ -69,14 +69,17 @@ One bot for the whole server (`TELEGRAM_BOT_TOKEN`; disabled when unset), long p
 
 | Method | Route | Result |
 |---|---|---|
-| POST | `/api/telegram/link-code` | `200 { "code", "deepLink", "expiresAt" }` — user opens `deepLink` (`https://t.me/<bot>?start=<code>`) or sends `/start <code>`. Codes valid 15 minutes, single use. |
-| DELETE | `/api/telegram/link` | `204`, unlinks. |
+| POST | `/api/telegram/link-code` | `200 { "code", "deepLink", "expiresAt" }` — user opens `deepLink` (`https://t.me/<bot>?start=<code>`) or sends `/start <code>`. Codes valid 15 minutes, single use, stored hashed; a new code retires the user's unused ones. Cookie only. `msnTelegramDisabled` without a bot token, `msnTelegramUnavailable` when the bot username cannot be read. |
+| DELETE | `/api/telegram/link` | `204`, unlinks (idempotent). |
+
+Tables: `telegram_links` (`user_id` primary key, `chat_id` unique) and `telegram_link_codes`. Linking a chat drops the user's previous chat and any user the chat spoke for before.
 
 Bot behavior:
 
 - `/start <code>` links the Telegram chat to the user. Unknown chats get a short "link your account at <site>" reply and nothing else; their text never reaches any agent.
 - Text from a linked chat becomes an inbound message for that user (see Conversations).
-- Bot commands: `/new` (start a fresh Claude session), `/status` (agent online/offline and last seen), `/help`.
+- Bot commands: `/new` (start a fresh Claude session), `/status` (agent online/offline and last seen), `/help`. Unknown commands answer `/help`; non-text messages are not relayed.
+- Replies longer than 4096 characters are split into several messages (at a line break when possible). Message bodies are never logged.
 
 ## Conversations and the agent relay
 
@@ -105,7 +108,11 @@ Agent → server:
 
 - `prompt.sessionId` null means "start a new Claude session". The agent always reports the session it used; the server stores it on the conversation.
 - If no agent is connected, the server stores the inbound message as `pending` and replies on the channel that the agent is offline; pending prompts are delivered in order when the agent connects.
-- The server sends at most one in-flight prompt per user; the next waits for the reply or a 10-minute timeout.
+- The server sends at most one in-flight prompt per user; the next waits for the reply or a 10-minute timeout (the prompt is then `failed` and the user told on the chat). An `error` frame also fails the prompt and tells the user.
+- Message statuses: inbound `pending` → `delivered` (in flight, `delivered_at` set) → `answered` | `failed`; outbound replies are stored `delivered`. A prompt still in flight when the agent reconnects is sent again (the agent drops prompts whose connection died).
+- Idempotency key: `(conversation_id, channel_message_id)`; Telegram ids are `<chatId>:<messageId>`, because Telegram message ids are only unique per chat.
+- A reply never restores a Claude session cleared by `/new` after its prompt was sent.
+- The socket accepts the personal access token only (never the session cookie). The server pings every 30 s; presence (online, last seen, agent version from `hello`) is kept in memory and shown by `/status`.
 
 ## MCP server: `/api/mcp`
 

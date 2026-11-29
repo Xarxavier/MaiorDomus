@@ -1,0 +1,28 @@
+using Maiordomus.Application.Common.Entities;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata.Builders;
+
+namespace Maiordomus.Infrastructure.EntityFramework.Postgres.Configurations;
+
+public sealed class ConversationMessageConfiguration : IEntityTypeConfiguration<ConversationMessage>
+{
+    public void Configure(EntityTypeBuilder<ConversationMessage> builder)
+    {
+        builder.ToTable("messages");
+        builder.HasKey(m => m.Id);
+        builder.Property(m => m.Id).HasColumnName("id").ValueGeneratedNever();
+        builder.Property(m => m.ConversationId).HasColumnName("conversation_id");
+        builder.Property(m => m.UserId).HasColumnName("user_id");
+        // Lowercase text, matching the check constraints of the 0.0.3 script.
+        builder.Property(m => m.Direction).HasColumnName("direction")
+            .HasConversion(v => v.ToString().ToLowerInvariant(), v => Enum.Parse<ConversationMessageDirection>(v, true));
+        builder.Property(m => m.ChannelMessageId).HasColumnName("channel_message_id");
+        builder.Property(m => m.Text).HasColumnName("text").IsRequired();
+        builder.Property(m => m.Status).HasColumnName("status")
+            .HasConversion(v => v.ToString().ToLowerInvariant(), v => Enum.Parse<ConversationMessageStatus>(v, true));
+        builder.Property(m => m.CreatedAt).HasColumnName("created_at");
+        builder.Property(m => m.DeliveredAt).HasColumnName("delivered_at");
+        builder.Property(m => m.AnsweredAt).HasColumnName("answered_at");
+        builder.HasIndex(m => new { m.ConversationId, m.ChannelMessageId }).IsUnique();
+    }
+}

@@ -1,0 +1,286 @@
+using System.Text.Json;
+using Maiordomus.Application.Common.Abstractions;
+using Maiordomus.Application.Common.Db;
+using Maiordomus.Application.Common.Entities;
+using Maiordomus.Application.Features.Conversations;
+using Maiordomus.Application.Features.Conversations.GetNextPendingPrompt;
+using Maiordomus.Application.Features.Conversations.ReceiveInboundMessage;
+using Maiordomus.Application.Tests.Support;
+using Maiordomus.Host.Agents;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace Maiordomus.Application.Tests.Features.Agent;
+
+public class AgentHubTests
+{
+    private static readonly Guid Ana = Guid.NewGuid();
+    private static readonly Guid Bob = Guid.NewGuid();
+
+    private readonly TestDb _db = new();
+    private readonly TestClock _clock = new();
+    private readonly FakeChannel _channel = new();
+    private readonly ServiceProvider _services;
+    private readonly AgentHub _hub;
+
+    public AgentHubTests()
+    {
+        var services = new ServiceCollection();
+        services.AddMaiordomusApplication();
+        services.AddSingleton<TimeProvider>(_clock);
+        services.AddScoped<IMaiordomusDb>(_ => _db.New());
+        _services = services.BuildServiceProvider();
+        _hub = new AgentHub(_services.GetRequiredService<IServiceScopeFactory>(), [_channel], _clock, NullLogger<AgentHub>.Instance);
+    }
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private async Task<ReceiveInboundMessageResponse> QueueAsync(Guid user, string text, string chat = "100")
+    {
+        await using var scope = _services.CreateAsyncScope();
+        var result = await scope.ServiceProvider.GetRequiredService<IReceiveInboundMessageHandler>().ExecuteAsync(Ct,
+            new ReceiveInboundMessageRequest(user, ConversationChannels.Telegram, chat, $"{chat}:{Guid.NewGuid()}", text));
+        _clock.Advance(TimeSpan.FromMilliseconds(1));
+        return result;
+    }
+
+    private async Task<FakeSocket> ConnectAsync(Guid user)
+    {
+        var socket = new FakeSocket();
+        await _hub.ConnectAsync(user, socket, Ct);
+        return socket;
+    }
+
+    private Task FrameAsync(Guid user, FakeSocket socket, object frame) =>
+        _hub.HandleFrameAsync(user, socket, JsonSerializer.Serialize(frame), Ct);
+
+    private async Task<ConversationMessage> MessageAsync(Guid id) =>
+        (await _db.AllAsync<ConversationMessage>()).Single(m => m.Id == id);
+
+    [Fact]
+    public async Task On_connect_pending_prompts_are_sent_one_at_a_time_in_order()
+    {
+        var first = await QueueAsync(Ana, "one");
+        var second = await QueueAsync(Ana, "two");
+
+        var socket = await ConnectAsync(Ana);
+
+        var prompt = Assert.Single(socket.Frames);
+        Assert.Equal("prompt", prompt.GetProperty("type").GetString());
+        Assert.Equal(first.MessageId.ToString(), prompt.GetProperty("id").GetString());
+        Assert.Equal(first.ConversationId.ToString(), prompt.GetProperty("conversationId").GetString());
+        Assert.Equal("one", prompt.GetProperty("text").GetString());
+        Assert.Equal(JsonValueKind.Null, prompt.GetProperty("sessionId").ValueKind);
+
+        await FrameAsync(Ana, socket, new { type = "reply", id = first.MessageId.ToString(), text = "answer one", sessionId = "s-1" });
+
+        Assert.Equal([("100", "answer one")], _channel.Sent);
+        Assert.Equal(2, socket.Frames.Count);
+        var next = socket.Frames[1];
+        Assert.Equal(second.MessageId.ToString(), next.GetProperty("id").GetString());
+        Assert.Equal("s-1", next.GetProperty("sessionId").GetString());
+        Assert.Equal(ConversationMessageStatus.Answered, (await MessageAsync(first.MessageId)).Status);
+        Assert.Equal(ConversationMessageStatus.Delivered, (await MessageAsync(second.MessageId)).Status);
+    }
+
+    [Fact]
+    public async Task A_queued_prompt_is_sent_at_once_to_a_connected_agent()
+    {
+        var socket = await ConnectAsync(Ana);
+        var queued = await QueueAsync(Ana, "hi");
+
+        var online = await _hub.PromptQueuedAsync(Ana, Ct);
+
+        Assert.True(online);
+        Assert.Equal(queued.MessageId.ToString(), Assert.Single(socket.Frames).GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public async Task A_queued_prompt_waits_while_the_agent_is_offline()
+    {
+        var queued = await QueueAsync(Ana, "hi");
+
+        Assert.False(await _hub.PromptQueuedAsync(Ana, Ct));
+        Assert.Equal(ConversationMessageStatus.Pending, (await MessageAsync(queued.MessageId)).Status);
+    }
+
+    [Fact]
+    public async Task Another_users_prompts_never_reach_this_agent()
+    {
+        await QueueAsync(Bob, "bob's", chat: "200");
+
+        var socket = await ConnectAsync(Ana);
+
+        Assert.Empty(socket.Frames);
+    }
+
+    [Fact]
+    public async Task A_reply_to_another_users_prompt_is_ignored()
+    {
+        var bobs = await QueueAsync(Bob, "bob's", chat: "200");
+        var bobSocket = await ConnectAsync(Bob);
+        var anaSocket = await ConnectAsync(Ana);
+
+        await FrameAsync(Ana, anaSocket, new { type = "reply", id = bobs.MessageId.ToString(), text = "stolen", sessionId = "x" });
+
+        Assert.Empty(_channel.Sent);
+        Assert.Equal(ConversationMessageStatus.Delivered, (await MessageAsync(bobs.MessageId)).Status);
+        Assert.Single(bobSocket.Frames);
+    }
+
+    [Fact]
+    public async Task Hello_and_disconnect_drive_the_presence()
+    {
+        Assert.Equal(new AgentPresence(false, null, null), _hub.GetPresence(Ana));
+        var socket = await ConnectAsync(Ana);
+        await FrameAsync(Ana, socket, new { type = "hello", agentVersion = "0.1.0", claudeVersion = "2.1" });
+
+        var online = _hub.GetPresence(Ana);
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        await _hub.DisconnectAsync(Ana, socket);
+
+        Assert.Equal(new AgentPresence(true, TestClock.DefaultStart, "0.1.0"), online);
+        Assert.Equal(new AgentPresence(false, _clock.GetUtcNow(), "0.1.0"), _hub.GetPresence(Ana));
+        Assert.Equal(new AgentPresence(false, null, null), _hub.GetPresence(Bob));
+    }
+
+    [Fact]
+    public async Task A_new_connection_replaces_the_old_one_which_is_closed_and_ignored()
+    {
+        var old = await ConnectAsync(Ana);
+        var current = await ConnectAsync(Ana);
+        var queued = await QueueAsync(Ana, "hi");
+
+        await _hub.PromptQueuedAsync(Ana, Ct);
+        await FrameAsync(Ana, old, new { type = "reply", id = queued.MessageId.ToString(), text = "from the old socket", sessionId = "s" });
+        await _hub.DisconnectAsync(Ana, old);
+
+        Assert.Equal(AgentHub.ReplacedReason, old.ClosedWith);
+        Assert.Null(current.ClosedWith);
+        Assert.Empty(old.Frames);
+        Assert.Single(current.Frames);
+        Assert.Empty(_channel.Sent);
+        Assert.True(_hub.GetPresence(Ana).Online);
+    }
+
+    [Fact]
+    public async Task An_in_flight_prompt_is_sent_again_after_a_reconnect()
+    {
+        var queued = await QueueAsync(Ana, "hi");
+        var first = await ConnectAsync(Ana);
+        await _hub.DisconnectAsync(Ana, first);
+
+        var second = await ConnectAsync(Ana);
+
+        Assert.Equal(queued.MessageId.ToString(), Assert.Single(second.Frames).GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public async Task An_agent_error_fails_the_prompt_tells_the_user_and_sends_the_next()
+    {
+        var first = await QueueAsync(Ana, "one");
+        var second = await QueueAsync(Ana, "two");
+        var socket = await ConnectAsync(Ana);
+
+        await FrameAsync(Ana, socket, new { type = "error", id = first.MessageId.ToString(), message = "msnAgentClaudeFailed" });
+
+        Assert.Equal(ConversationMessageStatus.Failed, (await MessageAsync(first.MessageId)).Status);
+        Assert.Equal([("100", AgentHub.AgentErrorText)], _channel.Sent);
+        Assert.Equal(second.MessageId.ToString(), socket.Frames[1].GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public async Task The_heartbeat_pings_and_fails_a_prompt_stuck_for_ten_minutes()
+    {
+        var first = await QueueAsync(Ana, "one");
+        var second = await QueueAsync(Ana, "two");
+        var socket = await ConnectAsync(Ana);
+
+        await _hub.TickAsync(Ct);
+        Assert.Equal(["prompt", "ping"], socket.Frames.Select(f => f.GetProperty("type").GetString()));
+        Assert.Empty(_channel.Sent);
+
+        _clock.Advance(GetNextPendingPromptHandler.InFlightTimeout);
+        await _hub.TickAsync(Ct);
+
+        Assert.Equal(ConversationMessageStatus.Failed, (await MessageAsync(first.MessageId)).Status);
+        Assert.Equal([("100", AgentHub.TimedOutText)], _channel.Sent);
+        Assert.Equal(["prompt", "ping", "ping", "prompt"], socket.Frames.Select(f => f.GetProperty("type").GetString()));
+        Assert.Equal(second.MessageId.ToString(), socket.Frames[3].GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public async Task Pong_updates_last_seen()
+    {
+        var socket = await ConnectAsync(Ana);
+        _clock.Advance(TimeSpan.FromSeconds(30));
+
+        await FrameAsync(Ana, socket, new { type = "pong" });
+
+        Assert.Equal(_clock.GetUtcNow(), _hub.GetPresence(Ana).LastSeenAt);
+    }
+
+    [Fact]
+    public async Task Reset_reaches_the_connected_agent()
+    {
+        var conversationId = Guid.NewGuid();
+        var socket = await ConnectAsync(Ana);
+
+        await _hub.ResetAsync(Ana, conversationId, Ct);
+        await _hub.ResetAsync(Bob, conversationId, Ct);
+
+        var reset = Assert.Single(socket.Frames);
+        Assert.Equal("reset", reset.GetProperty("type").GetString());
+        Assert.Equal(conversationId.ToString(), reset.GetProperty("conversationId").GetString());
+    }
+
+    [Theory]
+    [InlineData("not json")]
+    [InlineData("[]")]
+    [InlineData("{\"type\":\"reply\",\"id\":\"not-a-guid\",\"text\":\"x\",\"sessionId\":\"s\"}")]
+    [InlineData("{\"type\":\"launch\"}")]
+    public async Task Malformed_or_unknown_frames_are_ignored(string json)
+    {
+        var socket = await ConnectAsync(Ana);
+
+        await _hub.HandleFrameAsync(Ana, socket, json, Ct);
+
+        Assert.Empty(socket.Frames);
+        Assert.Null(socket.ClosedWith);
+        Assert.Empty(_channel.Sent);
+    }
+
+    public sealed class FakeSocket : IAgentSocket
+    {
+        public List<JsonElement> Frames { get; } = [];
+        public string? ClosedWith { get; private set; }
+
+        public Task SendAsync(string json, CancellationToken ct)
+        {
+            Frames.Add(JsonDocument.Parse(json).RootElement.Clone());
+            return Task.CompletedTask;
+        }
+
+        public Task CloseAsync(string reason, CancellationToken ct)
+        {
+            ClosedWith = reason;
+            return Task.CompletedTask;
+        }
+    }
+
+    public sealed class FakeChannel : IChatChannel
+    {
+        public string Name => ConversationChannels.Telegram;
+        public List<(string ChatId, string Text)> Sent { get; } = [];
+
+        public Task<bool> SendAsync(string externalChatId, string text, CancellationToken ct)
+        {
+            lock (Sent)
+            {
+                Sent.Add((externalChatId, text));
+            }
+
+            return Task.FromResult(true);
+        }
+    }
+}

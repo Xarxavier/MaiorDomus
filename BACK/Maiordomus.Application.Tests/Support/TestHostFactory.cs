@@ -1,5 +1,6 @@
 using Maiordomus.Application.Common.Db;
 using Maiordomus.Infrastructure.Email;
+using Maiordomus.Infrastructure.Telegram;
 using Maiordomus.Infrastructure.EntityFramework.Postgres;
 using Maiordomus.Infrastructure.EntityFramework.Postgres.Migrations;
 using Microsoft.AspNetCore.Hosting;
@@ -40,6 +41,9 @@ public sealed class TestHostFactory : WebApplicationFactory<Program>
     /// <summary>False simulates a database the host cannot reach.</summary>
     public bool DatabaseReachable { get; set; } = true;
 
+    /// <summary>Last-word service overrides (fakes of external systems), applied after the app's own registrations.</summary>
+    public Action<IServiceCollection>? TestServices { get; set; }
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment(EnvironmentName);
@@ -53,7 +57,9 @@ public sealed class TestHostFactory : WebApplicationFactory<Program>
             services.RemoveAll<DataBaseInitializer>();
             services.AddSingleton<DataBaseInitializer>(new NoopInitializer());
             // Queued emails stay in the outbox, where tests read the codes they must type.
-            foreach (var worker in services.Where(d => d.ServiceType == typeof(IHostedService) && d.ImplementationType == typeof(EmailOutboxWorker)).ToList())
+            // Tests never talk to the real Bot API, even when a test configures a bot token.
+            foreach (var worker in services.Where(d => d.ServiceType == typeof(IHostedService)
+                         && (d.ImplementationType == typeof(EmailOutboxWorker) || d.ImplementationType == typeof(TelegramPollingService))).ToList())
             {
                 services.Remove(worker);
             }
@@ -61,6 +67,7 @@ public sealed class TestHostFactory : WebApplicationFactory<Program>
             services.AddScoped<IMaiordomusDb>(_ => DatabaseReachable
                 ? new MaiordomusDbContext(_dbOptions)
                 : new UnreachableDb(_dbOptions));
+            TestServices?.Invoke(services);
         });
     }
 

@@ -59,6 +59,7 @@ public class ConfigHandlerTests
     [InlineData("SMTP_USER", "Smtp:User", "mailer@example.com")]
     [InlineData("SMTP_PASSWORD", "Smtp:Password", "s3cret")]
     [InlineData("SMTP_FROM", "Smtp:From", "noreply@example.com")]
+    [InlineData("TELEGRAM_BOT_TOKEN", "Telegram:BotToken", "123456:test-bot-token")]
     public void Maps_auth_and_mail_variables_onto_their_keys(string variable, string key, string value)
     {
         var configuration = Apply(new() { [variable] = value }, new() { [key] = "" });

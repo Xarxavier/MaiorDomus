@@ -1,0 +1,58 @@
+using System.Net.WebSockets;
+using System.Security.Claims;
+using Maiordomus.Host.Agents;
+using Maiordomus.Host.Security;
+using Microsoft.AspNetCore.Authorization;
+
+namespace Maiordomus.Host.Endpoints.Agent;
+
+public static class AgentWebSocketEndpoint
+{
+    /// <summary>
+    /// Personal access token only: the agent is a program on the user's machine, and a browser session
+    /// must never be able to impersonate it (and receive the user's prompts).
+    /// </summary>
+    private static readonly AuthorizeAttribute TokenOnly = new() { AuthenticationSchemes = AuthSchemes.Token };
+
+    public static RouteGroupBuilder MapAgentWebSocket(this RouteGroupBuilder api)
+    {
+        api.MapGet("/agent/ws", async Task<IResult> (HttpContext context, ClaimsPrincipal user, AgentHub hub, IHostApplicationLifetime lifetime) =>
+            {
+                if (!context.WebSockets.IsWebSocketRequest)
+                {
+                    return TypedResults.BadRequest();
+                }
+
+                var userId = user.GetUserId();
+                using var webSocket = await context.WebSockets.AcceptWebSocketAsync();
+                using var socket = new WebSocketAgentSocket(webSocket);
+                using var stop = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, lifetime.ApplicationStopping);
+
+                await hub.ConnectAsync(userId, socket, stop.Token);
+                try
+                {
+                    await foreach (var frame in socket.ReceiveAsync(stop.Token))
+                    {
+                        await hub.HandleFrameAsync(userId, socket, frame, stop.Token);
+                    }
+
+                    if (webSocket.State == WebSocketState.CloseReceived)
+                    {
+                        await webSocket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "Bye", stop.Token);
+                    }
+                }
+                catch (Exception ex) when (ex is WebSocketException or OperationCanceledException)
+                {
+                    // Abrupt disconnect or shutdown: the agent reconnects and pending prompts are re-sent.
+                }
+                finally
+                {
+                    await hub.DisconnectAsync(userId, socket);
+                }
+
+                return TypedResults.Empty;
+            })
+            .RequireAuthorization(TokenOnly);
+        return api;
+    }
+}

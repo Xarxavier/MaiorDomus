@@ -1,0 +1,63 @@
+using Maiordomus.Application.Common.Db;
+using Maiordomus.Application.Common.Entities;
+using Maiordomus.Application.Features.Telegram.GetTelegramChat;
+using Maiordomus.Application.Tests.Support;
+using Maiordomus.Infrastructure.Telegram;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace Maiordomus.Application.Tests.Features.Telegram;
+
+public class TelegramChannelTests
+{
+    private static readonly Guid Ana = Guid.NewGuid();
+    private static readonly Guid Bob = Guid.NewGuid();
+
+    private readonly TestDb _db = new();
+    private readonly TelegramUpdateHandlerTests.FakeTelegramApi _telegram = new();
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private TelegramChatChannel Channel() => new(_telegram, NullLogger<TelegramChatChannel>.Instance);
+
+    [Fact]
+    public async Task Sends_long_replies_in_chunks_to_the_chat()
+    {
+        var text = new string('x', TelegramText.MaxLength + 1);
+
+        var sent = await Channel().SendAsync("100", text, Ct);
+
+        Assert.True(sent);
+        Assert.Equal("telegram", Channel().Name);
+        Assert.Equal([(100L, new string('x', TelegramText.MaxLength)), (100L, "x")], _telegram.Sent);
+    }
+
+    [Fact]
+    public async Task A_chat_id_that_is_not_a_Telegram_id_is_refused()
+    {
+        Assert.False(await Channel().SendAsync("not-a-chat", "hi", Ct));
+        Assert.Empty(_telegram.Sent);
+    }
+
+    [Fact]
+    public async Task The_notifier_pushes_to_the_linked_chat_and_reports_unlinked_users()
+    {
+        await _db.AddAsync(new TelegramLink { UserId = Ana, ChatId = 100, LinkedAt = TestClock.DefaultStart });
+        var services = new ServiceCollection()
+            .AddScoped<IMaiordomusDb>(_ => _db.New())
+            .AddScoped<IGetTelegramChatHandler, GetTelegramChatHandler>()
+            .BuildServiceProvider();
+        var notifier = new TelegramUserNotifier(services.GetRequiredService<IServiceScopeFactory>(), Channel());
+
+        Assert.True(await notifier.NotifyAsync(Ana, "reminder", Ct));
+        Assert.False(await notifier.NotifyAsync(Bob, "reminder", Ct));
+
+        Assert.Equal([(100L, "reminder")], _telegram.Sent);
+    }
+
+    [Fact]
+    public async Task Without_a_bot_token_nobody_can_be_notified()
+    {
+        Assert.False(await new DisabledUserNotifier().NotifyAsync(Ana, "reminder", Ct));
+    }
+}
