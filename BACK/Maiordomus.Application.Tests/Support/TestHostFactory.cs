@@ -1,0 +1,70 @@
+using Maiordomus.Application.Common.Db;
+using Maiordomus.Infrastructure.EntityFramework.Postgres;
+using Maiordomus.Infrastructure.EntityFramework.Postgres.Migrations;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace Maiordomus.Application.Tests.Support;
+
+/// <summary>
+/// Hosts the real Host project in memory. DbUp is replaced by a no-op and IMaiordomusDb by an EF
+/// in-memory database private to this factory. Settings go in through UseSetting, which is visible
+/// to Program.cs while it registers services.
+/// </summary>
+public sealed class TestHostFactory : WebApplicationFactory<Program>
+{
+    public const string FakeConnectionString = "Host=nowhere;Database=x;Username=u;Password=p";
+
+    private readonly DbContextOptions<MaiordomusDbContext> _dbOptions =
+        InMemoryDb.Options(Guid.NewGuid().ToString(), new InMemoryDatabaseRoot());
+
+    public Dictionary<string, string?> Settings { get; } = new()
+    {
+        ["ConnectionStrings:Maiordomus"] = FakeConnectionString
+    };
+
+    /// <summary>Hosting environment; "Testing" unless a test needs Development or Production behavior.</summary>
+    public string EnvironmentName { get; set; } = "Testing";
+
+    /// <summary>False simulates a database the host cannot reach.</summary>
+    public bool DatabaseReachable { get; set; } = true;
+
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+    {
+        builder.UseEnvironment(EnvironmentName);
+        foreach (var (key, value) in Settings)
+        {
+            builder.UseSetting(key, value);
+        }
+
+        builder.ConfigureServices(services =>
+        {
+            services.RemoveAll<DataBaseInitializer>();
+            services.AddSingleton<DataBaseInitializer>(new NoopInitializer());
+            services.RemoveAll<IMaiordomusDb>();
+            services.AddScoped<IMaiordomusDb>(_ => DatabaseReachable
+                ? new MaiordomusDbContext(_dbOptions)
+                : new UnreachableDb(_dbOptions));
+        });
+    }
+
+    /// <summary>A context over this host's database, for arranging rows and asserting on them.</summary>
+    public MaiordomusDbContext Db() => new(_dbOptions);
+
+    private sealed class NoopInitializer() : DataBaseInitializer("unused", NullLogger<DataBaseInitializer>.Instance)
+    {
+        public override void Initialize()
+        {
+        }
+    }
+
+    private sealed class UnreachableDb(DbContextOptions<MaiordomusDbContext> options) : MaiordomusDbContext(options)
+    {
+        public override Task<bool> CanConnectAsync(CancellationToken ct) => Task.FromResult(false);
+    }
+}

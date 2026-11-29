@@ -448,3 +448,6 @@ whatsapp-session*/
 odd/
 .privacy-denylist
 .claude/settings.local.json
+
+## Frontend build output copied into the host by CI
+BACK/Maiordomus.Host/wwwroot/

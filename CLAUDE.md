@@ -66,4 +66,16 @@ The repository is public. Nothing that identifies a contributor's machine or inf
 
 ## Commands
 
-_None yet — add build, lint, full test run and single-test commands once the solution exists._
+Backend (run from `BACK/`; tests use Microsoft.Testing.Platform via `global.json`):
+
+```sh
+dotnet build                                            # warnings are errors
+dotnet test                                             # all tests
+dotnet test -- --filter-class "*HealthEndpointTests"    # one class
+dotnet test -- --filter-method "*Health_answers_503*"   # one test
+DB_PROVIDER=InMemory dotnet run --project Maiordomus.Host   # local run without Postgres (Development only), http://localhost:5180
+```
+
+Against Postgres, set `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` (or `dotnet user-secrets --project Maiordomus.Host set "ConnectionStrings:Maiordomus" "..."`). DbUp applies `Migrations/*.sql` at startup.
+
+Privacy audit of the whole tree: `bash scripts/privacy-check.sh --all`.

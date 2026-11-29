@@ -1,0 +1,79 @@
+using Maiordomus.Host;
+using Microsoft.Extensions.Configuration;
+using Npgsql;
+
+namespace Maiordomus.Application.Tests.Host;
+
+public class ConfigHandlerTests
+{
+    private static IConfiguration Apply(Dictionary<string, string?> environment, Dictionary<string, string?>? existing = null)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(existing ?? []).Build();
+        configuration.AddMaiordomusEnvironmentVariables(name => environment.GetValueOrDefault(name));
+        return configuration;
+    }
+
+    [Fact]
+    public void Composes_the_connection_string_from_DB_variables()
+    {
+        var configuration = Apply(new()
+        {
+            ["DB_HOST"] = "db.local",
+            ["DB_PORT"] = "5433",
+            ["DB_NAME"] = "maiordomus",
+            ["DB_USER"] = "app",
+            ["DB_PASSWORD"] = "p;a=ss"
+        });
+
+        var parsed = new NpgsqlConnectionStringBuilder(configuration[ConfigHandler.ConnectionStringKey]);
+
+        Assert.Equal("db.local", parsed.Host);
+        Assert.Equal(5433, parsed.Port);
+        Assert.Equal("maiordomus", parsed.Database);
+        Assert.Equal("app", parsed.Username);
+        // Quoted by the builder: separators inside the password cannot break the string.
+        Assert.Equal("p;a=ss", parsed.Password);
+    }
+
+    [Fact]
+    public void Keeps_the_existing_connection_string_when_DB_HOST_is_unset()
+    {
+        var configuration = Apply([], new() { [ConfigHandler.ConnectionStringKey] = "Host=from-secrets" });
+
+        Assert.Equal("Host=from-secrets", configuration[ConfigHandler.ConnectionStringKey]);
+    }
+
+    [Fact]
+    public void Maps_DB_PROVIDER_onto_its_key()
+    {
+        var configuration = Apply(new() { ["DB_PROVIDER"] = "InMemory" });
+
+        Assert.Equal("InMemory", configuration[ConfigHandler.DatabaseProviderKey]);
+    }
+
+    [Theory]
+    [InlineData(null, true, false)]
+    [InlineData("", false, false)]
+    [InlineData("Postgres", false, false)]
+    [InlineData("inmemory", true, true)]
+    public void Resolves_the_database_provider(string? provider, bool isDevelopment, bool expected)
+    {
+        Assert.Equal(expected, ConfigHandler.UseInMemoryDatabase(provider, isDevelopment));
+    }
+
+    [Fact]
+    public void Refuses_InMemory_outside_Development()
+    {
+        var error = Assert.Throws<InvalidOperationException>(() => ConfigHandler.UseInMemoryDatabase("InMemory", false));
+
+        Assert.Contains("Development only", error.Message);
+    }
+
+    [Fact]
+    public void Refuses_an_unknown_provider()
+    {
+        var error = Assert.Throws<InvalidOperationException>(() => ConfigHandler.UseInMemoryDatabase("Oracle", true));
+
+        Assert.Contains("unknown", error.Message);
+    }
+}

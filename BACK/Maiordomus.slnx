@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="Maiordomus.Application.Tests/Maiordomus.Application.Tests.csproj" />
+  <Project Path="Maiordomus.Application/Maiordomus.Application.csproj" />
+  <Project Path="Maiordomus.Host/Maiordomus.Host.csproj" />
+  <Project Path="Maiordomus.Infrastructure.EntityFramework.Postgres/Maiordomus.Infrastructure.EntityFramework.Postgres.csproj" />
+</Solution>

@@ -9,6 +9,19 @@ Open-source personal assistant that lets you drive **your own** Claude Code from
 - **Server** — a multi-tenant web app (.NET + Astro + PostgreSQL) that stores each user's data, serves the landing page and user panel, exposes `/api` and an MCP endpoint, and runs the Telegram bot. It never runs Claude and never sees Claude credentials.
 - **Agent** — a small worker you run on your own machine. It connects out to the server, receives your messages and runs them through your locally installed, logged-in Claude Code.
 
+## Development
+
+Requirements: .NET SDK 10, Node 24 (frontend, coming), PostgreSQL (optional for local runs).
+
+```sh
+cd BACK
+dotnet test
+DB_PROVIDER=InMemory dotnet run --project Maiordomus.Host
+# http://localhost:5180/health/live  -> ok
+```
+
+To run against PostgreSQL, create an empty database and set `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER` and `DB_PASSWORD`. The schema is created and migrated automatically at startup. Health endpoints: `/health/live` (process up) and `/health` (database reachable, `503` otherwise).
+
 ## Contributing
 
 This repository is public. Before your first commit, enable the privacy hooks:

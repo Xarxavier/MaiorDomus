@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <OutputType>Exe</OutputType>
+        <IsPackable>false</IsPackable>
+        <RootNamespace>Maiordomus.Application.Tests</RootNamespace>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="xunit.v3" Version="4.0.2" />
+        <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" Version="10.0.13" />
+        <PackageReference Include="Microsoft.EntityFrameworkCore.InMemory" Version="10.0.13" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <Using Include="Xunit" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\Maiordomus.Application\Maiordomus.Application.csproj" />
+        <ProjectReference Include="..\Maiordomus.Infrastructure.EntityFramework.Postgres\Maiordomus.Infrastructure.EntityFramework.Postgres.csproj" />
+        <ProjectReference Include="..\Maiordomus.Host\Maiordomus.Host.csproj" />
+    </ItemGroup>
+
+</Project>

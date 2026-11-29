@@ -1,0 +1,60 @@
+using Maiordomus.Application;
+using Maiordomus.Host;
+using Maiordomus.Host.Endpoints;
+using Maiordomus.Host.Persistence;
+using Maiordomus.Host.Serialization;
+using Maiordomus.Host.StaticSite;
+using Maiordomus.Infrastructure.EntityFramework.Postgres;
+using Microsoft.AspNetCore.HttpOverrides;
+
+var builder = WebApplication.CreateBuilder(args);
+
+// Must run before any configuration value is read below.
+builder.Configuration.AddMaiordomusEnvironmentVariables();
+
+// One JSON contract for the whole API: camelCase, string enums.
+builder.Services.ConfigureHttpJsonOptions(options => JsonSetup.Configure(options.SerializerOptions));
+
+// Binding failures must reach the exception handler; by default they only throw in Development.
+builder.Services.Configure<RouteHandlerOptions>(options => options.ThrowOnBadRequest = true);
+
+var inMemoryDatabase = ConfigHandler.UseInMemoryDatabase(
+    builder.Configuration[ConfigHandler.DatabaseProviderKey], builder.Environment.IsDevelopment());
+
+builder.Services.AddMaiordomusApplication();
+if (inMemoryDatabase)
+{
+    builder.Services.AddMaiordomusInMemoryPersistence();
+}
+else
+{
+    builder.Services.AddMaiordomusPersistence(builder.Configuration);
+}
+
+// A reverse proxy on the same host terminates TLS; loopback is trusted by default.
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto);
+
+var app = builder.Build();
+
+// Fails startup when the schema cannot be applied, instead of serving requests that all fail later.
+if (inMemoryDatabase)
+{
+    app.Logger.LogWarning("DB_PROVIDER=InMemory: data lives in this process only");
+}
+else
+{
+    app.MigrateDatabase();
+}
+
+app.UseForwardedHeaders();
+app.UseMaiordomusStaticSite();
+app.UseRouting();
+
+app.MapApiEndpoints();
+app.MapMaiordomusSiteFallback();
+
+app.Run();
+
+// Exposed so the test project can host the app through WebApplicationFactory<Program>.
+public partial class Program;
