@@ -8,7 +8,7 @@ Generic templates for running the server on a Linux VPS with systemd, nginx and 
 | `env.example` | `/etc/maiordomus/env` (root, mode 600) |
 | `nginx-site.conf.example` | `/etc/nginx/sites-available/<your domain>` |
 | `deploy.sh.example` | `/opt/maiordomus/deploy.sh` (root) |
-| `azure-pipelines.example.yml` | your CI definition (any CI works: build FRONT, copy `dist` into `BACK/Maiordomus.Host/wwwroot`, test, publish) |
+| `../azure-pipelines.yml` | CI for Azure Pipelines (any CI works: build FRONT, copy `dist` into `BACK/Maiordomus.Host/wwwroot`, test, publish) |
 
 ## One-time setup
 

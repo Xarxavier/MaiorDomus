@@ -1,14 +1,13 @@
 # Example CI for Azure Pipelines: builds the Astro site into the .NET host, runs the tests and
 # publishes the "web" artifact. A release then unzips it on the server and runs deploy.sh.
-# Copy into your own pipeline definition; set the agent pool name in your organization.
+# No pool here on purpose: the pipeline definition's default agent pool is used, so no
+# organization-specific name lives in this public repository.
 
 trigger:
   branches:
     include: [main]
 pr: none
 
-pool:
-  name: $(AgentPool)
 
 steps:
   - checkout: self
