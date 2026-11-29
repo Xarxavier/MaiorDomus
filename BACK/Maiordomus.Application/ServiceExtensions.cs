@@ -5,6 +5,9 @@ using Maiordomus.Application.Features.Invitations;
 using Maiordomus.Application.Features.Telegram;
 using Maiordomus.Application.Features.Memory;
 using Maiordomus.Application.Features.Tokens;
+using Maiordomus.Application.Features.Notes;
+using Maiordomus.Application.Features.Reminders;
+using Maiordomus.Application.Features.Finance;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Maiordomus.Application;
@@ -22,6 +25,9 @@ public static class ServiceExtensions
         services.AddConversationsFeature();
         services.AddTelegramFeature();
         services.AddMemoryFeature();
+        services.AddNotesFeature();
+        services.AddRemindersFeature();
+        services.AddFinanceFeature();
         return services;
     }
 }

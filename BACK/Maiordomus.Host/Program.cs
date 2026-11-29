@@ -5,6 +5,7 @@ using Maiordomus.Host.Agents;
 using Maiordomus.Host.Endpoints;
 using Maiordomus.Host.Mcp;
 using Maiordomus.Host.Persistence;
+using Maiordomus.Host.Reminders;
 using Maiordomus.Host.Security;
 using Maiordomus.Infrastructure.Email;
 using Maiordomus.Host.Serialization;
@@ -47,6 +48,12 @@ else
 // A reverse proxy on the same host terminates TLS; loopback is trusted by default.
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
     options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto);
+
+// MCP tools read the caller from the current request.
+builder.Services.AddHttpContextAccessor();
+
+// Keep last among service registrations: the logging notifier is only a fallback for a missing channel adapter.
+builder.Services.AddMaiordomusReminderDispatch();
 
 var app = builder.Build();
 

@@ -1,6 +1,7 @@
 using Maiordomus.Application.Common.Abstractions;
 using Maiordomus.Application.Common.Db;
 using Maiordomus.Infrastructure.EntityFramework.Postgres.Search;
+using Maiordomus.Host.Reminders;
 using Maiordomus.Infrastructure.Email;
 using Maiordomus.Infrastructure.Telegram;
 using Maiordomus.Infrastructure.EntityFramework.Postgres;
@@ -62,6 +63,11 @@ public sealed class TestHostFactory : WebApplicationFactory<Program>
             // Tests never talk to the real Bot API, even when a test configures a bot token.
             foreach (var worker in services.Where(d => d.ServiceType == typeof(IHostedService)
                          && (d.ImplementationType == typeof(EmailOutboxWorker) || d.ImplementationType == typeof(TelegramPollingService))).ToList())
+            {
+                services.Remove(worker);
+            }
+            // Reminders are dispatched by tests calling the handler, never by a background tick.
+            foreach (var worker in services.Where(d => d.ServiceType == typeof(IHostedService) && d.ImplementationType == typeof(ReminderDispatchWorker)).ToList())
             {
                 services.Remove(worker);
             }
