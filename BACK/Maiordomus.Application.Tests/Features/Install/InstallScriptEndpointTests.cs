@@ -21,6 +21,17 @@ public class InstallScriptEndpointTests
     }
 
     [Fact]
+    public async Task Keeps_the_user_path_an_array_at_every_call_site()
+    {
+        // A one-entry PATH (the Windows default) is unrolled to a plain string by PowerShell unless the
+        // call is wrapped in @(): the installer then glued paths without ';' and uninstall threw on .Count.
+        var (_, body) = await GetScriptAsync();
+
+        Assert.DoesNotMatch(@"\$entries\s*=\s*Get-UserPathEntries", body);
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(body, @"\$entries\s*=\s*@\(Get-UserPathEntries\)").Count);
+    }
+
+    [Fact]
     public async Task Serves_the_script_as_uncached_utf8_text()
     {
         var (response, body) = await GetScriptAsync();

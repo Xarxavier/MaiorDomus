@@ -237,7 +237,8 @@ param(
             Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
         }
 
-        $entries = Get-UserPathEntries
+        # @() keeps a one-entry PATH an array: PowerShell unrolls single-element arrays returned by functions.
+        $entries = @(Get-UserPathEntries)
         if (-not ($entries | Where-Object { Test-SamePath $_ $InstallDir })) {
             Set-UserPathEntries ($entries + $InstallDir)
             Write-Note 'Added to your user PATH (open a new terminal to use maiordomus-agent)'
@@ -327,7 +328,8 @@ param(
             Write-Note 'Removed the logon entry'
         }
 
-        $entries = Get-UserPathEntries
+        # @() keeps a one-entry PATH an array: PowerShell unrolls single-element arrays returned by functions.
+        $entries = @(Get-UserPathEntries)
         $kept = @($entries | Where-Object { -not (Test-SamePath $_ $InstallDir) })
         if ($kept.Count -ne $entries.Count) {
             Set-UserPathEntries $kept
