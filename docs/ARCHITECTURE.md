@@ -42,7 +42,7 @@ Endpoints requiring a user accept either scheme unless stated.
 | POST | `/api/auth/logout` | — | `204`, clears the cookie. |
 | GET | `/api/me` | — | `200 Me` or `401`. |
 
-`Me = { "id", "email", "displayName"?, "telegramLinked": bool, "createdAt" }`
+`Me = { "id", "email", "displayName"?, "isAdmin": bool, "telegramLinked": bool, "createdAt" }`
 
 Codes: 6 digits, valid 10 minutes, single use, stored hashed; a new request retires older live codes for that address. Emails are queued in an outbox table and sent by a background worker over SMTP (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`). With no SMTP configured in Development, the code is written to the log instead.
 
@@ -53,7 +53,7 @@ The first admin is the address in `ADMIN_EMAIL`; it can always request a code (b
 | Method | Route | Body | Result |
 |---|---|---|---|
 | POST | `/api/admin/invitations` | `{ "email"?, "note"? }` | `200 { "code", "expiresAt" }` (admin only). |
-| GET | `/api/admin/invitations` | — | list (admin only). |
+| GET | `/api/admin/invitations` | — | `200 [{ "code", "email"?, "note"?, "createdAt", "expiresAt", "usedAt"? }]`, newest first (admin only). |
 
 ### Personal access tokens
 
@@ -139,9 +139,12 @@ Streamable HTTP MCP endpoint (official C# SDK), authenticated with the personal 
 
 - Config file `maiordomus-agent.json` in the user's config directory (path printed by `maiordomus-agent config path`): `serverUrl`, `token`, `claudePath` (default `claude`), `workingDirectory`, `model`?.
 - Commands: `maiordomus-agent run` (connect and serve), `maiordomus-agent config set <key> <value>`, `maiordomus-agent mcp-hooks` (stdio MCP server exposing local hooks), `maiordomus-agent doctor`.
-- For each `prompt` it runs the Claude Code CLI headless:
-  `claude -p <text> --output-format json [--resume <sessionId>] --mcp-config <generated file> --allowedTools <list> [--model <model>]`
-  where the generated MCP config declares the remote server (`<serverUrl>/api/mcp`, bearer token) and the local `hooks` stdio server, and `--allowedTools` lists only `mcp__maiordomus__*` and `mcp__hooks__*` tools. It parses `result` and `session_id` from the JSON output.
+- For each `prompt` it runs the Claude Code CLI headless (arguments as a list, never a shell string):
+  `claude -p --output-format json [--resume <sessionId>] --mcp-config <generated file> --strict-mcp-config --permission-mode dontAsk --allowedTools mcp__maiordomus__* mcp__hooks__* [--model <model>] -- <text>`
+  - The generated MCP config declares the remote server (`<serverUrl>/api/mcp`, bearer token) and the local `hooks` stdio server; `--strict-mcp-config` ignores any other MCP server the user has configured.
+  - `--allowedTools` only pre-approves tools; `--permission-mode dontAsk` is what denies everything else (Bash, edits). Read-only built-in tools stay available inside `workingDirectory`, so point it at a dedicated empty folder.
+  - The prompt goes last, after `--`, because `--mcp-config` and `--allowedTools` take a variable number of values and chat text starting with `-` must never be parsed as a flag.
+  - It parses `result`, `is_error` and `session_id` from the JSON output; raw Claude output never reaches the server on errors.
 - **Hooks are local by design**: defined in `hooks.json` next to the agent config (`name`, `description`, `command`, `args` schema, `timeoutSeconds`), executed only by the agent, never configured from the server — a compromised server cannot make an agent run arbitrary commands.
 - Reconnects with exponential backoff (1 s → 60 s) and answers `ping`.
 

@@ -1,0 +1,88 @@
+using Maiordomus.Agent.Protocol;
+
+namespace Maiordomus.Agent.Tests.Protocol;
+
+public class FrameSerializerTests
+{
+    [Fact]
+    public void Hello_serializes_exactly_as_the_contract()
+    {
+        var json = FrameSerializer.Serialize(new HelloFrame("0.1.0", "2.1.0"));
+
+        Assert.Equal("""{"type":"hello","agentVersion":"0.1.0","claudeVersion":"2.1.0"}""", json);
+    }
+
+    [Fact]
+    public void Reply_serializes_exactly_as_the_contract()
+    {
+        var json = FrameSerializer.Serialize(new ReplyFrame("p-1", "hi there", "s-1"));
+
+        Assert.Equal("""{"type":"reply","id":"p-1","text":"hi there","sessionId":"s-1"}""", json);
+    }
+
+    [Fact]
+    public void Error_serializes_exactly_as_the_contract()
+    {
+        var json = FrameSerializer.Serialize(new ErrorFrame("p-1", ErrorFrame.ClaudeFailed));
+
+        Assert.Equal("""{"type":"error","id":"p-1","message":"msnAgentClaudeFailed"}""", json);
+    }
+
+    [Fact]
+    public void Pong_serializes_exactly_as_the_contract()
+    {
+        Assert.Equal("""{"type":"pong"}""", FrameSerializer.Serialize(new PongFrame()));
+    }
+
+    [Fact]
+    public void Non_ascii_text_is_not_escaped()
+    {
+        var json = FrameSerializer.Serialize(new ReplyFrame("p-1", "café <ok>", "s-1"));
+
+        Assert.Equal("""{"type":"reply","id":"p-1","text":"café <ok>","sessionId":"s-1"}""", json);
+    }
+
+    [Fact]
+    public void Prompt_with_session_deserializes()
+    {
+        var frame = FrameSerializer.Deserialize(
+            """{ "type": "prompt", "id": "p-1", "conversationId": "c-1", "text": "hello", "sessionId": "s-1" }""");
+
+        Assert.Equal(new PromptFrame("p-1", "c-1", "hello", "s-1"), frame);
+    }
+
+    [Fact]
+    public void Prompt_with_null_session_deserializes_to_null_session()
+    {
+        var frame = FrameSerializer.Deserialize(
+            """{"type":"prompt","id":"p-1","conversationId":"c-1","text":"hello","sessionId":null}""");
+
+        Assert.Equal(new PromptFrame("p-1", "c-1", "hello", null), frame);
+    }
+
+    [Fact]
+    public void Type_does_not_need_to_be_the_first_property()
+    {
+        var frame = FrameSerializer.Deserialize("""{"conversationId":"c-1","type":"reset"}""");
+
+        Assert.Equal(new ResetFrame("c-1"), frame);
+    }
+
+    [Fact]
+    public void Ping_deserializes()
+    {
+        Assert.Equal(new PingFrame(), FrameSerializer.Deserialize("""{"type":"ping"}"""));
+    }
+
+    [Theory]
+    [InlineData("""{"type":"unknown"}""")]
+    [InlineData("""{"id":"x"}""")]
+    [InlineData("not json")]
+    [InlineData("""{"type":"prompt","id":"p-1"}""")]
+    [InlineData("""{"type":"reset"}""")]
+    [InlineData("[]")]
+    public void Unknown_or_malformed_frames_deserialize_to_null(string json)
+    {
+        Assert.Null(FrameSerializer.Deserialize(json));
+    }
+}

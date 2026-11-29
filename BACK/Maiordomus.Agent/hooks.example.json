@@ -1,0 +1,21 @@
+{
+  "hooks": [
+    {
+      "name": "echo_text",
+      "description": "Echo a piece of text back. Useful to check that local hooks work.",
+      "command": "echo",
+      "args": ["{text}"],
+      "parameters": {
+        "text": "Text to echo back."
+      },
+      "timeoutSeconds": 5
+    },
+    {
+      "name": "dotnet_info",
+      "description": "Show the installed .NET SDK versions on this machine.",
+      "command": "dotnet",
+      "args": ["--list-sdks"],
+      "timeoutSeconds": 15
+    }
+  ]
+}

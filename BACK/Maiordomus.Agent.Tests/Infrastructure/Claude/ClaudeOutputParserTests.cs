@@ -1,0 +1,64 @@
+using Maiordomus.Agent.Application;
+using Maiordomus.Agent.Infrastructure.Claude;
+
+namespace Maiordomus.Agent.Tests.Infrastructure.Claude;
+
+public class ClaudeOutputParserTests
+{
+    [Fact]
+    public void Success_output_yields_result_and_session()
+    {
+        const string stdout = """
+            {"type":"result","subtype":"success","is_error":false,"duration_ms":1200,"result":"Hello!","session_id":"abc-123","total_cost_usd":0.01}
+            """;
+
+        Assert.Equal(ClaudeRunResult.Success("Hello!", "abc-123"), ClaudeOutputParser.Parse(stdout));
+    }
+
+    [Fact]
+    public void Leading_noise_lines_before_the_json_are_tolerated()
+    {
+        const string stdout = "some warning\n{\"type\":\"result\",\"is_error\":false,\"result\":\"ok\",\"session_id\":\"s\"}\n";
+
+        Assert.Equal(ClaudeRunResult.Success("ok", "s"), ClaudeOutputParser.Parse(stdout));
+    }
+
+    [Fact]
+    public void Pretty_printed_output_is_accepted()
+    {
+        const string stdout = "{\n  \"type\": \"result\",\n  \"is_error\": false,\n  \"result\": \"ok\",\n  \"session_id\": \"s\"\n}\n";
+
+        Assert.Equal(ClaudeRunResult.Success("ok", "s"), ClaudeOutputParser.Parse(stdout));
+    }
+
+    [Fact]
+    public void Is_error_output_is_a_failure()
+    {
+        const string stdout = """{"type":"result","subtype":"error_during_execution","is_error":true,"result":"boom","session_id":"abc"}""";
+
+        var result = ClaudeOutputParser.Parse(stdout);
+
+        Assert.Equal(ClaudeRunStatus.Failed, result.Status);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("not json at all")]
+    [InlineData("""{"type":"result","is_error":false,"session_id":"s"}""")]
+    [InlineData("""{"type":"result","is_error":false,"result":"ok"}""")]
+    [InlineData("""{"type":"result","is_error":false,"result":42,"session_id":"s"}""")]
+    [InlineData("[1,2]")]
+    public void Malformed_output_is_a_failure(string stdout)
+    {
+        Assert.Equal(ClaudeRunStatus.Failed, ClaudeOutputParser.Parse(stdout).Status);
+    }
+
+    [Theory]
+    [InlineData("2.1.332 (Claude Code)", "2.1.332")]
+    [InlineData("2.0.1\n", "2.0.1")]
+    [InlineData("", "unknown")]
+    public void Version_output_is_reduced_to_the_version_number(string output, string expected)
+    {
+        Assert.Equal(expected, ClaudeOutputParser.ParseVersion(output));
+    }
+}

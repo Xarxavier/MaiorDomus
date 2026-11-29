@@ -1,0 +1,126 @@
+using System.Diagnostics;
+using System.Text;
+
+namespace Maiordomus.Agent.Infrastructure;
+
+internal sealed record ProcessResult(int ExitCode, string StandardOutput, string StandardError, bool TimedOut);
+
+/// <summary>
+/// Starts a child process without a shell and captures its output. Shared by the Claude runner and
+/// the hooks server so both get the same guarantees: arguments go through
+/// <see cref="ProcessStartInfo.ArgumentList"/> and a timeout or cancellation kills the whole tree.
+/// </summary>
+internal static class ProcessRunner
+{
+    /// <summary>
+    /// <paramref name="timeout"/> produces <c>TimedOut = true</c>; cancelling <paramref name="ct"/> kills
+    /// the process and throws <see cref="OperationCanceledException"/>.
+    /// </summary>
+    public static async Task<ProcessResult> RunAsync(
+        string fileName,
+        IEnumerable<string> arguments,
+        string? workingDirectory,
+        TimeSpan? timeout,
+        CancellationToken ct,
+        int? maxCapturedChars = null)
+    {
+        var startInfo = new ProcessStartInfo(fileName)
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            RedirectStandardInput = true,
+            CreateNoWindow = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+        };
+        foreach (var argument in arguments)
+        {
+            startInfo.ArgumentList.Add(argument);
+        }
+
+        if (!string.IsNullOrWhiteSpace(workingDirectory))
+        {
+            startInfo.WorkingDirectory = workingDirectory;
+        }
+
+        using var process = new Process { StartInfo = startInfo };
+        var stdout = new BoundedBuffer(maxCapturedChars);
+        var stderr = new BoundedBuffer(maxCapturedChars);
+        process.OutputDataReceived += (_, e) => stdout.AppendLine(e.Data);
+        process.ErrorDataReceived += (_, e) => stderr.AppendLine(e.Data);
+
+        process.Start();
+        process.BeginOutputReadLine();
+        process.BeginErrorReadLine();
+        // Nothing is ever fed on stdin; closing it stops tools that would wait for input.
+        process.StandardInput.Close();
+
+        using var timeoutCts = timeout is { } t ? new CancellationTokenSource(t) : new CancellationTokenSource();
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
+        try
+        {
+            await process.WaitForExitAsync(linked.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            Kill(process);
+            if (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+
+            return new ProcessResult(-1, stdout.ToString(), stderr.ToString(), TimedOut: true);
+        }
+
+        // Flush the asynchronous readers before reading the buffers.
+        process.WaitForExit();
+        return new ProcessResult(process.ExitCode, stdout.ToString(), stderr.ToString(), TimedOut: false);
+    }
+
+    private static void Kill(Process process)
+    {
+        try
+        {
+            process.Kill(entireProcessTree: true);
+            process.WaitForExit(5000);
+        }
+        catch (InvalidOperationException)
+        {
+            // Already exited.
+        }
+    }
+
+    private sealed class BoundedBuffer(int? maxChars)
+    {
+        private readonly StringBuilder _builder = new();
+        private readonly Lock _gate = new();
+
+        public void AppendLine(string? line)
+        {
+            if (line is null)
+            {
+                return;
+            }
+
+            lock (_gate)
+            {
+                // Keep a little more than the limit so the caller can tell output was truncated.
+                if (maxChars is { } max && _builder.Length > max)
+                {
+                    return;
+                }
+
+                _builder.Append(line).Append('\n');
+            }
+        }
+
+        public override string ToString()
+        {
+            lock (_gate)
+            {
+                return _builder.ToString();
+            }
+        }
+    }
+}

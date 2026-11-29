@@ -1,0 +1,65 @@
+using Maiordomus.Agent.Application;
+using Maiordomus.Agent.Infrastructure.Claude;
+using Maiordomus.Agent.Infrastructure.Config;
+using Maiordomus.Agent.Infrastructure.Connection;
+using Maiordomus.Agent.Protocol;
+
+namespace Maiordomus.Agent.Cli;
+
+/// <summary>Connects to the server and serves prompts until cancelled, reconnecting with backoff.</summary>
+internal static class RunCommand
+{
+    public static async Task<int> RunAsync(AgentConfigStore store, CancellationToken ct)
+    {
+        var config = store.Load();
+        var missing = AgentConfigStore.MissingRequired(config);
+        if (missing.Count > 0)
+        {
+            Console.Error.WriteLine($"Config incomplete ({string.Join(", ", missing)}). Use: maiordomus-agent config set <key> <value>");
+            return 2;
+        }
+
+        var claudeVersion = await ClaudeCliRunner.GetVersionAsync(config.ClaudePath, ct) ?? "unknown";
+        var runner = new ClaudeCliRunner(config, store.Directory, HooksServerCommand.ForCurrentProcess());
+        var processor = new PromptProcessor(runner, TimeProvider.System, PromptProcessor.DefaultTimeout, ConsoleLog.Write);
+        var session = new AgentSession(processor);
+        var hello = new HelloFrame(AgentInfo.Version, claudeVersion);
+        var uri = AgentEndpoints.WebSocket(config.ServerUrl!);
+        var backoff = new ReconnectBackoff();
+
+        ConsoleLog.Write($"maiordomus-agent {AgentInfo.Version}, claude {claudeVersion}, server {uri}");
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                await using var connection = await WebSocketAgentConnection.ConnectAsync(uri, config.Token!, ConsoleLog.Write, ct);
+                ConsoleLog.Write("Connected.");
+                backoff.Reset();
+                await session.RunAsync(connection, hello, ct);
+                ConsoleLog.Write("Server closed the connection.");
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                ConsoleLog.Write($"Connection lost: {ex.Message}");
+            }
+
+            var delay = backoff.NextDelay();
+            ConsoleLog.Write($"Reconnecting in {delay.TotalSeconds:0.0} s.");
+            try
+            {
+                await Task.Delay(delay, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+        }
+
+        ConsoleLog.Write("Stopped.");
+        return 0;
+    }
+}
