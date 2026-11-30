@@ -1,7 +1,9 @@
 using Maiordomus.Application.Features.Telegram.CreateLinkCode;
 using Maiordomus.Application.Features.Telegram.GetTelegramChat;
+using Maiordomus.Application.Features.Telegram.GetTelegramTopics;
 using Maiordomus.Application.Features.Telegram.LinkTelegramChat;
 using Maiordomus.Application.Features.Telegram.ResolveTelegramChat;
+using Maiordomus.Application.Features.Telegram.SaveTelegramTopic;
 using Maiordomus.Application.Features.Telegram.SetDashboardMessage;
 using Maiordomus.Application.Features.Telegram.UnlinkTelegram;
 using Microsoft.Extensions.DependencyInjection;
@@ -18,6 +20,8 @@ public static class ServiceExtensions
         services.AddScoped<IGetTelegramChatHandler, GetTelegramChatHandler>();
         services.AddScoped<IUnlinkTelegramHandler, UnlinkTelegramHandler>();
         services.AddScoped<ISetDashboardMessageHandler, SetDashboardMessageHandler>();
+        services.AddScoped<IGetTelegramTopicsHandler, GetTelegramTopicsHandler>();
+        services.AddScoped<ISaveTelegramTopicHandler, SaveTelegramTopicHandler>();
         return services;
     }
 }
