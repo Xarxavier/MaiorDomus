@@ -131,8 +131,69 @@ internal sealed partial class GitProjectResolver(TimeProvider time, TimeSpan? tt
             path = path[..^4].TrimEnd('/');
         }
 
-        var project = (host + "/" + path).ToLowerInvariant();
+        var segments = PathSegments(path);
+        if (segments is null)
+        {
+            return null;
+        }
+
+        var project = Canonical(host.ToLowerInvariant(), segments);
         return project.Length <= MaxProjectLength && ProjectPattern().IsMatch(project) ? project : null;
+    }
+
+    /// <summary>
+    /// Path segments decoded (<c>%20</c> and literal spaces alike), lowercased, and with every character outside
+    /// the project pattern turned into <c>-</c>, so <c>My%20Project</c> and <c>My Project</c> both read <c>my-project</c>.
+    /// A query, a fragment or a control character is not a repository path: null.
+    /// </summary>
+    private static string[]? PathSegments(string path)
+    {
+        if (path.IndexOfAny(['?', '#']) >= 0)
+        {
+            return null;
+        }
+
+        string decoded;
+        try
+        {
+            decoded = Uri.UnescapeDataString(path);
+        }
+        catch (UriFormatException)
+        {
+            decoded = path;
+        }
+
+        if (decoded.Any(char.IsControl))
+        {
+            return null;
+        }
+
+        return [.. decoded.ToLowerInvariant().Split('/').Select(segment => string.Concat(segment.Select(c =>
+            c is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '.' or '_' or '~' or '-' ? c : '-')))];
+    }
+
+    /// <summary>
+    /// Azure DevOps serves one repository under several URLs (https on dev.azure.com, ssh with a <c>v3</c> prefix,
+    /// the older <c>&lt;org&gt;.visualstudio.com</c>); they all become <c>dev.azure.com/org/project/_git/repo</c>.
+    /// </summary>
+    private static string Canonical(string host, string[] segments)
+    {
+        if (host is "ssh.dev.azure.com" or "vs-ssh.visualstudio.com" && segments is ["v3", var sshOrg, var sshProject, var sshRepo])
+        {
+            return $"dev.azure.com/{sshOrg}/{sshProject}/_git/{sshRepo}";
+        }
+
+        if (host.EndsWith(".visualstudio.com", StringComparison.Ordinal) && host != "vs-ssh.visualstudio.com")
+        {
+            var org = host[..^".visualstudio.com".Length];
+            var rest = segments is ["defaultcollection", .. var tail] ? tail : segments;
+            if (rest is [var project, "_git", var repo])
+            {
+                return $"dev.azure.com/{org}/{project}/_git/{repo}";
+            }
+        }
+
+        return host + "/" + string.Join('/', segments);
     }
 
     private static string? Resolve(string cwd)

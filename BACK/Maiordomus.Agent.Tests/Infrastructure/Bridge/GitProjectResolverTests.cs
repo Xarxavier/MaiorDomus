@@ -60,6 +60,30 @@ public sealed class GitProjectResolverTests : IDisposable
     }
 
     [Theory]
+    [InlineData("https://dev.azure.com/Org/My%20Project/_git/My%20Repo")]
+    [InlineData("https://dev.azure.com/Org/My Project/_git/My Repo")]
+    [InlineData("ssh.dev.azure.com:v3/Org/My%20Project/My%20Repo")]
+    [InlineData("ssh://ssh.dev.azure.com:22/v3/Org/My%20Project/My%20Repo")]
+    [InlineData("vs-ssh.visualstudio.com:v3/Org/My%20Project/My%20Repo")]
+    [InlineData("https://org.visualstudio.com/My%20Project/_git/My%20Repo")]
+    [InlineData("https://org.visualstudio.com/DefaultCollection/My%20Project/_git/My%20Repo")]
+    public void Every_azure_devops_form_of_a_repository_with_spaces_is_the_same_project(string url)
+    {
+        Assert.Equal("dev.azure.com/org/my-project/_git/my-repo", GitProjectResolver.Normalize(url));
+    }
+
+    [Theory]
+    [InlineData("https://devops.example.com/DefaultCollection/ICON%20DEV/_git/SSO", "devops.example.com/defaultcollection/icon-dev/_git/sso")]
+    [InlineData("https://example.com/owner/repo%2Bplus", "example.com/owner/repo-plus")]
+    [InlineData("https://example.com/owner/re po", "example.com/owner/re-po")]
+    [InlineData("https://example.com/owner/rep%6F", "example.com/owner/repo")]
+    [InlineData("https://example.com/ownér/repo", "example.com/own-r/repo")]
+    public void Escaped_and_unusual_path_characters_become_dashes(string url, string expected)
+    {
+        Assert.Equal(expected, GitProjectResolver.Normalize(url));
+    }
+
+    [Theory]
     [InlineData("file:///srv/git/repo.git")]
     [InlineData("/srv/git/repo.git")]
     [InlineData("../repo")]
@@ -78,11 +102,10 @@ public sealed class GitProjectResolverTests : IDisposable
     [InlineData("https://example.com")]
     [InlineData("https://example.com/")]
     [InlineData("https://exa_mple.com/owner/repo")]
-    [InlineData("https://example.com/owner/re po")]
     [InlineData("https://example.com/owner/repo?x=1")]
-    [InlineData("https://example.com/owner/rep%6F")]
-    [InlineData("https://example.com/own\u00e9r/repo")]
+    [InlineData("https://example.com/owner/repo#main")]
     [InlineData("https://example.com/owner/\nrepo")]
+    [InlineData("https://example.com/owner/%0Arepo")]
     public void Urls_with_invalid_characters_or_no_path_have_no_project(string? url)
     {
         Assert.Null(GitProjectResolver.Normalize(url));
