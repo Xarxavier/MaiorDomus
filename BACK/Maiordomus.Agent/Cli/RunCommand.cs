@@ -45,7 +45,10 @@ internal static class RunCommand
         var machine = AgentConfigStore.MachineName(config);
         // Terminals that expose the bridge are served only once the server said Work is on (work_enabled, sent on
         // every connect), across reconnects, until the user turns Work off or puts the assistant to sleep.
-        await using var bridge = new BridgeManager(BridgeDiscovery.ResolveDirectory(), machine, BridgeDiscovery.IsProcessAlive, ConsoleLog.Write);
+        // Each tab also carries its project, the git remote of its folder, so the server can group chats per repository.
+        var projects = new GitProjectResolver(TimeProvider.System);
+        await using var bridge = new BridgeManager(
+            BridgeDiscovery.ResolveDirectory(), machine, BridgeDiscovery.IsProcessAlive, ConsoleLog.Write, projectOf: projects.ProjectOf);
         // Repositories the user confirms cloning from chat go under the local projects root only.
         var workspace = new WorkspaceCloner(AgentConfigStore.ProjectsRoot(config), config.CloneLayout, new GitProcessRunner(), ConsoleLog.Write);
         var session = new AgentSession(processor, bridge, workspace, workSwitch: bridge, log: ConsoleLog.Write);

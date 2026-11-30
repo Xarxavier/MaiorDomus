@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Maiordomus.Application.Common.Workspace;
 
@@ -10,7 +11,7 @@ namespace Maiordomus.Application.Common.Workspace;
 /// cut to these sizes before it is kept or shown; commands are checked before they leave the server.
 /// The agent applies the same rules on its side.
 /// </summary>
-public static class BridgeRules
+public static partial class BridgeRules
 {
     public const string DefaultMachine = "default";
     public const int MaxMachineNameLength = 64;
@@ -31,6 +32,9 @@ public static class BridgeRules
 
     public const int MaxUrlLength = 2048;
     public const int MaxRepoSegmentLength = 100;
+
+    /// <summary>A project key: the normalized git remote of a tab's folder.</summary>
+    public const int MaxProjectLength = 200;
 
     /// <summary>
     /// Error codes of the terminal plus the agent's own: no terminal owns the tab, it did not answer, the
@@ -53,6 +57,14 @@ public static class BridgeRules
 
     private static readonly SearchValues<char> MachineChars =
         SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-");
+
+    /// <summary>
+    /// A project key as the agent normalizes a git remote: lowercase <c>host/path</c>, no scheme, credentials,
+    /// port or <c>.git</c> suffix, e.g. <c>github.com/owner/repo</c>. Anything else is dropped, so a key never
+    /// carries a credential the agent failed to strip.
+    /// </summary>
+    public static bool IsValidProject(string? project) =>
+        project is { Length: > 0 and <= MaxProjectLength } && ProjectPattern().IsMatch(project);
 
     public static bool IsValidTabId(string? tabId) =>
         tabId is { Length: > 0 and <= MaxTabIdLength } && !tabId.AsSpan().ContainsAnyExcept(TabIdChars);
@@ -273,4 +285,7 @@ public static class BridgeRules
         var length = char.IsHighSurrogate(cleaned[max - 1]) ? max - 1 : max;
         return cleaned[..length];
     }
+
+    [GeneratedRegex(@"\A[a-z0-9.-]+(/[a-z0-9._~-]+)+\z", RegexOptions.CultureInvariant)]
+    private static partial Regex ProjectPattern();
 }

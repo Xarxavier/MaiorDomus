@@ -146,6 +146,11 @@ internal static class FrameSerializer
             node["cwd"] = tab.Cwd;
         }
 
+        if (tab.Project is not null)
+        {
+            node["project"] = tab.Project;
+        }
+
         return node;
     }
 

@@ -87,7 +87,8 @@ internal sealed record PongFrame : AgentFrame;
 /// One terminal tab as the agent forwards it. <see cref="Cwd"/> (cut to 1 024 characters) lets the user's
 /// own Claude find and open folders through the terminal tools; the session id stays on this machine.
 /// </summary>
-internal sealed record TerminalTab(string TabId, string Title, string State, bool Focused, bool Remote, string? Reason, string? Cwd = null);
+internal sealed record TerminalTab(
+    string TabId, string Title, string State, bool Focused, bool Remote, string? Reason, string? Cwd = null, string? Project = null);
 
 /// <summary>All tabs of every connected terminal; <see cref="Bridges"/> 0 means no terminal is reachable any more.</summary>
 internal sealed record BridgeTabsFrame(string Machine, int Bridges, IReadOnlyList<TerminalTab> Tabs) : AgentFrame;

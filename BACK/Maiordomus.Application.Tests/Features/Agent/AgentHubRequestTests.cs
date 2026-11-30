@@ -140,4 +140,38 @@ public class AgentHubRequestTests
 
         Assert.Equal("/srv/dev/api", tab.Cwd);
     }
+
+    [Theory]
+    [InlineData("github.com/owner/repo", "github.com/owner/repo")]
+    [InlineData("gitlab.example.com/group/sub/repo", "gitlab.example.com/group/sub/repo")]
+    [InlineData(null, null)]
+    [InlineData("user:token@example.com/owner/repo", null)]
+    [InlineData("GitHub.com/Owner/Repo", null)]
+    [InlineData("github.com", null)]
+    [InlineData("https://github.com/owner/repo", null)]
+    public async Task Tabs_keep_only_a_normalized_project_key(string? reported, string? kept)
+    {
+        var socket = await ConnectAsync(Ana, "desk", terminal: false);
+        await FrameAsync(Ana, socket, new
+        {
+            type = "bridge_tabs", bridges = 1,
+            tabs = new[] { new { tabId = "12-1", title = "api", cwd = "/srv/dev/api", project = reported, focused = true, claude = new { state = "idle" }, remote = true } },
+        });
+
+        Assert.Equal(kept, Assert.Single(Assert.Single(_hub.GetMachines(Ana)).Tabs).Project);
+    }
+
+    [Fact]
+    public async Task A_project_longer_than_the_limit_is_dropped()
+    {
+        var socket = await ConnectAsync(Ana, "desk", terminal: false);
+        var project = "github.com/" + new string('a', BridgeRules.MaxProjectLength);
+        await FrameAsync(Ana, socket, new
+        {
+            type = "bridge_tabs", bridges = 1,
+            tabs = new[] { new { tabId = "12-1", title = "api", project, focused = true, claude = new { state = "idle" }, remote = true } },
+        });
+
+        Assert.Null(Assert.Single(Assert.Single(_hub.GetMachines(Ana)).Tabs).Project);
+    }
 }

@@ -20,11 +20,13 @@ internal sealed class BridgeManager(
     Func<int, bool> isAlive,
     Action<string>? log = null,
     TimeSpan? requestTimeout = null,
-    TimeSpan? rescanInterval = null) : IBridgeCommands, IWorkSwitch, IAsyncDisposable
+    TimeSpan? rescanInterval = null,
+    Func<string, string?>? projectOf = null) : IBridgeCommands, IWorkSwitch, IAsyncDisposable
 {
     public static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(10);
     public static readonly TimeSpan DefaultRescanInterval = TimeSpan.FromSeconds(5);
 
+    private readonly Func<string, string?>? _projectOf = projectOf;
     private readonly TimeSpan _requestTimeout = requestTimeout ?? DefaultRequestTimeout;
     private readonly TimeSpan _rescanInterval = rescanInterval ?? DefaultRescanInterval;
     private readonly Lock _gate = new();
@@ -588,13 +590,28 @@ internal sealed class BridgeManager(
         try
         {
             IAgentConnection? server;
-            BridgeTabsFrame frame;
+            int bridges;
+            List<TerminalTab> tabs;
             lock (_gate)
             {
                 server = _server;
-                frame = new BridgeTabsFrame(machine, _clients.Count, MergedTabs());
-                if (server is null || (_lastPublished is null && frame.Bridges == 0) || (_lastPublished is { } last && Same(last, frame)))
+                if (server is null)
                 {
+                    return;
+                }
+
+                bridges = _clients.Count;
+                tabs = MergedTabs();
+            }
+
+            // Outside the lock: finding a tab's project may read its repository's git config.
+            var frame = new BridgeTabsFrame(machine, bridges, WithProjects(tabs));
+            lock (_gate)
+            {
+                if (!ReferenceEquals(server, _server) || (_lastPublished is null && frame.Bridges == 0)
+                    || (_lastPublished is { } last && Same(last, frame)))
+                {
+                    // A new server connection publishes its own list when it attaches.
                     return;
                 }
 
@@ -642,6 +659,30 @@ internal sealed class BridgeManager(
         catch (Exception ex)
         {
             log?.Invoke($"Could not send a terminal event to the server: {ex.Message}");
+        }
+    }
+
+    /// <summary>Each tab with the project (normalized git remote) of its working directory, when it has one.</summary>
+    private List<TerminalTab> WithProjects(List<TerminalTab> tabs)
+    {
+        if (_projectOf is null)
+        {
+            return tabs;
+        }
+
+        return [.. tabs.Select(tab => tab.Cwd is { } cwd && ProjectOf(cwd) is { } project ? tab with { Project = project } : tab)];
+    }
+
+    private string? ProjectOf(string cwd)
+    {
+        try
+        {
+            return _projectOf!(cwd);
+        }
+        catch (Exception ex)
+        {
+            TryLog($"Could not read the project of a terminal tab: {ex.Message}");
+            return null;
         }
     }
 

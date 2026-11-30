@@ -64,6 +64,27 @@ public sealed class BridgeManagerTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Each_published_tab_carries_the_project_of_its_cwd_and_a_tab_without_cwd_none()
+    {
+        var asked = new List<string>();
+        await using var manager = new BridgeManager(_dir, "desk", pid => _alive.Contains(pid), projectOf: cwd =>
+        {
+            asked.Add(cwd);
+            return cwd == "/work/api" ? "github.com/owner/api" : null;
+        });
+        var bridge = Bridge(FakeBridgeServer.Tab("1-1", "api"), new { tabId = "1-2", title = "bare", claude = new { state = "none" }, remote = true });
+        bridge.WriteDiscoveryFile(_dir, AlivePid);
+        await manager.AttachAsync(_server, Ct);
+
+        await manager.ScanAsync(Ct);
+
+        var tabs = await WaitForSentAsync<BridgeTabsFrame>(f => f.Tabs.Count == 2);
+        Assert.Equal("github.com/owner/api", tabs.Tabs[0].Project);
+        Assert.Equal(new TerminalTab("1-2", "bare", "none", false, true, null), tabs.Tabs[1]);
+        Assert.DoesNotContain(asked, string.IsNullOrEmpty);
+    }
+
+    [Fact]
     public async Task A_wrong_token_is_rejected_by_the_bridge_and_nothing_is_published()
     {
         var bridge = Bridge(FakeBridgeServer.Tab("1-1"));

@@ -16,8 +16,10 @@ public enum BridgeTabState
 /// One terminal tab as the server keeps it. <see cref="Cwd"/> is the tab's working directory on the
 /// user's machine (cut to <see cref="BridgeRules.MaxPathLength"/>): it is never shown on the dashboard,
 /// only returned to the user's own Claude by the <c>terminal_tabs</c> tool. Null from agents that do not report it.
+/// <see cref="Project"/> is the normalized git remote of that folder (<c>host/path</c>, see <see cref="BridgeRules.IsValidProject"/>):
+/// the same repository open on several machines is one project. Null when unknown.
 /// </summary>
-public sealed record BridgeTab(string TabId, string Title, BridgeTabState State, bool Focused, bool Remote, string? Reason, string? Cwd = null);
+public sealed record BridgeTab(string TabId, string Title, BridgeTabState State, bool Focused, bool Remote, string? Reason, string? Cwd = null, string? Project = null);
 
 /// <summary>
 /// One of the user's machines as the relay sees it. <see cref="BridgeAvailable"/> is true once the

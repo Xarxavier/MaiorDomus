@@ -23,6 +23,28 @@ public class BridgeFrameSerializerTests
     }
 
     [Fact]
+    public void A_tab_with_cwd_and_project_carries_both()
+    {
+        var json = FrameSerializer.Serialize(new BridgeTabsFrame("desk", 1,
+            [new TerminalTab("1-1", "api", "idle", false, true, null, "/work/api", "github.com/owner/repo")]));
+
+        Assert.Equal(
+            """{"type":"bridge_tabs","machine":"desk","bridges":1,"tabs":[{"tabId":"1-1","title":"api","focused":false,"remote":true,"claude":{"state":"idle"},"cwd":"/work/api","project":"github.com/owner/repo"}]}""",
+            json);
+    }
+
+    [Fact]
+    public void A_tab_without_project_omits_it_and_a_tab_without_cwd_serializes_as_before()
+    {
+        var json = FrameSerializer.Serialize(new BridgeTabsFrame("desk", 1,
+            [new TerminalTab("1-1", "api", "idle", false, true, null, "/work/api"), new TerminalTab("1-2", "web", "none", false, false, null)]));
+
+        Assert.Equal(
+            """{"type":"bridge_tabs","machine":"desk","bridges":1,"tabs":[{"tabId":"1-1","title":"api","focused":false,"remote":true,"claude":{"state":"idle"},"cwd":"/work/api"},{"tabId":"1-2","title":"web","focused":false,"remote":false,"claude":{"state":"none"}}]}""",
+            json);
+    }
+
+    [Fact]
     public void Turn_finished_needs_you_and_result_serialize_as_the_contract()
     {
         Assert.Equal(

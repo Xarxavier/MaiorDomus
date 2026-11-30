@@ -196,6 +196,7 @@ public static class AgentProtocol
             };
             var reason = claude is null ? null : BridgeRules.Clean(ReadString(claude, "reason"), BridgeRules.MaxReasonLength);
             var cwd = BridgeRules.Clean(ReadString(tab, "cwd"), BridgeRules.MaxPathLength);
+            var project = ReadString(tab, "project");
             result.Add(new BridgeTab(
                 tabId,
                 BridgeRules.Clean(ReadString(tab, "title"), BridgeRules.MaxTitleLength),
@@ -203,7 +204,8 @@ public static class AgentProtocol
                 ReadBool(tab, "focused"),
                 ReadBool(tab, "remote"),
                 string.IsNullOrEmpty(reason) ? null : reason,
-                cwd.Length == 0 ? null : cwd));
+                cwd.Length == 0 ? null : cwd,
+                BridgeRules.IsValidProject(project) ? project : null));
         }
 
         return result;
