@@ -38,12 +38,12 @@ public sealed class TelegramPollingService(
                         if (update.Message is { } message)
                         {
                             await handler.HandleAsync(
-                                new TelegramIncomingMessage(message.Chat.Id, message.Id, message.Text, message.Chat.Type == ChatType.Private), stoppingToken);
+                                new TelegramIncomingMessage(message.Chat.Id, message.Id, message.Text, message.Chat.Type == ChatType.Private, message.MessageThreadId), stoppingToken);
                         }
                         else if (update.CallbackQuery is { Message: { } pressedOn } callback)
                         {
                             await handler.HandleCallbackAsync(
-                                new TelegramIncomingCallback(callback.Id, pressedOn.Chat.Id, callback.Data, pressedOn.Chat.Type == ChatType.Private), stoppingToken);
+                                new TelegramIncomingCallback(callback.Id, pressedOn.Chat.Id, callback.Data, pressedOn.Chat.Type == ChatType.Private, pressedOn.MessageThreadId), stoppingToken);
                         }
                         else if (update.CallbackQuery is { } orphan)
                         {

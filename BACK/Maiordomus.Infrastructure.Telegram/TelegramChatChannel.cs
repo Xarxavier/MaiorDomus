@@ -6,7 +6,8 @@ using Microsoft.Extensions.Logging;
 namespace Maiordomus.Infrastructure.Telegram;
 
 /// <summary>Delivers agent replies and server notices to Telegram chats, split to the message size limit.</summary>
-public sealed class TelegramChatChannel(ITelegramApi telegram, ILogger<TelegramChatChannel> logger) : IChatChannel
+/// <remarks>In topic mode the assistant's replies and notices go to the user's assistant topic.</remarks>
+public sealed class TelegramChatChannel(ITelegramApi telegram, ILogger<TelegramChatChannel> logger, TelegramTopics? topics = null) : IChatChannel
 {
     public string Name => ConversationChannels.Telegram;
 
@@ -20,6 +21,11 @@ public sealed class TelegramChatChannel(ITelegramApi telegram, ILogger<TelegramC
 
         try
         {
+            if (topics is not null && await topics.EnabledAsync(ct) && await topics.TrySendToAssistantAsync(chatId, text, ct))
+            {
+                return true;
+            }
+
             foreach (var chunk in TelegramText.Split(text))
             {
                 await telegram.SendMessageAsync(chatId, chunk, ct);

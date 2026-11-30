@@ -7,6 +7,7 @@ using Maiordomus.Application.Features.Conversations;
 using Maiordomus.Application.Features.Conversations.ReceiveInboundMessage;
 using Maiordomus.Application.Features.Conversations.ResetConversation;
 using Maiordomus.Application.Features.Terminal;
+using Maiordomus.Application.Features.Telegram.GetTelegramTopics;
 using Maiordomus.Application.Features.Telegram.LinkTelegramChat;
 using Maiordomus.Application.Features.Telegram.ResolveTelegramChat;
 using Maiordomus.Application.Features.Workspace;
@@ -18,12 +19,15 @@ namespace Maiordomus.Infrastructure.Telegram;
 /// <summary>
 /// A message the bot received. <see cref="Text"/> is null for anything that is not text (photos, stickers...).
 /// <see cref="IsPrivateChat"/> is false for groups, supergroups and channels, where anyone in the chat could
-/// speak for the linked user.
+/// speak for the linked user. <see cref="ThreadId"/> is the topic it was written in (topic mode), else null.
 /// </summary>
-public sealed record TelegramIncomingMessage(long ChatId, int MessageId, string? Text, bool IsPrivateChat);
+public sealed record TelegramIncomingMessage(long ChatId, int MessageId, string? Text, bool IsPrivateChat, int? ThreadId = null);
 
-/// <summary>A press on one of the bot's inline buttons. <see cref="Data"/> is untrusted: the client can send anything.</summary>
-public sealed record TelegramIncomingCallback(string Id, long ChatId, string? Data, bool IsPrivateChat);
+/// <summary>
+/// A press on one of the bot's inline buttons. <see cref="Data"/> is untrusted: the client can send anything.
+/// <see cref="ThreadId"/> is the topic of the message the button is on.
+/// </summary>
+public sealed record TelegramIncomingCallback(string Id, long ChatId, string? Data, bool IsPrivateChat, int? ThreadId = null);
 
 /// <summary>
 /// The bot's behavior for one incoming message or button press. Chat text is untrusted: it is stored and
@@ -31,6 +35,8 @@ public sealed record TelegramIncomingCallback(string Id, long ChatId, string? Da
 /// fixed reply and reaches nothing else. In Work mode plain text is typed into the selected terminal tab;
 /// in Assistant mode it is queued for the agent's restricted Claude. While the assistant is asleep nothing
 /// is queued or relayed: every message but <c>/wake</c>, <c>/status</c> and <c>/help</c> gets the asleep reply.
+/// In topic mode (<see cref="TelegramTopics"/>) there are no modes: the topic a message is written in decides
+/// where it goes, the assistant's topic or a project's terminal tab, and replies stay in that topic.
 /// </summary>
 public sealed class TelegramUpdateHandler(
     IResolveTelegramChatHandler resolveChat,
@@ -42,10 +48,15 @@ public sealed class TelegramUpdateHandler(
     TelegramWorkspace workspace,
     TerminalActions terminalActions,
     IOptions<AppOptions> appOptions,
-    ILogger<TelegramUpdateHandler> logger)
+    ILogger<TelegramUpdateHandler> logger,
+    TelegramTopics? topics = null)
 {
+    /// <summary>The topic of the update being handled: the bot's replies go back to it. One handler per update.</summary>
+    private int? _thread;
+
     public async Task HandleAsync(TelegramIncomingMessage message, CancellationToken ct)
     {
+        _thread = message.ThreadId;
         if (!message.IsPrivateChat)
         {
             // In a group anyone could send "/start <code>" or speak for a linked user, so nothing from a
@@ -76,6 +87,12 @@ public sealed class TelegramUpdateHandler(
         if (command is not ("/wake" or "/status" or "/help") && await workspace.IsAsleepAsync(user, ct))
         {
             await ReplyAsync(message.ChatId, TelegramBotTexts.Asleep, ct);
+            return;
+        }
+
+        if (topics is not null && await workspace.TopicModeAsync(ct))
+        {
+            await HandleInTopicAsync(user, message, command, argument, ct);
             return;
         }
 
@@ -166,6 +183,7 @@ public sealed class TelegramUpdateHandler(
     /// </summary>
     public async Task HandleCallbackAsync(TelegramIncomingCallback callback, CancellationToken ct)
     {
+        _thread = callback.ThreadId;
         if (!callback.IsPrivateChat)
         {
             await telegram.AnswerCallbackAsync(callback.Id, TelegramBotTexts.PrivateChatOnly, ct);
@@ -243,6 +261,24 @@ public sealed class TelegramUpdateHandler(
 
                 ShowLastTabReply(then, user, chatId, current, tab);
                 return await workspace.SelectTabAsync(user, current, tab, ct);
+            case TelegramCallbackAction.OpenProject:
+                if (!await workspace.TopicModeAsync(ct))
+                {
+                    return TelegramBotTexts.UnknownButton;
+                }
+
+                return workspace.FindMachine(user, data.MachineKey!) is { } projectMachine && TelegramWorkspace.FindProject(projectMachine, data.ProjectKey!) is { } project
+                    ? await workspace.OpenProjectAsync(user, chatId, projectMachine, project, ct)
+                    : TelegramBotTexts.UnknownTab;
+            case TelegramCallbackAction.SwitchMachine:
+                if (!await workspace.TopicModeAsync(ct))
+                {
+                    return TelegramBotTexts.UnknownButton;
+                }
+
+                return await workspace.FindTopicAsync(user, chatId, data.ProjectKey!, ct) is { } switched && workspace.FindMachine(user, data.MachineKey!) is { } to
+                    ? await workspace.SwitchProjectMachineAsync(user, chatId, switched, to, ct)
+                    : TelegramBotTexts.UnknownPc;
             case TelegramCallbackAction.ConfirmAction or TelegramCallbackAction.CancelAction:
                 // Runs in the background (a clone can take minutes); its result is posted to the chat.
                 return terminalActions.Decide(user, data.ActionKey!, data.Action == TelegramCallbackAction.ConfirmAction).Text;
@@ -366,11 +402,116 @@ public sealed class TelegramUpdateHandler(
         }
     }
 
-    private async Task ReplyAsync(long chatId, string text, CancellationToken ct)
+    /// <summary>
+    /// Topic mode. Commands about the whole bot work in every topic; the rest depends on the topic: in a project's
+    /// topic text (and any other slash command) is typed into its tab, elsewhere it goes to the assistant.
+    /// </summary>
+    private async Task HandleInTopicAsync(Guid user, TelegramIncomingMessage message, string? command, string? argument, CancellationToken ct)
     {
-        foreach (var chunk in TelegramText.Split(text))
+        var chatId = message.ChatId;
+        switch (command)
         {
-            await telegram.SendMessageAsync(chatId, chunk, ct);
+            case "/status":
+                var status = await workspace.ViewAsync(user, ct);
+                await ReplyAsync(chatId, TelegramBotTexts.Status(relay.GetPresence(user), relay.GetMachines(user), status.WorkEnabled, status.Asleep), ct);
+                return;
+            case "/panel" or "/pcs" or "/tabs":
+                await workspace.SendDashboardAsync(user, chatId, ct, _thread);
+                return;
+            case "/workoff":
+                await ReplyAsync(chatId, await workspace.SetWorkEnabledAsync(user, enabled: false, ct), ct);
+                return;
+            case "/workon":
+                await ReplyAsync(chatId, await workspace.SetWorkEnabledAsync(user, enabled: true, ct), ct);
+                return;
+            case "/sleep":
+                await ReplyAsync(chatId, await workspace.SleepAsync(user, ct), ct);
+                return;
+            case "/wake":
+                await ReplyAsync(chatId, await workspace.WakeAsync(user, ct), ct);
+                return;
+            case "/help":
+                await ReplyAsync(chatId, TelegramBotTexts.TopicsHelp, ct);
+                return;
+            case null when message.Text is null:
+                await ReplyAsync(chatId, TelegramBotTexts.OnlyText, ct);
+                return;
+        }
+
+        var topic = message.ThreadId is { } thread ? await topics!.FindByThreadAsync(user, chatId, thread, ct) : null;
+        if (topic is { Key: not WorkspaceProjects.AssistantKey } project)
+        {
+            await HandleInProjectTopicAsync(user, chatId, project, command, argument, message.Text!, ct);
+            return;
+        }
+
+        if (message.ThreadId is not null && topic is null)
+        {
+            // A topic the user made: it belongs to nothing, so nothing written there is sent anywhere.
+            await ReplyAsync(chatId, TelegramBotTexts.UnknownTopic, ct);
+            return;
+        }
+
+        switch (command)
+        {
+            case null:
+                await RelayAsync(user, message, message.Text!, ct);
+                return;
+            case "/new" or "/clear":
+                await NewConversationAsync(user, chatId, ct);
+                return;
+            case "/work" or "/home" or "/tab" or "/pc":
+                await ReplyAsync(chatId, TelegramBotTexts.TopicsHint, ct);
+                return;
+            default:
+                await ReplyAsync(chatId, TelegramBotTexts.TopicsHelp, ct);
+                return;
+        }
+    }
+
+    private async Task HandleInProjectTopicAsync(Guid user, long chatId, TelegramTopicItem topic, string? command, string? argument, string text, CancellationToken ct)
+    {
+        switch (command)
+        {
+            case "/pc" when argument is not null:
+                var machine = relay.GetMachines(user).FirstOrDefault(m => string.Equals(m.Name, argument, StringComparison.OrdinalIgnoreCase));
+                await ReplyAsync(chatId, machine is null ? TelegramBotTexts.UnknownPc : await workspace.SwitchProjectMachineAsync(user, chatId, topic, machine, ct), ct);
+                return;
+            case "/pc":
+                var (machines, keyboard) = workspace.ProjectMachines(user, topic);
+                await ReplyAsync(chatId, machines, ct, keyboard);
+                return;
+            case "/clear":
+                var (cleared, pick) = await workspace.ClearProjectAsync(user, chatId, topic, ct);
+                await ReplyAsync(chatId, cleared, ct, pick);
+                return;
+            default:
+                // Plain text and other slash commands (/compact, /model...) belong to the Claude in the tab.
+                var (problem, buttons) = await workspace.SendToProjectAsync(user, chatId, topic, text, ct);
+                if (problem is not null)
+                {
+                    await ReplyAsync(chatId, problem, ct, buttons);
+                }
+
+                return;
+        }
+    }
+
+    /// <summary>Replies in the topic the update came from (none outside topic mode); the last chunk carries the buttons.</summary>
+    private async Task ReplyAsync(long chatId, string text, CancellationToken ct, TelegramKeyboard? keyboard = null)
+    {
+        var chunks = TelegramText.Split(text);
+        for (var i = 0; i < chunks.Count; i++)
+        {
+            var buttons = i == chunks.Count - 1 ? keyboard : null;
+            if (_thread is null && buttons is null)
+            {
+                await telegram.SendMessageAsync(chatId, chunks[i], ct);
+            }
+            else
+            {
+                await telegram.SendMessageAsync(chatId, _thread, chunks[i], buttons, ct);
+            }
         }
     }
 

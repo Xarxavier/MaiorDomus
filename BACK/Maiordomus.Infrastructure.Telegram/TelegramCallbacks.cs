@@ -24,11 +24,19 @@ public enum TelegramCallbackAction
 
     /// <summary>Cancel such an action.</summary>
     CancelAction,
+
+    /// <summary>Topic mode: open a project of a machine in its topic (the dashboard's project buttons).</summary>
+    OpenProject,
+
+    /// <summary>Topic mode: send a project's text to another of the user's machines.</summary>
+    SwitchMachine,
 }
 
 /// <param name="MachineKey">Short key of a machine name (<see cref="TelegramCallbacks.Key"/>), never the name itself.</param>
 /// <param name="ActionKey">Key of a pending terminal action (12 lowercase hex characters), resolved among the pressing user's own.</param>
-public sealed record TelegramCallbackData(TelegramCallbackAction Action, string? MachineKey = null, string? TabKey = null, string? Choice = null, string? ActionKey = null);
+/// <param name="ProjectKey">Short key of a project key, resolved among the pressing user's own tabs and topics.</param>
+public sealed record TelegramCallbackData(
+    TelegramCallbackAction Action, string? MachineKey = null, string? TabKey = null, string? Choice = null, string? ActionKey = null, string? ProjectKey = null);
 
 /// <summary>
 /// Callback data of the bot's inline buttons. Telegram caps it at 64 bytes and the client can send
@@ -62,6 +70,10 @@ public static class TelegramCallbacks
 
     public static string CancelAction(string actionKey) => $"no:{actionKey}";
 
+    public static string OpenProject(string machine, string projectKey) => $"p:{Key(machine)}:{Key(projectKey)}";
+
+    public static string SwitchMachine(string projectKey, string machine) => $"s:{Key(projectKey)}:{Key(machine)}";
+
     /// <summary>Null for anything the bot did not produce.</summary>
     public static TelegramCallbackData? Parse(string? data)
     {
@@ -84,6 +96,8 @@ public static class TelegramCallbacks
                 new TelegramCallbackData(TelegramCallbackAction.Answer, m, t, c),
             ["ok", var k] when IsActionKey(k) => new TelegramCallbackData(TelegramCallbackAction.ConfirmAction, ActionKey: k),
             ["no", var k] when IsActionKey(k) => new TelegramCallbackData(TelegramCallbackAction.CancelAction, ActionKey: k),
+            ["p", var m, var k] when IsKey(m) && IsKey(k) => new TelegramCallbackData(TelegramCallbackAction.OpenProject, m, ProjectKey: k),
+            ["s", var k, var m] when IsKey(k) && IsKey(m) => new TelegramCallbackData(TelegramCallbackAction.SwitchMachine, m, ProjectKey: k),
             _ => null,
         };
     }

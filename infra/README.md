@@ -30,3 +30,5 @@ Optional `APP_REPOSITORY_URL` (for example `https://github.com/OWNER/REPO.git`, 
 ## Telegram
 
 Create a bot with @BotFather, put its token in `TELEGRAM_BOT_TOKEN`, restart. The bot uses long polling, so no webhook or extra port is needed.
+
+Optional, recommended on mobile: turn on topics for the bot's private chats in @BotFather (bot settings, topics / threaded mode), and preferably disallow users from creating topics. The bot then keeps one topic for the assistant and one per project instead of a single long chat (see "Topic mode" in [docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md)). It notices the change within about 5 minutes; no restart is needed.

@@ -376,6 +376,59 @@ public class TelegramUpdateHandlerTests
             CommandMenus.Add(commands);
             return Task.CompletedTask;
         }
+
+        /// <summary>Topic mode of the bot (BotFather); off by default, so the classic one-chat tests are unchanged.</summary>
+        public bool TopicsEnabled { get; set; }
+
+        /// <summary>Every message sent through the topic-aware send, with its topic (also listed in <see cref="Sent"/>).</summary>
+        public List<(long ChatId, int? ThreadId, string Text, TelegramKeyboard? Keyboard)> InTopics { get; } = [];
+        public List<(long ChatId, int ThreadId, string Name)> CreatedTopics { get; } = [];
+
+        /// <summary>Topics the user deleted: sending into one fails with <see cref="TelegramTopicGoneException"/>.</summary>
+        public HashSet<int> GoneTopics { get; } = [];
+
+        private int _nextThreadId = 500;
+
+        public Task<int> SendMessageAsync(long chatId, int? threadId, string text, TelegramKeyboard? keyboard, CancellationToken ct)
+        {
+            lock (Sent)
+            {
+                if (threadId is { } thread && GoneTopics.Contains(thread))
+                {
+                    throw new TelegramTopicGoneException("gone");
+                }
+
+                var id = ++_nextMessageId;
+                Sent.Add((chatId, text));
+                InTopics.Add((chatId, threadId, text, keyboard));
+                if (keyboard is not null)
+                {
+                    WithKeyboard.Add((chatId, id, text, keyboard));
+                }
+
+                return Task.FromResult(id);
+            }
+        }
+
+        public Task<int> CreateTopicAsync(long chatId, string name, CancellationToken ct)
+        {
+            lock (Sent)
+            {
+                var thread = ++_nextThreadId;
+                CreatedTopics.Add((chatId, thread, name));
+                return Task.FromResult(thread);
+            }
+        }
+
+        public Task<bool> TopicsEnabledAsync(CancellationToken ct) => Task.FromResult(TopicsEnabled);
+    }
+
+    /// <summary>The bot's name for topic links.</summary>
+    public sealed class FakeBotInfo : ITelegramBotInfo
+    {
+        public bool Enabled => true;
+
+        public Task<string?> GetUsernameAsync(CancellationToken ct) => Task.FromResult<string?>("maiordomus_test_bot");
     }
 
     public sealed class FakeAgentRelay : IAgentRelay

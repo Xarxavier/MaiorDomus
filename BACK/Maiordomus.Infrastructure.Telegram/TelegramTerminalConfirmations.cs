@@ -10,7 +10,8 @@ namespace Maiordomus.Infrastructure.Telegram;
 /// carry only the action's short key (<see cref="TelegramCallbacks.ConfirmAction"/>); the press is resolved
 /// among the pressing chat's own user's pending actions, so only the owner's chat can confirm.
 /// </summary>
-public sealed class TelegramTerminalConfirmations(ITelegramApi telegram, IServiceScopeFactory scopes) : ITerminalConfirmations
+/// <remarks>In topic mode the question goes to the assistant's topic: it is the assistant that asked for the action.</remarks>
+public sealed class TelegramTerminalConfirmations(ITelegramApi telegram, IServiceScopeFactory scopes, TelegramTopics? topics = null) : ITerminalConfirmations
 {
     public const string ConfirmLabel = "✅ Hacer";
     public const string CancelLabel = "❌ Cancelar";
@@ -33,6 +34,12 @@ public sealed class TelegramTerminalConfirmations(ITelegramApi telegram, IServic
         if (text.Length > TelegramText.MaxLength)
         {
             throw new BusinessException(ErrorCodes.TerminalRequestTooLong);
+        }
+
+        if (topics is not null && await topics.EnabledAsync(ct))
+        {
+            await topics.SendToAssistantAsync(userId, chat, text, Keyboard(actionKey), ct);
+            return true;
         }
 
         await telegram.SendMessageAsync(chat, text, Keyboard(actionKey), ct);

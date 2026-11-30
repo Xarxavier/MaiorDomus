@@ -67,6 +67,29 @@ public static class TelegramBotTexts
         "/status - are your agents online?\n" +
         "/help - this message";
 
+    /// <summary>Help in topic mode: the topic decides where text goes, so there are no modes to switch.</summary>
+    public const string TopicsHelp =
+        "Each conversation has its own topic: 🏠 Asistente for your assistant, and one 📁 topic per project " +
+        "(the same git repository on several PCs is one project).\n" +
+        "/panel - pick a PC, then a project, to open its topic\n" +
+        "In a project's topic, text is typed into its terminal tab; /pc - which PC it goes to, /pc <name> - send it to another PC; " +
+        "/clear - clear that tab; other slash commands go to the tab's Claude.\n" +
+        "In 🏠 Asistente: /clear or /new - start a fresh conversation.\n" +
+        "/workoff - turn Work off on all your PCs (only the assistant runs), /workon - turn it back on\n" +
+        "/sleep - put the assistant to sleep (your PCs disconnect), /wake - wake it up\n" +
+        "/status - are your agents online?\n" +
+        "/help - this message";
+
+    public const string TopicsHint = "Each project has its own topic: /panel, pick a PC, then a project.";
+
+    public const string UnknownTopic = "This topic is not one of mine. Write in 🏠 Asistente, or open a project with /panel.";
+
+    public const string TopicUnavailable = "I could not open a topic for that project. Is topic mode still on for the bot?";
+
+    public static string ProjectNotOpen(string title) => $"{title} is not open in a terminal tab on any online PC.";
+
+    public static string PickProjectMachine(string title) => $"{title} is open on several PCs: pick the one your messages go to.";
+
     public static string NotLinked(string? publicBaseUrl) =>
         string.IsNullOrWhiteSpace(publicBaseUrl)
             ? "This chat is not linked to a Maiordomus account. Link it from your Maiordomus panel."

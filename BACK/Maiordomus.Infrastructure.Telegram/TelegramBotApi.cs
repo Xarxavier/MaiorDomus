@@ -8,10 +8,15 @@ using Telegram.Bot.Types.ReplyMarkups;
 namespace Maiordomus.Infrastructure.Telegram;
 
 /// <summary>The real Bot API behind the bot's ports, over one shared <see cref="ITelegramBotClient"/>.</summary>
-public sealed class TelegramBotApi(ITelegramBotClient client, ILogger<TelegramBotApi> logger) : ITelegramApi, ITelegramBotInfo
+public sealed class TelegramBotApi(ITelegramBotClient client, TimeProvider time, ILogger<TelegramBotApi> logger) : ITelegramApi, ITelegramBotInfo
 {
+    /// <summary>How long the topic-mode setting read from <c>getMe</c> is trusted; it changes only in BotFather.</summary>
+    public static readonly TimeSpan TopicsCacheTime = TimeSpan.FromMinutes(5);
+
     private readonly SemaphoreSlim _usernameLock = new(1, 1);
+    private readonly SemaphoreSlim _topicsLock = new(1, 1);
     private string? _username;
+    private (bool Enabled, DateTimeOffset ReadAt)? _topics;
 
     public bool Enabled => true;
 
@@ -47,8 +52,58 @@ public sealed class TelegramBotApi(ITelegramBotClient client, ILogger<TelegramBo
     public Task AnswerCallbackAsync(string callbackQueryId, string? text, CancellationToken ct) =>
         client.AnswerCallbackQuery(callbackQueryId, text, cancellationToken: ct);
 
+    public async Task<int> SendMessageAsync(long chatId, int? threadId, string text, TelegramKeyboard? keyboard, CancellationToken ct)
+    {
+        try
+        {
+            return (await client.SendMessage(chatId, text, replyMarkup: keyboard is null ? null : Markup(keyboard), messageThreadId: threadId,
+                cancellationToken: ct)).Id;
+        }
+        catch (ApiRequestException ex) when (threadId is not null && ex.ErrorCode == 400
+            && ex.Message.Contains("thread not found", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new TelegramTopicGoneException("The topic of this message no longer exists.", ex);
+        }
+    }
+
+    public async Task<int> CreateTopicAsync(long chatId, string name, CancellationToken ct) =>
+        (await client.CreateForumTopic(chatId, name, cancellationToken: ct)).MessageThreadId;
+
+    public async Task<bool> TopicsEnabledAsync(CancellationToken ct)
+    {
+        if (_topics is { } known && known.ReadAt + TopicsCacheTime > time.GetUtcNow())
+        {
+            return known.Enabled;
+        }
+
+        await _topicsLock.WaitAsync(ct);
+        try
+        {
+            if (_topics is { } again && again.ReadAt + TopicsCacheTime > time.GetUtcNow())
+            {
+                return again.Enabled;
+            }
+
+            var me = await client.GetMe(ct);
+            _username ??= me.Username;
+            _topics = (me.HasTopicsEnabled, time.GetUtcNow());
+            return me.HasTopicsEnabled;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Unreachable Bot API: keep the last known mode, or the classic one-chat mode.
+            logger.LogWarning(ex, "Could not read whether topic mode is on for the bot.");
+            return _topics?.Enabled ?? false;
+        }
+        finally
+        {
+            _topicsLock.Release();
+        }
+    }
+
     private static InlineKeyboardMarkup Markup(TelegramKeyboard keyboard) =>
-        new(keyboard.Rows.Select(row => row.Select(b => InlineKeyboardButton.WithCallbackData(b.Text, b.Data))));
+        new(keyboard.Rows.Select(row => row.Select(b =>
+            b.Url is { } url ? InlineKeyboardButton.WithUrl(b.Text, url) : InlineKeyboardButton.WithCallbackData(b.Text, b.Data))));
 
     public Task SetReactionAsync(long chatId, int messageId, string emoji, CancellationToken ct) =>
         client.SetMessageReaction(chatId, messageId, [new ReactionTypeEmoji { Emoji = emoji }], cancellationToken: ct);

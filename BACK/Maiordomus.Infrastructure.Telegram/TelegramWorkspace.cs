@@ -5,6 +5,7 @@ using Maiordomus.Application.Common.Workspace;
 using Maiordomus.Application.Features.Conversations;
 using Maiordomus.Application.Features.Conversations.GetLastReply;
 using Maiordomus.Application.Features.Telegram.GetTelegramChat;
+using Maiordomus.Application.Features.Telegram.GetTelegramTopics;
 using Maiordomus.Application.Features.Telegram.SetDashboardMessage;
 using Maiordomus.Application.Features.Workspace;
 using Maiordomus.Application.Features.Workspace.GetSelection;
@@ -29,7 +30,8 @@ public sealed class TelegramWorkspace(
     IServiceScopeFactory scopes,
     TimeProvider time,
     ILogger<TelegramWorkspace> logger,
-    TelegramBackgroundWork? background = null) : IWorkspaceEvents
+    TelegramBackgroundWork? background = null,
+    TelegramTopics? topics = null) : IWorkspaceEvents
 {
     /// <summary>Telegram allows about one edit per second per chat; faster changes are folded into the next edit.</summary>
     public static readonly TimeSpan MinEditInterval = TimeSpan.FromSeconds(1);
@@ -40,6 +42,12 @@ public sealed class TelegramWorkspace(
     private readonly ConcurrentDictionary<Guid, RefreshState> _refresh = new();
     private readonly TelegramBackgroundWork _background = background ?? new TelegramBackgroundWork();
 
+    /// <summary>Per user, the project last opened from the dashboard: the dashboard links to its topic.</summary>
+    private readonly ConcurrentDictionary<Guid, TopicLink> _opened = new();
+
+    /// <summary>True when the bot runs in topic mode (<see cref="TelegramTopics"/>): one topic for the assistant and one per project.</summary>
+    public async Task<bool> TopicModeAsync(CancellationToken ct) => topics is not null && await topics.EnabledAsync(ct);
+
     public async Task<WorkspaceView> ViewAsync(Guid userId, CancellationToken ct)
     {
         await using var scope = scopes.CreateAsyncScope();
@@ -47,11 +55,16 @@ public sealed class TelegramWorkspace(
         return WorkspaceView.Resolve(selection, relay.GetMachines(userId));
     }
 
-    /// <summary>Sends a fresh dashboard, pins it and makes it the one later updates edit.</summary>
-    public async Task SendDashboardAsync(Guid userId, long chatId, CancellationToken ct)
+    /// <summary>
+    /// Sends a fresh dashboard, pins it and makes it the one later updates edit. In topic mode it goes to the
+    /// topic it was asked from (<paramref name="threadId"/>), else to the assistant's topic.
+    /// </summary>
+    public async Task SendDashboardAsync(Guid userId, long chatId, CancellationToken ct, int? threadId = null)
     {
-        var (text, keyboard) = TelegramDashboard.Render(await ViewAsync(userId, ct));
-        var messageId = await telegram.SendMessageAsync(chatId, text, keyboard, ct);
+        var (text, keyboard) = await RenderAsync(userId, ct);
+        var messageId = !await TopicModeAsync(ct) ? await telegram.SendMessageAsync(chatId, text, keyboard, ct)
+            : threadId is { } thread ? await telegram.SendMessageAsync(chatId, thread, text, keyboard, ct)
+            : await topics!.SendToAssistantAsync(userId, chatId, text, keyboard, ct);
         await StoreDashboardAsync(userId, chatId, messageId, ct);
         await PinQuietlyAsync(chatId, messageId, ct);
     }
@@ -296,6 +309,13 @@ public sealed class TelegramWorkspace(
             return;
         }
 
+        if (await TopicModeAsync(ct))
+        {
+            // In its project's topic the message needs no "go to" button: the topic is the way there.
+            await SendToTabTopicAsync(userId, chatId, turn.Machine, turn.TabId, TelegramDashboard.TurnFinished(turn), null, ct);
+            return;
+        }
+
         var view = await ViewAsync(userId, ct);
         var chunks = TelegramText.Split(TelegramDashboard.TurnFinished(turn));
         for (var i = 0; i < chunks.Count; i++)
@@ -318,6 +338,13 @@ public sealed class TelegramWorkspace(
             return;
         }
 
+        if (await TopicModeAsync(ct))
+        {
+            await SendToTabTopicAsync(userId, chatId, request.Machine, request.TabId, TelegramDashboard.NeedsYou(request),
+                TelegramDashboard.NeedsYouKeyboard(request, selected: true), ct);
+            return;
+        }
+
         var view = await ViewAsync(userId, ct);
         await telegram.SendMessageAsync(chatId, TelegramDashboard.NeedsYou(request),
             TelegramDashboard.NeedsYouKeyboard(request, IsSelected(view, request.Machine, request.TabId)), ct);
@@ -325,10 +352,213 @@ public sealed class TelegramWorkspace(
 
     public async Task CommandFailedAsync(Guid userId, BridgeCommandFailed failure, CancellationToken ct)
     {
-        if (await ChatAsync(userId, ct) is { } chatId)
+        if (await ChatAsync(userId, ct) is not { } chatId)
         {
-            await telegram.SendMessageAsync(chatId, TelegramDashboard.CommandFailed(failure), ct);
+            return;
         }
+
+        if (await TopicModeAsync(ct))
+        {
+            await SendToTabTopicAsync(userId, chatId, failure.Machine, failure.TabId, TelegramDashboard.CommandFailed(failure), null, ct);
+            return;
+        }
+
+        await telegram.SendMessageAsync(chatId, TelegramDashboard.CommandFailed(failure), ct);
+    }
+
+    /// <summary>
+    /// Topic mode, a project button of the dashboard: the project's topic is created when needed, the PC becomes
+    /// the one its text goes to, the dashboard links to the topic and the topic shows where the tab stands.
+    /// </summary>
+    public async Task<string> OpenProjectAsync(Guid userId, long chatId, MachinePresence machine, WorkspaceProject project, CancellationToken ct)
+    {
+        if (!(await SelectionAsync(userId, ct)).WorkOn)
+        {
+            return TelegramBotTexts.WorkIsOff;
+        }
+
+        if (await topics!.EnsureAsync(userId, chatId, project.Key, project.Title, ct) is not { } topic)
+        {
+            return TelegramBotTexts.TopicUnavailable;
+        }
+
+        if (WorkspaceProjects.Resolve([machine], project.Key, machine.Name, topic.TabId) is not ProjectTarget.Found found)
+        {
+            return $"{project.Title} has no open tab on {machine.Name}.";
+        }
+
+        await topics.SetTargetAsync(userId, chatId, topic, machine.Name, found.Tab.TabId, ct);
+        if (await topics.LinkAsync(topic.ThreadId, ct) is { } url)
+        {
+            _opened[userId] = new TopicLink(project.Title, url);
+            _ = RefreshAsync(userId);
+        }
+
+        await AnnounceTargetAsync(userId, chatId, topic, found, ct);
+        return $"📁 {project.Title} on {machine.Name}.";
+    }
+
+    /// <summary>Topic mode: sends a project's text to another PC from now on (the switch buttons, <c>/pc &lt;name&gt;</c> in the topic).</summary>
+    public async Task<string> SwitchProjectMachineAsync(Guid userId, long chatId, TelegramTopicItem topic, MachinePresence machine, CancellationToken ct)
+    {
+        if (!(await SelectionAsync(userId, ct)).WorkOn)
+        {
+            return TelegramBotTexts.WorkIsOff;
+        }
+
+        if (WorkspaceProjects.Resolve([machine], topic.Key, machine.Name, topic.TabId) is not ProjectTarget.Found found)
+        {
+            return $"{topic.Title} has no open tab on {machine.Name}.";
+        }
+
+        await topics!.SetTargetAsync(userId, chatId, topic, machine.Name, found.Tab.TabId, ct);
+        await AnnounceTargetAsync(userId, chatId, topic, found, ct);
+        return $"💻 {topic.Title} → {machine.Name}.";
+    }
+
+    /// <summary>The user's project topic whose key has this button key, or null.</summary>
+    public async Task<TelegramTopicItem?> FindTopicAsync(Guid userId, long chatId, string key, CancellationToken ct) =>
+        (await topics!.ListAsync(userId, chatId, ct)).FirstOrDefault(t => t.Key != WorkspaceProjects.AssistantKey && TelegramCallbacks.Key(t.Key) == key);
+
+    /// <summary>The project of this button key open on the machine, or null.</summary>
+    public static WorkspaceProject? FindProject(MachinePresence machine, string key) =>
+        WorkspaceProjects.On(machine).FirstOrDefault(p => TelegramCallbacks.Key(p.Key) == key);
+
+    /// <summary>
+    /// Topic mode: types text from a project's topic into its tab on the chosen PC. Returns what to tell the user
+    /// (with buttons when the PC has to be chosen), or null text when it went out.
+    /// </summary>
+    public async Task<(string? Text, TelegramKeyboard? Keyboard)> SendToProjectAsync(Guid userId, long chatId, TelegramTopicItem topic, string text, CancellationToken ct)
+    {
+        var normalized = BridgeRules.NormalizeText(text);
+        if (BridgeRules.HasShellModeLine(normalized))
+        {
+            return (TelegramBotTexts.ShellModeNotAllowed, null);
+        }
+
+        var (target, problem) = await ProjectTargetAsync(userId, chatId, topic, ct);
+        if (target is null)
+        {
+            return problem;
+        }
+
+        var outcome = await relay.SendBridgeCommandAsync(userId, target.Machine.Name, BridgeCommand.SendText(target.Tab.TabId, normalized), ct);
+        return outcome switch
+        {
+            BridgeCommandOutcome.Sent => (null, null),
+            BridgeCommandOutcome.Invalid => (TelegramBotTexts.TextTooLongForTerminal, null),
+            _ => (Unreachable(target.Machine.Name, outcome), null),
+        };
+    }
+
+    /// <summary>Topic mode: <c>/clear</c> in a project's topic clears its tab's Claude conversation.</summary>
+    public async Task<(string Text, TelegramKeyboard? Keyboard)> ClearProjectAsync(Guid userId, long chatId, TelegramTopicItem topic, CancellationToken ct)
+    {
+        var (target, problem) = await ProjectTargetAsync(userId, chatId, topic, ct);
+        if (target is null)
+        {
+            return (problem.Text!, problem.Keyboard);
+        }
+
+        var outcome = await relay.SendBridgeCommandAsync(userId, target.Machine.Name, BridgeCommand.Clear(target.Tab.TabId), ct);
+        return (outcome == BridgeCommandOutcome.Sent
+            ? $"🧹 Sent /clear to {TelegramDashboard.TitleOf(target.Tab)} on {target.Machine.Name}."
+            : Unreachable(target.Machine.Name, outcome), null);
+    }
+
+    /// <summary>Topic mode: <c>/pc</c> in a project's topic shows which PC its text goes to and the others it is open on.</summary>
+    public (string Text, TelegramKeyboard? Keyboard) ProjectMachines(Guid userId, TelegramTopicItem topic)
+    {
+        var machines = WorkspaceProjects.MachinesWith(relay.GetMachines(userId), topic.Key);
+        if (machines.Count == 0)
+        {
+            return (TelegramBotTexts.ProjectNotOpen(topic.Title), null);
+        }
+
+        var chosen = machines.Any(m => m.Name == topic.Machine) ? topic.Machine : null;
+        var text = chosen is null ? $"{topic.Title}: pick the PC your messages go to." : $"{topic.Title}: your messages go to {chosen}.";
+        return (text, TelegramDashboard.MachineSwitchKeyboard(topic.Key, machines, chosen));
+    }
+
+    /// <summary>
+    /// The tab a project's text goes to (remembering it when it changed), or what to tell the user: the project is
+    /// open nowhere, or on several PCs and none was chosen yet (with the buttons to choose).
+    /// </summary>
+    private async Task<(ProjectTarget.Found? Target, (string? Text, TelegramKeyboard? Keyboard) Problem)> ProjectTargetAsync(
+        Guid userId, long chatId, TelegramTopicItem topic, CancellationToken ct)
+    {
+        if (!(await SelectionAsync(userId, ct)).WorkOn)
+        {
+            return (null, (TelegramBotTexts.WorkIsOff, null));
+        }
+
+        var machines = relay.GetMachines(userId);
+        switch (WorkspaceProjects.Resolve(machines, topic.Key, topic.Machine, topic.TabId))
+        {
+            case ProjectTarget.Found found:
+                await topics!.SetTargetAsync(userId, chatId, topic, found.Machine.Name, found.Tab.TabId, ct);
+                return (found, (null, null));
+            case ProjectTarget.Ambiguous ambiguous:
+                return (null, (TelegramBotTexts.PickProjectMachine(topic.Title), TelegramDashboard.MachineSwitchKeyboard(topic.Key, ambiguous.Machines, null)));
+            default:
+                return (null, (TelegramBotTexts.ProjectNotOpen(topic.Title), null));
+        }
+    }
+
+    /// <summary>
+    /// Posts in the project's topic which PC and tab its text now goes to (with the switch buttons when the project
+    /// is open on several PCs), then the tab's last reply, so the topic shows where that conversation stands.
+    /// </summary>
+    private async Task AnnounceTargetAsync(Guid userId, long chatId, TelegramTopicItem topic, ProjectTarget.Found target, CancellationToken ct)
+    {
+        var machines = WorkspaceProjects.MachinesWith(relay.GetMachines(userId), topic.Key);
+        var keyboard = machines.Count > 1 ? TelegramDashboard.MachineSwitchKeyboard(topic.Key, machines, target.Machine.Name) : null;
+        await topics!.SendAsync(userId, chatId, topic.Key, topic.Title,
+            $"📌 {topic.Title} · {target.Machine.Name} · {TelegramDashboard.TitleOf(target.Tab)}", keyboard, ct);
+        var tab = target.Tab;
+        var machine = target.Machine.Name;
+        _background.Run(() => ShowLastReplyInTopicAsync(userId, chatId, machine, tab, topic));
+    }
+
+    private async Task ShowLastReplyInTopicAsync(Guid userId, long chatId, string machine, BridgeTab tab, TelegramTopicItem topic)
+    {
+        try
+        {
+            var result = await relay.RequestAsync(userId, machine, BridgeCommand.LastReply(tab.TabId), LastReplyTimeout, CancellationToken.None);
+            if (result is { Ok: true, Text: { } text } && !string.IsNullOrWhiteSpace(text))
+            {
+                await topics!.SendAsync(userId, chatId, topic.Key, topic.Title,
+                    TelegramText.KeepEnd($"💬 Last reply in {TelegramDashboard.TitleOf(tab)}:\n", text), null, CancellationToken.None);
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.LogInformation(ex, "Showing the last reply of a tab of user {UserId} failed.", userId);
+        }
+    }
+
+    /// <summary>
+    /// Topic mode: a terminal event goes to the topic of its tab's project, created when needed; when the tab is
+    /// already gone (or the event names none) it goes to the assistant's topic.
+    /// </summary>
+    private async Task SendToTabTopicAsync(Guid userId, long chatId, string machine, string tabId, string text, TelegramKeyboard? keyboard, CancellationToken ct)
+    {
+        var tab = relay.GetMachines(userId).FirstOrDefault(m => m.Name == machine)?.Tabs.FirstOrDefault(t => t.TabId == tabId);
+        if (tab is null)
+        {
+            await topics!.SendToAssistantAsync(userId, chatId, text, keyboard, ct);
+            return;
+        }
+
+        await topics!.SendAsync(userId, chatId, WorkspaceProjects.KeyOf(machine, tab), WorkspaceProjects.TitleOf(tab), text, keyboard, ct);
+    }
+
+    private async Task<(string Text, TelegramKeyboard Keyboard)> RenderAsync(Guid userId, CancellationToken ct)
+    {
+        var view = await ViewAsync(userId, ct);
+        return await TopicModeAsync(ct)
+            ? TelegramDashboard.RenderTopics(view, _opened.GetValueOrDefault(userId))
+            : TelegramDashboard.Render(view);
     }
 
     /// <summary>The user's machine whose name has this button key, or null.</summary>
@@ -409,10 +639,12 @@ public sealed class TelegramWorkspace(
             return;
         }
 
-        var (text, keyboard) = TelegramDashboard.Render(await ViewAsync(userId, ct));
+        var (text, keyboard) = await RenderAsync(userId, ct);
         if (await telegram.EditMessageAsync(chatId, messageId, text, keyboard, ct) == TelegramEditResult.Gone)
         {
-            var replacement = await telegram.SendMessageAsync(chatId, text, keyboard, ct);
+            var replacement = await TopicModeAsync(ct)
+                ? await topics!.SendToAssistantAsync(userId, chatId, text, keyboard, ct)
+                : await telegram.SendMessageAsync(chatId, text, keyboard, ct);
             await StoreDashboardAsync(userId, chatId, replacement, ct);
             await PinQuietlyAsync(chatId, replacement, ct);
         }

@@ -29,6 +29,7 @@ public static class ServiceExtensions
         services.AddSingleton<TelegramBotApi>();
         services.AddSingleton<ITelegramApi>(sp => sp.GetRequiredService<TelegramBotApi>());
         services.AddSingleton<ITelegramBotInfo>(sp => sp.GetRequiredService<TelegramBotApi>());
+        services.AddSingleton<TelegramTopics>();
         services.AddSingleton<TelegramChatChannel>();
         services.AddSingleton<IChatChannel>(sp => sp.GetRequiredService<TelegramChatChannel>());
         services.AddSingleton<IUserNotifier, TelegramUserNotifier>();

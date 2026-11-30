@@ -6,6 +6,9 @@ using Maiordomus.Application.Features.Workspace;
 
 namespace Maiordomus.Infrastructure.Telegram;
 
+/// <summary>A topic the dashboard links to: the project last opened from it.</summary>
+public sealed record TopicLink(string Title, string Url);
+
 /// <summary>
 /// Renders the live dashboard (one pinned message per user, edited in place) and the bot's other
 /// workspace messages. Pure functions of the resolved <see cref="WorkspaceView"/>, so what the user sees
@@ -19,6 +22,7 @@ public static class TelegramDashboard
     public const string RefreshButton = "🔄";
     public const string GoToButton = "▶ Ir a esta pestaña";
     public const string EscapeButton = "✖ Esc";
+    public const string OpenTopicPrefix = "↗ Abrir ";
 
     private const int MachinesPerRow = 3;
     private const int TabsPerRow = 2;
@@ -139,6 +143,113 @@ public static class TelegramDashboard
         rows.Add(actions);
         return new TelegramKeyboard(rows);
     }
+
+    /// <summary>
+    /// The dashboard in topic mode: PCs, then the projects open on the selected PC. A project button opens the
+    /// project in its own topic; once opened, <paramref name="opened"/> adds a link that jumps to that topic.
+    /// </summary>
+    public static (string Text, TelegramKeyboard Keyboard) RenderTopics(WorkspaceView view, TopicLink? opened) =>
+        (TopicsText(view), TopicsKeyboard(view, opened));
+
+    public static string TopicsText(WorkspaceView view)
+    {
+        var text = new StringBuilder();
+        text.Append("🖥️ Maiordomus · ").AppendLine(view switch
+        {
+            { Asleep: true } => "😴 Asleep",
+            { WorkEnabled: false } => "🗂️ Topics · Work off",
+            _ => "🗂️ Topics",
+        });
+        if (view.Asleep)
+        {
+            text.Append("The assistant is asleep: your PCs are disconnected. /wake wakes it up.");
+            return text.ToString();
+        }
+
+        if (view.Machines.Count == 0)
+        {
+            text.Append("No agent has connected yet. Install it from your Maiordomus panel.");
+            return text.ToString();
+        }
+
+        text.AppendLine().AppendLine("PCs:");
+        foreach (var machine in view.Machines)
+        {
+            text.Append(Selected(view.Machine?.Name == machine.Name))
+                .Append(machine.Online ? "🟢 " : "⚪ ")
+                .Append(machine.Name)
+                .AppendLine(machine.Online ? machine.BridgeAvailable ? " (terminal)" : string.Empty : " (offline)");
+        }
+
+        if (view.Machine is { BridgeAvailable: true } current)
+        {
+            text.AppendLine().Append("Projects on ").Append(current.Name).AppendLine(":");
+            var projects = WorkspaceProjects.On(current);
+            if (projects.Count == 0)
+            {
+                text.AppendLine("(no tabs)");
+            }
+
+            foreach (var project in projects)
+            {
+                text.Append(StateIcon(StateOf(project))).Append(' ').Append(project.Title);
+                if (project.Tabs.Count > 1)
+                {
+                    text.Append(" (").Append(project.Tabs.Count.ToString(CultureInfo.InvariantCulture)).Append(" tabs)");
+                }
+
+                text.AppendLine();
+            }
+        }
+
+        text.AppendLine().Append("Pick a PC, then a project: each project has its own topic. Write in ")
+            .Append(TelegramTopics.AssistantTitle).Append(" to talk to the assistant.");
+        return text.ToString();
+    }
+
+    public static TelegramKeyboard TopicsKeyboard(WorkspaceView view, TopicLink? opened)
+    {
+        if (view.Asleep)
+        {
+            return new TelegramKeyboard([[new TelegramButton(RefreshButton, TelegramCallbacks.Refresh)]]);
+        }
+
+        var rows = new List<IReadOnlyList<TelegramButton>>();
+        foreach (var chunk in view.Machines.Chunk(MachinesPerRow))
+        {
+            rows.Add([.. chunk.Select(m => new TelegramButton(
+                $"{Selected(view.Machine?.Name == m.Name)}{(m.Online ? "🟢" : "⚪")} {m.Name}", TelegramCallbacks.SelectMachine(m.Name)))]);
+        }
+
+        if (view.Machine is { BridgeAvailable: true } current)
+        {
+            foreach (var chunk in WorkspaceProjects.On(current).Chunk(TabsPerRow))
+            {
+                rows.Add([.. chunk.Select(p => new TelegramButton(
+                    $"{StateIcon(StateOf(p))} {BridgeRules.Clean(p.Title, MaxButtonTitle)}", TelegramCallbacks.OpenProject(current.Name, p.Key)))]);
+            }
+        }
+
+        if (opened is not null)
+        {
+            rows.Add([new TelegramButton(OpenTopicPrefix + BridgeRules.Clean(opened.Title, MaxButtonTitle), string.Empty, opened.Url)]);
+        }
+
+        rows.Add([new TelegramButton(ClearButton, TelegramCallbacks.Clear), new TelegramButton(RefreshButton, TelegramCallbacks.Refresh)]);
+        return new TelegramKeyboard(rows);
+    }
+
+    /// <summary>The PCs a project is open on, the chosen one marked: pressing another sends the project's text there.</summary>
+    public static TelegramKeyboard MachineSwitchKeyboard(string projectKey, IReadOnlyList<MachinePresence> machines, string? chosen) =>
+        new([.. machines.Chunk(MachinesPerRow).Select(chunk => (IReadOnlyList<TelegramButton>)[.. chunk.Select(m =>
+            new TelegramButton($"{(m.Name == chosen ? "✓ " : string.Empty)}💻 {m.Name}", TelegramCallbacks.SwitchMachine(projectKey, m.Name)))])]);
+
+    /// <summary>The most pressing state of a project's tabs: waiting, then working, then idle.</summary>
+    public static BridgeTabState StateOf(WorkspaceProject project) =>
+        project.Tabs.Any(t => t.State == BridgeTabState.Waiting) ? BridgeTabState.Waiting
+        : project.Tabs.Any(t => t.State == BridgeTabState.Working) ? BridgeTabState.Working
+        : project.Tabs.Any(t => t.State == BridgeTabState.Idle) ? BridgeTabState.Idle
+        : BridgeTabState.None;
 
     /// <summary>Header of a finished turn; the assistant text follows it.</summary>
     public static string TurnFinished(BridgeTurnFinished turn)

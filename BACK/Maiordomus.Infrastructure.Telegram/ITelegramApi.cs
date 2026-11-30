@@ -26,13 +26,31 @@ public interface ITelegramApi
 
     /// <summary>Sets the command menu Telegram clients show for the bot (<c>setMyCommands</c>).</summary>
     Task SetMyCommandsAsync(IReadOnlyList<TelegramCommand> commands, CancellationToken ct);
+
+    /// <summary>
+    /// Sends one message into a topic of the chat (<paramref name="threadId"/>; null for the chat itself), with
+    /// optional buttons; returns its message id. Throws <see cref="TelegramTopicGoneException"/> when the topic was deleted.
+    /// </summary>
+    Task<int> SendMessageAsync(long chatId, int? threadId, string text, TelegramKeyboard? keyboard, CancellationToken ct);
+
+    /// <summary>Creates a topic in the user's private chat with the bot (<c>createForumTopic</c>); returns its thread id.</summary>
+    Task<int> CreateTopicAsync(long chatId, string name, CancellationToken ct);
+
+    /// <summary>Whether topic mode is on for the bot's private chats (BotFather setting, <c>getMe</c>'s <c>has_topics_enabled</c>).</summary>
+    Task<bool> TopicsEnabledAsync(CancellationToken ct);
 }
+
+/// <summary>The topic a message was sent to no longer exists (the user deleted it).</summary>
+public sealed class TelegramTopicGoneException(string message, Exception? inner = null) : Exception(message, inner);
 
 /// <summary>One entry of the bot's command menu: <see cref="Command"/> without the slash.</summary>
 public sealed record TelegramCommand(string Command, string Description);
 
-/// <summary>An inline button; <see cref="Data"/> comes back in the callback query (at most 64 bytes).</summary>
-public sealed record TelegramButton(string Text, string Data);
+/// <summary>
+/// An inline button; <see cref="Data"/> comes back in the callback query (at most 64 bytes). With <see cref="Url"/>
+/// the button opens that link instead (a topic of the chat) and carries no data.
+/// </summary>
+public sealed record TelegramButton(string Text, string Data, string? Url = null);
 
 /// <summary>Rows of inline buttons.</summary>
 public sealed record TelegramKeyboard(IReadOnlyList<IReadOnlyList<TelegramButton>> Rows)
