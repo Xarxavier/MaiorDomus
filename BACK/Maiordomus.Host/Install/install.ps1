@@ -179,10 +179,10 @@ param(
             # Already added on an earlier run: refresh it instead.
             & $claude.Source plugin marketplace update maiordomus
         }
+        # install succeeds without upgrading an already-installed plugin, so update always follows
+        # (a no-op when it is current).
         & $claude.Source plugin install maiordomus@maiordomus
-        if ($LASTEXITCODE -ne 0) {
-            & $claude.Source plugin update maiordomus@maiordomus
-        }
+        & $claude.Source plugin update maiordomus@maiordomus
         if ($LASTEXITCODE -ne 0) {
             Write-Warn 'Plugin: Claude Code reported an error; see the output above.'
             return 'failed'
@@ -231,7 +231,16 @@ param(
 
             Stop-Agent
             New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-            Copy-Item -Path (Join-Path $extracted '*') -Destination $InstallDir -Recurse -Force
+            # Windows may hold the stopped agent's executable open for a moment after the process exits.
+            for ($attempt = 1; ; $attempt++) {
+                try {
+                    Copy-Item -Path (Join-Path $extracted '*') -Destination $InstallDir -Recurse -Force -ErrorAction Stop
+                    break
+                } catch [System.IO.IOException] {
+                    if ($attempt -ge 10) { throw }
+                    Start-Sleep -Seconds 1
+                }
+            }
             Write-Note "Installed in $InstallDir"
         } finally {
             Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue

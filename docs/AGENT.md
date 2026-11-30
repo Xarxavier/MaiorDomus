@@ -41,7 +41,7 @@ What it does, in order:
 4. Configures the agent through its own `config set` command: `serverUrl` (this server), `token`, `workingDirectory` (created if missing). The token is not written anywhere else.
 5. Runs `maiordomus-agent doctor` and reports problems without failing the install.
 6. Autostart (unless `-NoAutostart`): the value `MaiordomusAgent` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` runs `conhost.exe --headless "<install-dir>\maiordomus-agent.exe" run` at logon, which starts the console agent with no window at all (Windows 10 1809 or later). It is also started right away when a token is configured. A headless console shows no output: to watch the logs, stop it and run `maiordomus-agent run` in a terminal.
-7. Plugin (unless `-NoPlugin`, and only when `claude` is on `PATH` and the server sets `APP_REPOSITORY_URL`): `claude plugin marketplace add <repository>` and `claude plugin install maiordomus@maiordomus` (or `update` when already present).
+7. Plugin (unless `-NoPlugin`, and only when `claude` is on `PATH` and the server sets `APP_REPOSITORY_URL`): `claude plugin marketplace add <repository>` and `claude plugin install maiordomus@maiordomus` followed by `claude plugin update maiordomus@maiordomus` (install alone leaves an older installed version in place).
 
 Running the command again updates the agent and the plugin and keeps your configuration. The script only changes the current user's profile and does not touch the execution policy. On failure it stops with an error (exit code 1 when run with `powershell -File`).
 
