@@ -59,7 +59,7 @@ Each running terminal window that implements the bridge:
 | `last_reply` | `tabId` | `{ "text": "<last assistant text of the current Claude session, ≤ 16 000 chars>", "at": "<timestamp>" }` |
 | `open_tab` | `cwd` (absolute path of an existing directory), `title` (optional, ≤ 64 chars), `claude` (bool: start Claude Code in the tab), `prompt` (optional, same rules as `send_text` text; only with `claude:true`) | `{ "tabId": "<new tab id>" }` — opens and focuses a new tab in `cwd`; with `claude:true` starts Claude Code there and, only once Claude is confirmed `idle` (never while a dialog such as the workspace-trust question is shown), types `prompt` followed by Enter (the prompt may be a slash command such as `/init` followed by context on the next lines) |
 
-Error codes: `unknown_tab`, `remote_disabled`, `no_claude`, `busy` (Claude is `working` and the terminal refuses to queue), `invalid`, `not_found` (`open_tab` directory does not exist), `internal`.
+Error codes: `unknown_tab`, `remote_disabled`, `no_claude`, `busy` (a permission or selection prompt is open, or the terminal refuses text while Claude is `working`; terminals should accept `send_text` while `working`, since Claude Code queues typed text for its next turn, and re-check that no prompt opened before pressing the delayed Enter), `invalid`, `not_found` (`open_tab` directory does not exist), `internal`.
 
 `open_tab` is refused with `remote_disabled` when remote control is off for the whole window. The new tab follows the terminal's default `remote` setting.
 
