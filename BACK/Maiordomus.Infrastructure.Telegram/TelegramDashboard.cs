@@ -38,7 +38,19 @@ public static class TelegramDashboard
     public static string Text(WorkspaceView view)
     {
         var text = new StringBuilder();
-        text.Append("🖥️ Maiordomus · ").AppendLine(view.Mode == WorkspaceMode.Work ? "🛠️ Work mode" : "🏠 Assistant mode");
+        text.Append("🖥️ Maiordomus · ").AppendLine(view switch
+        {
+            { Asleep: true } => "😴 Asleep",
+            { Mode: WorkspaceMode.Work } => "🛠️ Work mode",
+            { WorkEnabled: false } => "🏠 Assistant mode · Work off",
+            _ => "🏠 Assistant mode",
+        });
+        if (view.Asleep)
+        {
+            text.Append("The assistant is asleep: your PCs are disconnected. /wake wakes it up.");
+            return text.ToString();
+        }
+
         if (view.Machines.Count == 0)
         {
             text.Append("No agent has connected yet. Install it from your Maiordomus panel.");
@@ -91,6 +103,11 @@ public static class TelegramDashboard
 
     public static TelegramKeyboard Keyboard(WorkspaceView view)
     {
+        if (view.Asleep)
+        {
+            return new TelegramKeyboard([[new TelegramButton(RefreshButton, TelegramCallbacks.Refresh)]]);
+        }
+
         var rows = new List<IReadOnlyList<TelegramButton>>();
         foreach (var chunk in view.Machines.Chunk(MachinesPerRow))
         {

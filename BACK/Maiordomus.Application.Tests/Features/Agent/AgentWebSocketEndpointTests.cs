@@ -7,6 +7,7 @@ using Maiordomus.Application.Common.Abstractions;
 using Maiordomus.Application.Common.Entities;
 using Maiordomus.Application.Features.Conversations;
 using Maiordomus.Application.Features.Conversations.ReceiveInboundMessage;
+using Maiordomus.Application.Features.Workspace.SetAsleep;
 using Maiordomus.Application.Tests.Support;
 using Maiordomus.Host.Agents;
 using Microsoft.AspNetCore.TestHost;
@@ -32,14 +33,22 @@ public class AgentWebSocketEndpointTests
         return client.ConnectAsync(new Uri(factory.Server.BaseAddress, "api/agent/ws"), Ct);
     }
 
-    private static async Task<JsonElement> ReceiveAsync(WebSocket socket)
+    /// <summary>The next frame, skipping the Work switch every connect carries unless <paramref name="workState"/>.</summary>
+    private static async Task<JsonElement> ReceiveAsync(WebSocket socket, bool workState = false)
     {
         var buffer = new byte[64 * 1024];
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(10));
-        var result = await socket.ReceiveAsync(buffer, timeout.Token);
-        Assert.Equal(WebSocketMessageType.Text, result.MessageType);
-        return JsonDocument.Parse(Encoding.UTF8.GetString(buffer, 0, result.Count)).RootElement.Clone();
+        while (true)
+        {
+            var result = await socket.ReceiveAsync(buffer, timeout.Token);
+            Assert.Equal(WebSocketMessageType.Text, result.MessageType);
+            var frame = JsonDocument.Parse(Encoding.UTF8.GetString(buffer, 0, result.Count)).RootElement.Clone();
+            if (workState || frame.GetProperty("type").GetString() is not ("work_enabled" or "work_disabled"))
+            {
+                return frame;
+            }
+        }
     }
 
     private static Task SendAsync(WebSocket socket, object frame) =>
@@ -94,6 +103,7 @@ public class AgentWebSocketEndpointTests
         var revoked = await session.DeleteAsync($"/api/tokens/{created.GetProperty("id").GetString()}", Ct);
 
         Assert.Equal(HttpStatusCode.NoContent, revoked.StatusCode);
+        Assert.Equal("work_enabled", (await ReceiveAsync(socket, workState: true)).GetProperty("type").GetString());
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(10));
         var result = await socket.ReceiveAsync(new byte[1024], timeout.Token);
@@ -146,6 +156,108 @@ public class AgentWebSocketEndpointTests
         var error = await Assert.ThrowsAnyAsync<Exception>(() => client.ConnectAsync(new Uri(factory.Server.BaseAddress, "api/agent/ws"), Ct));
 
         Assert.Contains("401", error.Message);
+    }
+
+    private static async Task<Guid> UserIdAsync(TestHostFactory factory, string email)
+    {
+        await using var db = factory.Db();
+        return db.Set<User>().Single(u => u.Email == email).Id;
+    }
+
+    private static async Task SetAsleepAsync(TestHostFactory factory, Guid userId, bool asleep)
+    {
+        await using var scope = factory.Services.CreateAsyncScope();
+        await scope.ServiceProvider.GetRequiredService<ISetAsleepHandler>().ExecuteAsync(Ct, new SetAsleepRequest(userId, asleep));
+    }
+
+    private static HttpClient TokenClient(TestHostFactory factory, string token)
+    {
+        var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+        return client;
+    }
+
+    [Fact]
+    public async Task While_asleep_the_upgrade_itself_is_refused_with_409_and_the_asleep_state_header()
+    {
+        using var factory = new TestHostFactory();
+        var token = await TokenAsync(factory, "ana@example.com");
+        var userId = await UserIdAsync(factory, "ana@example.com");
+        await SetAsleepAsync(factory, userId, asleep: true);
+        using var plain = TokenClient(factory, token);
+
+        var upgrade = await Assert.ThrowsAnyAsync<Exception>(() => ConnectAsync(factory, token));
+        var response = await plain.GetAsync("/api/agent/ws", Ct);
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>(Ct);
+
+        Assert.Contains("409", upgrade.Message);
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Equal([AgentHub.AsleepState], response.Headers.GetValues(AgentHub.StateHeader));
+        Assert.Equal("msnAgentAsleep", body.GetProperty("message").GetString());
+        Assert.False(factory.Services.GetRequiredService<IAgentRelay>().GetPresence(userId).Online);
+    }
+
+    [Fact]
+    public async Task After_wake_the_agent_connects_and_is_told_the_work_switch_first()
+    {
+        using var factory = new TestHostFactory();
+        var token = await TokenAsync(factory, "ana@example.com");
+        var userId = await UserIdAsync(factory, "ana@example.com");
+        await SetAsleepAsync(factory, userId, asleep: true);
+        await SetAsleepAsync(factory, userId, asleep: false);
+        await factory.Services.GetRequiredService<IAgentRelay>().WakeAsync(userId, Ct);
+
+        using var socket = await ConnectAsync(factory, token);
+        var first = await ReceiveAsync(socket, workState: true);
+
+        Assert.Equal("work_enabled", first.GetProperty("type").GetString());
+    }
+
+    [Fact]
+    public async Task Agent_state_contract_is_exactly_awake_and_work_enabled_as_json_booleans()
+    {
+        using var factory = new TestHostFactory();
+        using var ana = TokenClient(factory, await TokenAsync(factory, "ana@example.com"));
+
+        var response = await ana.GetAsync("/api/agent/state", Ct);
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>(Ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("application/json", response.Content.Headers.ContentType?.MediaType);
+        Assert.Equal(["awake", "workEnabled"], body.EnumerateObject().Select(p => p.Name));
+        Assert.All(body.EnumerateObject(), p => Assert.Equal(JsonValueKind.True, p.Value.ValueKind));
+    }
+
+    [Fact]
+    public async Task Agent_state_tells_the_token_owner_whether_to_wake_and_whether_work_is_on()
+    {
+        using var factory = new TestHostFactory();
+        var token = await TokenAsync(factory, "ana@example.com");
+        var bobToken = await TokenAsync(factory, "bob@example.com");
+        using var ana = TokenClient(factory, token);
+        using var bob = TokenClient(factory, bobToken);
+
+        var awake = await ana.GetFromJsonAsync<JsonElement>("/api/agent/state", Ct);
+        await SetAsleepAsync(factory, await UserIdAsync(factory, "ana@example.com"), asleep: true);
+        var asleep = await ana.GetFromJsonAsync<JsonElement>("/api/agent/state", Ct);
+        var bobState = await bob.GetFromJsonAsync<JsonElement>("/api/agent/state", Ct);
+
+        Assert.Equal("{\"awake\":true,\"workEnabled\":true}", awake.GetRawText());
+        Assert.Equal("{\"awake\":false,\"workEnabled\":false}", asleep.GetRawText());
+        Assert.True(bobState.GetProperty("awake").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Agent_state_needs_a_personal_token()
+    {
+        using var factory = new TestHostFactory();
+        var session = await factory.SignedInClientAsync("ana@example.com");
+
+        var withCookie = await session.GetAsync("/api/agent/state", Ct);
+        var anonymous = await factory.CreateClient().GetAsync("/api/agent/state", Ct);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, withCookie.StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
     }
 
     [Fact]

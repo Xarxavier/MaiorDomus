@@ -38,6 +38,14 @@ internal sealed class FakeBridgeServer : IAsyncDisposable
     /// <summary>Tab id an <c>open_tab</c> request answers with.</summary>
     public string OpenedTabId { get; set; } = "9-1";
 
+    /// <summary>What <c>last_reply</c> answers.</summary>
+    public string LastReplyText { get; set; } = "The last reply.";
+
+    private int _openClients;
+
+    /// <summary>Client connections being served (after a successful hello) that the client has not closed.</summary>
+    public int OpenClients => Volatile.Read(ref _openClients);
+
     /// <summary>When true requests get no response at all (to test the agent's timeout).</summary>
     public bool Silent { get; set; }
 
@@ -119,6 +127,7 @@ internal sealed class FakeBridgeServer : IAsyncDisposable
 
     private async Task ServeAsync(TcpClient socket)
     {
+        var counted = false;
         try
         {
             var stream = socket.GetStream();
@@ -133,6 +142,8 @@ internal sealed class FakeBridgeServer : IAsyncDisposable
             }
 
             Hellos++;
+            Interlocked.Increment(ref _openClients);
+            counted = true;
             await writer.WriteLineAsync(JsonSerializer.Serialize(new { type = "hello", app = "fake-terminal", version = "1.0.0", protocol = 1, machine = "box" }));
             lock (_clients)
             {
@@ -159,12 +170,20 @@ internal sealed class FakeBridgeServer : IAsyncDisposable
                     ? new { id, ok = true, result = new { tabs = Tabs } }
                     : FailWith is { } error ? new { id, ok = false, error }
                     : type == "open_tab" ? new { id, ok = true, result = (object)new { tabId = OpenedTabId } }
+                    : type == "last_reply" ? new { id, ok = true, result = (object)new { text = LastReplyText, at = "2026-01-01T10:00:00Z" } }
                     : new { id, ok = true, result = new { } };
                 await writer.WriteLineAsync(JsonSerializer.Serialize(response));
             }
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException or SocketException)
         {
+        }
+        finally
+        {
+            if (counted)
+            {
+                Interlocked.Decrement(ref _openClients);
+            }
         }
     }
 

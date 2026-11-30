@@ -1,3 +1,5 @@
+using Maiordomus.Application.Features.Conversations.CancelPendingPrompts;
+using Maiordomus.Application.Features.Conversations.GetLastReply;
 using Maiordomus.Application.Features.Conversations.GetNextPendingPrompt;
 using Maiordomus.Application.Features.Conversations.ReactToCurrentMessage;
 using Maiordomus.Application.Features.Conversations.ReceiveInboundMessage;
@@ -20,6 +22,8 @@ public static class ServiceExtensions
         services.AddScoped<IReleasePromptHandler, ReleasePromptHandler>();
         services.AddScoped<IResetConversationHandler, ResetConversationHandler>();
         services.AddScoped<IReactToCurrentMessageHandler, ReactToCurrentMessageHandler>();
+        services.AddScoped<IGetLastReplyHandler, GetLastReplyHandler>();
+        services.AddScoped<ICancelPendingPromptsHandler, CancelPendingPromptsHandler>();
         return services;
     }
 }

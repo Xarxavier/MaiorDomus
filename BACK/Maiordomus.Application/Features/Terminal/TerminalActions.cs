@@ -74,7 +74,7 @@ public sealed class TerminalActions(
 
     public async Task<TerminalTabsResponse> ListAsync(Guid userId, string? machine, CancellationToken ct)
     {
-        var selected = (await SelectionAsync(userId, ct)).Machine;
+        var selected = (await WorkSelectionAsync(userId, ct)).Machine;
         var machines = relay.GetMachines(userId);
         if (machine is not null)
         {
@@ -98,6 +98,7 @@ public sealed class TerminalActions(
     public async Task<TerminalActionResponse> RequestCloneAsync(
         Guid userId, string url, string? machine, bool open, string? prompt, string? title, CancellationToken ct)
     {
+        await WorkSelectionAsync(userId, ct);
         url = url.Trim();
         if (!BridgeRules.IsValidCloneUrl(url))
         {
@@ -137,6 +138,7 @@ public sealed class TerminalActions(
     public async Task<TerminalActionResponse> RequestOpenTabAsync(
         Guid userId, string path, string? prompt, string? machine, string? title, CancellationToken ct)
     {
+        await WorkSelectionAsync(userId, ct);
         path = path.Trim();
         if (!BridgeRules.IsValidPath(path))
         {
@@ -164,6 +166,7 @@ public sealed class TerminalActions(
     /// <summary>Asks to type <paramref name="text"/> into an existing tab, with the same rules as Work mode.</summary>
     public async Task<TerminalActionResponse> RequestSendAsync(Guid userId, string tabId, string text, string? machine, CancellationToken ct)
     {
+        await WorkSelectionAsync(userId, ct);
         var checkedText = CheckPrompt(text) ?? throw new BusinessException(ErrorCodes.TerminalTextInvalid);
         var target = await ResolveMachineAsync(userId, machine, needsTerminal: true, ct);
         var tab = target.Tabs.FirstOrDefault(t => t.TabId == tabId) ?? throw new BusinessException(ErrorCodes.TerminalTabNotFound);
@@ -473,6 +476,7 @@ public sealed class TerminalActions(
         BridgeCommandOutcome.MachineOffline => $"{machine} is offline",
         BridgeCommandOutcome.NoBridge => $"no terminal is running on {machine}",
         BridgeCommandOutcome.Invalid => "the request is not valid",
+        BridgeCommandOutcome.WorkDisabled => "Work is off (/workon turns it back on)",
         _ => result.Error switch
         {
             "timeout" => "the agent did not answer in time",
@@ -512,6 +516,13 @@ public sealed class TerminalActions(
 
     /// <summary>12 lowercase hex characters (48 random bits): short enough for a chat button, never guessable in 10 minutes.</summary>
     private static string NewKey() => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(6));
+
+    /// <summary>The user's selection; <c>msnWorkDisabled</c> when Work is off or the assistant is asleep.</summary>
+    private async Task<GetSelectionResponse> WorkSelectionAsync(Guid userId, CancellationToken ct)
+    {
+        var selection = await SelectionAsync(userId, ct);
+        return selection.WorkOn ? selection : throw new BusinessException(ErrorCodes.WorkDisabled);
+    }
 
     private async Task<GetSelectionResponse> SelectionAsync(Guid userId, CancellationToken ct)
     {

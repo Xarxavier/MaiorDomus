@@ -11,6 +11,8 @@ namespace Maiordomus.Agent.Infrastructure.Bridge;
 /// server connection, which comes and goes (<see cref="AttachAsync"/> / <see cref="Detach"/>).
 /// Terminals are found by scanning the bridges directory on every change it sees and every few seconds,
 /// so a terminal that starts, restarts on a new port or exits is picked up without restarting the agent.
+/// The user's Work switch starts and stops all of it (<see cref="StartAsync"/> / <see cref="StopAsync"/>):
+/// stopped, no terminal connection, directory watch or rescan is left, and commands get <c>bridge_unavailable</c>.
 /// </summary>
 internal sealed class BridgeManager(
     string directory,
@@ -18,7 +20,7 @@ internal sealed class BridgeManager(
     Func<int, bool> isAlive,
     Action<string>? log = null,
     TimeSpan? requestTimeout = null,
-    TimeSpan? rescanInterval = null) : IBridgeCommands, IAsyncDisposable
+    TimeSpan? rescanInterval = null) : IBridgeCommands, IWorkSwitch, IAsyncDisposable
 {
     public static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(10);
     public static readonly TimeSpan DefaultRescanInterval = TimeSpan.FromSeconds(5);
@@ -30,8 +32,39 @@ internal sealed class BridgeManager(
     private readonly SemaphoreSlim _scanLock = new(1, 1);
     private readonly SemaphoreSlim _publishLock = new(1, 1);
     private readonly SemaphoreSlim _changed = new(0);
+    private readonly SemaphoreSlim _lifecycle = new(1, 1);
     private IAgentConnection? _server;
     private BridgeTabsFrame? _lastPublished;
+    private FileSystemWatcher? _watcher;
+    private CancellationTokenSource? _runStop;
+    private Task? _loop;
+
+    /// <summary>Set by <see cref="StopAsync"/> (Work off) until the next <see cref="StartAsync"/>: scans and commands do nothing.</summary>
+    private volatile bool _stopped;
+
+    /// <summary>Whether the scan loop started by <see cref="StartAsync"/> runs.</summary>
+    public bool Running
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _loop is not null;
+            }
+        }
+    }
+
+    /// <summary>Whether the bridges directory is being watched; exposed for tests and diagnostics.</summary>
+    public bool Watching
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _watcher is not null;
+            }
+        }
+    }
 
     public int ConnectedBridges
     {
@@ -59,27 +92,150 @@ internal sealed class BridgeManager(
     private List<TerminalTab> MergedTabs() =>
         [.. _clients.Values.OrderBy(c => c.Endpoint.Pid).SelectMany(c => c.Tabs).DistinctBy(t => t.TabId).Take(BridgeRules.MaxTabs)];
 
-    /// <summary>Watches the bridges directory and rescans until cancelled.</summary>
-    public async Task RunAsync(CancellationToken ct)
+    public Task SetEnabledAsync(bool enabled, CancellationToken ct) => enabled ? StartAsync() : StopAsync();
+
+    /// <summary>Starts watching and scanning (once; a running manager is left as is).</summary>
+    public async Task StartAsync()
     {
-        using var watcher = TryWatch();
-        while (!ct.IsCancellationRequested)
+        await _lifecycle.WaitAsync();
+        try
         {
-            try
-            {
-                await ScanAsync(ct);
-                await _changed.WaitAsync(_rescanInterval, ct);
-                // Give a terminal that is writing its file a moment to finish.
-                await Task.Delay(TimeSpan.FromMilliseconds(50), ct);
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            if (_loop is not null)
             {
                 return;
             }
-            catch (Exception ex)
+
+            _stopped = false;
+            var stop = new CancellationTokenSource();
+            lock (_gate)
             {
-                log?.Invoke($"Scanning terminal bridges failed: {ex.Message}");
+                _runStop = stop;
+                _loop = Task.Run(() => RunAsync(stop.Token));
             }
+
+            log?.Invoke("Terminal bridges on.");
+        }
+        finally
+        {
+            _lifecycle.Release();
+        }
+    }
+
+    /// <summary>
+    /// Stops everything bridge-related and waits for it: the scan loop with its directory watch and rescan wait,
+    /// every terminal connection (their pending requests fail), queued change signals. <see cref="StartAsync"/>
+    /// starts it all again; the server connection stays attached.
+    /// </summary>
+    public async Task StopAsync()
+    {
+        await _lifecycle.WaitAsync();
+        try
+        {
+            _stopped = true;
+            CancellationTokenSource? stop;
+            Task? loop;
+            lock (_gate)
+            {
+                (stop, loop) = (_runStop, _loop);
+            }
+
+            if (stop is not null && loop is not null)
+            {
+                try
+                {
+                    await stop.CancelAsync();
+                    await loop;
+                }
+                catch (Exception ex)
+                {
+                    // The loop died on its own; it is stopped all the same.
+                    TryLog($"The terminal bridge loop failed: {ex.GetType().Name}.");
+                }
+                finally
+                {
+                    // Always cleared, so a failed stop can never turn the next start into a no-op.
+                    lock (_gate)
+                    {
+                        (_runStop, _loop) = (null, null);
+                    }
+
+                    stop.Dispose();
+                }
+
+                TryLog("Terminal bridges off.");
+            }
+
+            await DropClientsAsync();
+            while (_changed.Wait(0))
+            {
+                // Signals from the old watch would only trigger a needless scan after the next start.
+            }
+
+            lock (_gate)
+            {
+                // The next start publishes its tabs even if they are the same as before.
+                _lastPublished = null;
+            }
+        }
+        finally
+        {
+            _lifecycle.Release();
+        }
+    }
+
+    private void TryLog(string line)
+    {
+        try
+        {
+            log?.Invoke(line);
+        }
+        catch (Exception)
+        {
+            // Logging must never break stopping.
+        }
+    }
+
+    /// <summary>Watches the bridges directory and rescans until cancelled.</summary>
+    public async Task RunAsync(CancellationToken ct)
+    {
+        var watcher = TryWatch();
+        lock (_gate)
+        {
+            _watcher = watcher;
+        }
+
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                try
+                {
+                    await ScanAsync(ct);
+                    await _changed.WaitAsync(_rescanInterval, ct);
+                    // Give a terminal that is writing its file a moment to finish.
+                    await Task.Delay(TimeSpan.FromMilliseconds(50), ct);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    log?.Invoke($"Scanning terminal bridges failed: {ex.Message}");
+                }
+            }
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                if (ReferenceEquals(_watcher, watcher))
+                {
+                    _watcher = null;
+                }
+            }
+
+            watcher?.Dispose();
         }
     }
 
@@ -89,6 +245,11 @@ internal sealed class BridgeManager(
         await _scanLock.WaitAsync(ct);
         try
         {
+            if (_stopped)
+            {
+                return;
+            }
+
             var endpoints = BridgeDiscovery.Scan(directory, isAlive, log).ToDictionary(e => e.FilePath, StringComparer.Ordinal);
             List<BridgeClient> stale;
             lock (_gate)
@@ -156,6 +317,11 @@ internal sealed class BridgeManager(
 
     private async Task<BridgeResultFrame> ExecuteAsync(BridgeCommandFrame command, CancellationToken ct)
     {
+        if (_stopped)
+        {
+            return new BridgeResultFrame(command.Id, false, "bridge_unavailable");
+        }
+
         if (command.Kind == BridgeCommandKind.OpenTab)
         {
             return await OpenTabAsync(command, ct);
@@ -198,6 +364,9 @@ internal sealed class BridgeManager(
                 request["type"] = "answer";
                 request["choice"] = command.Choice;
                 break;
+            case BridgeCommandKind.LastReply:
+                request["type"] = "last_reply";
+                break;
             default:
                 request["type"] = "focus";
                 break;
@@ -206,9 +375,14 @@ internal sealed class BridgeManager(
         try
         {
             var response = await owner.RequestAsync(request, _requestTimeout, ct);
-            return response["ok"] is JsonValue ok && ok.TryGetValue<bool>(out var success) && success
-                ? new BridgeResultFrame(command.Id, true, null)
-                : new BridgeResultFrame(command.Id, false, BridgeRules.ErrorCodeOf(BridgeClient.Str(response, "error")));
+            if (response["ok"] is not JsonValue ok || !ok.TryGetValue<bool>(out var success) || !success)
+            {
+                return new BridgeResultFrame(command.Id, false, BridgeRules.ErrorCodeOf(BridgeClient.Str(response, "error")));
+            }
+
+            return command.Kind == BridgeCommandKind.LastReply
+                ? new BridgeResultFrame(command.Id, true, null, Text: LastReplyText(response["result"] as JsonObject))
+                : new BridgeResultFrame(command.Id, true, null);
         }
         catch (TimeoutException)
         {
@@ -371,6 +545,19 @@ internal sealed class BridgeManager(
         }
     }
 
+    /// <summary>The <c>last_reply</c> text, cleaned like <c>turn_finished</c> but keeping its end when too long; null when empty.</summary>
+    private static string? LastReplyText(JsonObject? result)
+    {
+        var text = BridgeRules.Clean(result is null ? null : BridgeClient.Str(result, "text"), int.MaxValue, singleLine: false);
+        if (text.Length > BridgeRules.MaxTextLength)
+        {
+            var start = text.Length - BridgeRules.MaxTextLength;
+            text = text[(char.IsLowSurrogate(text[start]) ? start + 1 : start)..];
+        }
+
+        return text.Length == 0 ? null : text;
+    }
+
     private static List<BridgeOptionItem> ReadOptions(JsonArray? items)
     {
         var options = new List<BridgeOptionItem>();
@@ -483,19 +670,27 @@ internal sealed class BridgeManager(
         }
     }
 
-    public async ValueTask DisposeAsync()
+    private async Task DropClientsAsync()
     {
         List<BridgeClient> clients;
         lock (_gate)
         {
             clients = [.. _clients.Values];
             _clients.Clear();
-            _server = null;
         }
 
         foreach (var client in clients)
         {
             await client.DisposeAsync();
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await StopAsync();
+        lock (_gate)
+        {
+            _server = null;
         }
     }
 }

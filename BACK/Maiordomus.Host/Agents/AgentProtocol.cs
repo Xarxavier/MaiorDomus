@@ -29,7 +29,8 @@ public sealed record AgentBridgeNeedsYouFrame(string TabId, string Title, string
 /// <param name="Path">A clone's folder (<c>result.path</c>), cleaned; also sent with <c>repo_exists</c>.</param>
 /// <param name="TabId">A new tab's id (<c>result.tabId</c>), when valid.</param>
 /// <param name="Exists">Whether the clone folder is already taken (<c>result.exists</c>).</param>
-public sealed record AgentBridgeResultFrame(string Id, bool Ok, string? Error, string? Path = null, string? TabId = null, bool Exists = false) : AgentFrame;
+/// <param name="Text">A tab's last assistant text (<c>result.text</c>, answer to <c>bridge_last_reply</c>), cleaned and cut.</param>
+public sealed record AgentBridgeResultFrame(string Id, bool Ok, string? Error, string? Path = null, string? TabId = null, bool Exists = false, string? Text = null) : AgentFrame;
 
 /// <summary>
 /// The server side of the agent protocol. Hand-written JSON, mirroring the agent's serializer, so the
@@ -67,6 +68,13 @@ public static class AgentProtocol
 
     public static string Ping() => new JsonObject { ["type"] = "ping" }.ToJsonString(Options);
 
+    /// <summary><c>work_enabled</c> / <c>work_disabled</c>: whether the agent may run its terminal bridges. Sent on every connect and on change.</summary>
+    public static string WorkState(bool enabled) =>
+        new JsonObject { ["type"] = enabled ? "work_enabled" : "work_disabled" }.ToJsonString(Options);
+
+    /// <summary><c>sleep</c>: the user put the assistant to sleep; the agent stops everything, disconnects and only polls its state.</summary>
+    public static string Sleep() => new JsonObject { ["type"] = "sleep" }.ToJsonString(Options);
+
     /// <summary>A terminal command for the agent; the caller has validated it with <see cref="BridgeRules.IsValid"/>.</summary>
     public static string Bridge(string id, BridgeCommand command)
     {
@@ -103,6 +111,7 @@ public static class AgentProtocol
                 BridgeCommandKind.Clear => "bridge_clear",
                 BridgeCommandKind.Answer => "bridge_answer",
                 BridgeCommandKind.Focus => "bridge_focus",
+                BridgeCommandKind.LastReply => "bridge_last_reply",
                 _ => throw new ArgumentOutOfRangeException(nameof(command)),
             },
             ["id"] = id,
@@ -259,13 +268,15 @@ public static class AgentProtocol
         var result = root["result"] as JsonObject;
         var path = result is null ? string.Empty : BridgeRules.Clean(ReadString(result, "path"), BridgeRules.MaxPathLength);
         var tabId = result is null ? null : ReadString(result, "tabId");
+        var text = result is null ? string.Empty : BridgeRules.Clean(ReadString(result, "text"), BridgeRules.MaxTextLength, singleLine: false);
         return new AgentBridgeResultFrame(
             id,
             ok,
             ok ? null : BridgeRules.ErrorCodeOf(ReadString(root, "error")),
             path.Length == 0 ? null : path,
             BridgeRules.IsValidTabId(tabId) ? tabId : null,
-            result is not null && ReadBool(result, "exists"));
+            result is not null && ReadBool(result, "exists"),
+            text.Length == 0 ? null : text);
     }
 
     private static string? Truncate(string? value) =>

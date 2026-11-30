@@ -46,6 +46,23 @@ public interface IAgentRelay
     /// token must cut off an agent that is already connected, not only stop new sign-ins with it.
     /// </summary>
     Task DisconnectTokenAsync(Guid tokenId, CancellationToken ct);
+
+    /// <summary>
+    /// Applies the user's Work switch (already stored) to their live agents: each is told to start or stop its
+    /// terminal bridges, and while off the relay forgets their tabs, ignores terminal events and refuses
+    /// terminal commands with <see cref="BridgeCommandOutcome.WorkDisabled"/>.
+    /// </summary>
+    Task SetWorkEnabledAsync(Guid userId, bool enabled, CancellationToken ct);
+
+    /// <summary>
+    /// The user put the assistant to sleep (already stored): every live agent of the user is told so and
+    /// disconnected, agents connecting meanwhile are refused, and every prompt still waiting or in flight is
+    /// cancelled for good (never sent or answered again). Returns how many prompts were cancelled.
+    /// </summary>
+    Task<int> SleepAsync(Guid userId, CancellationToken ct);
+
+    /// <summary>The user woke the assistant (already stored): agents of the user may connect again.</summary>
+    Task WakeAsync(Guid userId, CancellationToken ct);
 }
 
 /// <param name="LastSeenAt">Last frame or connection change of any of the user's agents; null when none connected since the server started.</param>

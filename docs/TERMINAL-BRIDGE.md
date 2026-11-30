@@ -76,10 +76,12 @@ Error codes: `unknown_tab`, `remote_disabled`, `no_claude`, `busy` (Claude is `w
 - The agent rescans `<bridges dir>` on every change it sees and every 5 seconds, so a terminal that starts, restarts on a new port or exits is picked up without restarting the agent.
 - After hello it sends `list`, then relies on `tabs` events. It forwards `tabId`, `title`, `cwd`, `focused`, `remote`, `claude.state` and `claude.reason` to the server (the `cwd` lets the owner's Claude pick a tab by project; it is never shown on the chat dashboard); `sessionId` stays on the machine.
 - A request without a response within 10 seconds is reported to the server as `timeout`.
+- `last_reply` is asked when the user switches to a tab from chat, to show where its conversation stands; a terminal that does not implement it answers an error (or nothing) and the chat simply shows nothing more.
+- When the user turns Work off (or puts the assistant to sleep) the agent closes every bridge connection and stops scanning the bridges directory until Work is turned back on; terminals need not do anything (they keep their discovery file and accept the agent again later).
 - `turn_finished` already reaches the user's chat; a terminal should not also call `maiordomus-agent notify` for the same turn.
 
 ## Security
 
 - Loopback only, per-process random token, discovery file readable only by the user: other OS users and remote hosts cannot connect.
 - The terminal never executes anything except typing text into a tab whose `remote` flag is on; it is the user's own interactive Claude session with the permissions the user gave it.
-- The agent forwards only text, `/clear`, prompt answers and focus; it never asks the terminal to run shell commands.
+- The agent forwards only text, `/clear`, prompt answers, focus and new-tab requests, and reads tab lists and last replies; it never asks the terminal to run shell commands.

@@ -9,7 +9,11 @@ using Maiordomus.Agent.Protocol;
 
 namespace Maiordomus.Agent.Cli;
 
-/// <summary>Connects to the server and serves prompts until cancelled, reconnecting with backoff.</summary>
+/// <summary>
+/// Connects to the server and serves prompts until cancelled, reconnecting with backoff. When the server puts
+/// the assistant to sleep it stays disconnected, with its terminal bridges stopped, and only polls the server
+/// every 30 seconds until it is awake again.
+/// </summary>
 internal static class RunCommand
 {
     public static async Task<int> RunAsync(AgentConfigStore store, CancellationToken ct)
@@ -39,13 +43,15 @@ internal static class RunCommand
         var runner = new ClaudeCliRunner(config, store.Directory, HooksServerCommand.ForCurrentProcess());
         var processor = new PromptProcessor(runner, TimeProvider.System, PromptProcessor.DefaultTimeout, ConsoleLog.Write);
         var machine = AgentConfigStore.MachineName(config);
-        // Terminals that expose the bridge are found and served for the whole run, across server reconnects.
+        // Terminals that expose the bridge are served only once the server said Work is on (work_enabled, sent on
+        // every connect), across reconnects, until the user turns Work off or puts the assistant to sleep.
         await using var bridge = new BridgeManager(BridgeDiscovery.ResolveDirectory(), machine, BridgeDiscovery.IsProcessAlive, ConsoleLog.Write);
-        using var stopBridge = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var bridgeLoop = bridge.RunAsync(stopBridge.Token);
         // Repositories the user confirms cloning from chat go under the local projects root only.
         var workspace = new WorkspaceCloner(AgentConfigStore.ProjectsRoot(config), config.CloneLayout, new GitProcessRunner(), ConsoleLog.Write);
-        var session = new AgentSession(processor, bridge, workspace);
+        var session = new AgentSession(processor, bridge, workspace, workSwitch: bridge, log: ConsoleLog.Write);
+        // One client for the whole run: while asleep it makes the only request the agent sends, holding no socket between polls.
+        using var http = AgentStateClient.CreateHttpClient();
+        var dormant = new DormantWaiter(new AgentStateClient(http, AgentEndpoints.State(config.ServerUrl!), config.Token!), TimeProvider.System, ConsoleLog.Write);
         var hello = new HelloFrame(AgentInfo.Version, claudeVersion, machine);
         var uri = AgentEndpoints.WebSocket(config.ServerUrl!);
         var backoff = new ReconnectBackoff();
@@ -53,13 +59,27 @@ internal static class RunCommand
         ConsoleLog.Write($"maiordomus-agent {AgentInfo.Version}, claude {claudeVersion}, machine {machine}, server {uri}");
         while (!ct.IsCancellationRequested)
         {
+            var asleep = false;
             try
             {
                 await using var connection = await WebSocketAgentConnection.ConnectAsync(uri, config.Token!, machine, ConsoleLog.Write, ct);
                 ConsoleLog.Write("Connected.");
-                backoff.Reset();
-                await session.RunAsync(connection, hello, ct);
-                ConsoleLog.Write("Server closed the connection.");
+                var connectedAt = TimeProvider.System.GetTimestamp();
+                try
+                {
+                    asleep = await session.RunAsync(connection, hello, ct) == SessionEnd.Asleep;
+                }
+                finally
+                {
+                    backoff.ConnectionEnded(TimeProvider.System.GetElapsedTime(connectedAt));
+                }
+
+                ConsoleLog.Write(asleep ? "The assistant was put to sleep: disconnecting." : "Server closed the connection.");
+            }
+            catch (AgentAsleepException)
+            {
+                asleep = true;
+                await bridge.StopAsync();
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -68,6 +88,25 @@ internal static class RunCommand
             catch (Exception ex)
             {
                 ConsoleLog.Write($"Connection lost: {ex.Message}");
+            }
+
+            if (asleep)
+            {
+                // The connection is closed and the bridges are stopped; only the state poll runs from here.
+                ConsoleLog.Write("Asleep. Checking every 30 s whether to wake up (send /wake in the chat).");
+                try
+                {
+                    await dormant.WaitUntilAwakeAsync(ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+
+                // The bridges start again only when the server says Work is on, right after this connect.
+                ConsoleLog.Write("Awake again: reconnecting.");
+                backoff.Reset();
+                continue;
             }
 
             var delay = backoff.NextDelay();
@@ -82,8 +121,7 @@ internal static class RunCommand
             }
         }
 
-        await stopBridge.CancelAsync();
-        await bridgeLoop;
+        await bridge.StopAsync();
         ConsoleLog.Write("Stopped.");
         return 0;
     }

@@ -100,7 +100,7 @@ On Windows, if Claude Code was installed through npm, `claude` resolves to a `cl
 maiordomus-agent run
 ```
 
-The agent sends `hello`, answers `ping`, and processes prompts one at a time. If the connection drops it reconnects with exponential backoff (1 s up to 60 s, with jitter). Ctrl+C (or SIGTERM) stops it gracefully and kills a Claude run in progress; a second Ctrl+C exits immediately.
+The agent sends `hello`, answers `ping`, and processes prompts one at a time. If the connection drops it reconnects with exponential backoff (1 s up to 60 s, with jitter); the delay only starts short again after a connection stayed up 30 seconds. Ctrl+C (or SIGTERM) stops it gracefully and kills a Claude run in progress; a second Ctrl+C exits immediately.
 
 Each prompt runs:
 
@@ -116,7 +116,13 @@ claude -p --output-format json [--resume <sessionId>] --mcp-config <temp file> -
 
 ### Terminal tabs (Work mode)
 
-If you use a terminal that implements the [terminal bridge](TERMINAL-BRIDGE.md), `run` also drives its tabs from chat: no configuration needed. The agent watches the bridges directory (`%LOCALAPPDATA%\maiordomus\bridges` on Windows, `${XDG_STATE_HOME:-~/.local/state}/maiordomus/bridges` elsewhere; `MAIORDOMUS_BRIDGES_DIR` overrides it), connects over `127.0.0.1` to every terminal whose process is running (files of dead processes are deleted), and reconnects when a terminal restarts. It forwards the tab list (title, state, focus, remote flag and working directory, which only your own Claude sees through the `terminal_tabs` tool; never the Claude session id), finished turns and waiting prompts to the server, and types into a tab only what the server sends for it: text, `/clear`, a prompt answer or a focus request. It also opens a new tab with Claude in an existing folder (`bridge_open_tab`) on the terminal window you are on (the one with the focused tab, else the most recently started), after you confirmed it in chat. A tab whose `remote` flag is off refuses all of them. The bridge token is never logged.
+If you use a terminal that implements the [terminal bridge](TERMINAL-BRIDGE.md), `run` also drives its tabs from chat: no configuration needed. The agent watches the bridges directory (`%LOCALAPPDATA%\maiordomus\bridges` on Windows, `${XDG_STATE_HOME:-~/.local/state}/maiordomus/bridges` elsewhere; `MAIORDOMUS_BRIDGES_DIR` overrides it), connects over `127.0.0.1` to every terminal whose process is running (files of dead processes are deleted), and reconnects when a terminal restarts. It forwards the tab list (title, state, focus, remote flag and working directory, which only your own Claude sees through the `terminal_tabs` tool; never the Claude session id), finished turns and waiting prompts to the server, and types into a tab only what the server sends for it: text, `/clear`, a prompt answer or a focus request. It also opens a new tab with Claude in an existing folder (`bridge_open_tab`) on the terminal window you are on (the one with the focused tab, else the most recently started), after you confirmed it in chat, and reads a tab's last Claude reply (`bridge_last_reply`) so the chat can show it when you switch to that tab. A tab whose `remote` flag is off refuses all of them. The bridge token is never logged.
+
+The agent only starts serving terminals once the server says Work is on (it says so every time the agent connects). `/workoff` in the chat turns all of this off on every one of your PCs: the agent closes every terminal connection and stops watching and rescanning the bridges directory, so nothing bridge-related runs until `/workon`.
+
+### Sleep
+
+`/sleep` in the chat puts the assistant to sleep: the agent stops the terminal bridge, stops a Claude run in progress (that message is cancelled, not answered later), closes its connection and waits. While asleep its only activity is one `GET <serverUrl>/api/agent/state` about every 30 seconds (with the configured token, no connection kept open in between); a network error or a rejected token is logged and it keeps checking. After `/wake` it reconnects within about 30 seconds. An agent started while the assistant is asleep is refused by the server before connecting and waits the same way.
 
 ### Repositories from chat
 

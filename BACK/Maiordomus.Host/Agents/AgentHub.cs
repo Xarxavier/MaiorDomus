@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Maiordomus.Application.Common.Abstractions;
 using Maiordomus.Application.Common.Workspace;
+using Maiordomus.Application.Features.Conversations.CancelPendingPrompts;
 using Maiordomus.Application.Features.Conversations.GetNextPendingPrompt;
 using Maiordomus.Application.Features.Conversations.RecordAgentError;
 using Maiordomus.Application.Features.Conversations.RecordAgentReply;
@@ -16,7 +17,9 @@ namespace Maiordomus.Host.Agents;
 /// One prompt is in flight per user, on the selected machine when it is online, else on any; the
 /// queue itself lives in the database, so nothing is lost when the server or an agent restarts.
 /// Every frame is attributed to the user of the token that opened the socket and to the machine of
-/// that socket, never to ids in the frame.
+/// that socket, never to ids in the frame. The user's switches are applied here too: with Work off the
+/// agents are told to stop their terminals and terminal traffic is dropped, and while the assistant is
+/// asleep no agent of the user stays connected.
 /// </summary>
 public sealed class AgentHub(
     IServiceScopeFactory scopes,
@@ -26,11 +29,16 @@ public sealed class AgentHub(
 {
     public const string ReplacedReason = "Replaced by a newer agent connection";
     public const string RevokedReason = "Token revoked";
+    public const string AsleepReason = "Assistant asleep";
     public const string TimedOutText = "Your agent did not answer within 10 minutes, so I stopped waiting. Please send your message again.";
     public const string FallbackErrorCode = "msnAgentClaudeFailed";
     public const int MaxErrorCodeLength = 64;
     public const int MaxLoggedErrorLength = 200;
     public const string AgentErrorText = "Your agent could not answer this message. Please try again.";
+
+    /// <summary>Response header of a refused upgrade while the user's assistant is asleep; its value is <see cref="AsleepState"/>.</summary>
+    public const string StateHeader = "X-Maiordomus-Agent-State";
+    public const string AsleepState = "asleep";
 
     /// <summary>Upgrade header carrying the machine name, so replacement is decided before any frame arrives.</summary>
     public const string MachineHeader = "X-Maiordomus-Machine";
@@ -86,28 +94,78 @@ public sealed class AgentHub(
     }
 
     /// <summary>Connects an agent that sent no machine name: it counts as machine <see cref="BridgeRules.DefaultMachine"/>.</summary>
-    public Task ConnectAsync(Guid userId, Guid tokenId, IAgentSocket socket, CancellationToken ct) =>
+    public Task<bool> ConnectAsync(Guid userId, Guid tokenId, IAgentSocket socket, CancellationToken ct) =>
         ConnectAsync(userId, tokenId, machine: null, socket, ct);
 
-    public async Task ConnectAsync(Guid userId, Guid tokenId, string? machine, IAgentSocket socket, CancellationToken ct)
+    /// <summary>Reads the user's switches, then connects (see the overload taking <see cref="AgentSwitches"/>).</summary>
+    public async Task<bool> ConnectAsync(Guid userId, Guid tokenId, string? machine, IAgentSocket socket, CancellationToken ct) =>
+        await ConnectAsync(userId, tokenId, machine, socket, await ReadSwitchesAsync(userId, ct), ct);
+
+    /// <summary>
+    /// The user's switches from storage, stamped with the hub's switch counter taken before the read. The agent
+    /// endpoint reads them before accepting the socket, so a storage failure never strands an accepted socket.
+    /// </summary>
+    public async Task<AgentSwitches> ReadSwitchesAsync(Guid userId, CancellationToken ct)
+    {
+        var agents = _users.GetOrAdd(userId, _ => new UserAgents());
+        long stamp;
+        lock (agents.Gate)
+        {
+            stamp = agents.SwitchStamp;
+        }
+
+        var selection = await SelectionAsync(userId, ct);
+        return new AgentSwitches(selection.Asleep, selection.WorkOn, stamp);
+    }
+
+    /// <summary>
+    /// Registers a new agent connection and tells it the user's Work switch. The switches read before take effect
+    /// before the connection is live, unless a switch changed since that read (the hub's own values are then
+    /// newer). Returns false when the user's assistant is asleep: the agent got <c>sleep</c>, its socket is
+    /// closed and it never was live.
+    /// </summary>
+    public async Task<bool> ConnectAsync(Guid userId, Guid tokenId, string? machine, IAgentSocket socket, AgentSwitches switches, CancellationToken ct)
     {
         var agents = _users.GetOrAdd(userId, _ => new UserAgents());
         var connection = new Connection(socket, tokenId, BridgeRules.MachineNameOrDefault(machine), time.GetUtcNow());
-        List<Connection> replaced;
+        List<Connection> replaced = [];
+        bool asleep;
+        bool workOn;
         lock (agents.Gate)
         {
-            replaced = TakeOver(agents, connection, connection.Machine);
-            // Registered before it becomes visible as live, so a takeover racing this connect cannot
-            // re-register a connection it already removed, and frames never miss a live connection.
-            _sockets[socket] = (userId, connection);
-            agents.Live.Add(connection);
+            if (agents.SwitchStamp == switches.Stamp)
+            {
+                agents.Asleep = switches.Asleep;
+                agents.WorkEnabled = switches.WorkEnabled;
+            }
+
+            (asleep, workOn) = (agents.Asleep, agents.WorkEnabled);
+            if (!asleep)
+            {
+                replaced = TakeOver(agents, connection, connection.Machine);
+                // Registered before it becomes visible as live, so a takeover racing this connect cannot
+                // re-register a connection it already removed, and frames never miss a live connection.
+                _sockets[socket] = (userId, connection);
+                agents.Live.Add(connection);
+            }
+        }
+
+        if (asleep)
+        {
+            logger.LogInformation("Agent of user {UserId} on machine {Machine} refused: the assistant is asleep.", userId, connection.Machine);
+            await SendQuietlyAsync(userId, socket, AgentProtocol.Sleep(), ct);
+            await CloseQuietlyAsync(socket, AgentCloseStatus.Normal, AsleepReason, ct);
+            return false;
         }
 
         logger.LogInformation("Agent of user {UserId} on machine {Machine} connected.", userId, connection.Machine);
         await CloseReplacedAsync(replaced, ct);
+        // Every connect carries the switch, so an agent that missed a change while disconnected obeys it.
+        await SendQuietlyAsync(userId, socket, AgentProtocol.WorkState(workOn), ct);
         // Only a trigger: the pump decides, under its lock, whether the in-flight prompt lost its connection.
         await PumpAsync(userId, ct);
         await RaiseAsync(e => e.MachinesChangedAsync(userId, ct));
+        return true;
     }
 
     public async Task DisconnectAsync(Guid userId, IAgentSocket socket)
@@ -152,6 +210,9 @@ public sealed class AgentHub(
                 await HandleErrorAsync(userId, error, ct);
                 await PumpAsync(userId, ct);
                 break;
+            case AgentBridgeTabsFrame or AgentBridgeTurnFinishedFrame or AgentBridgeNeedsYouFrame when !IsWorkOn(userId):
+                // Work is off: whatever a terminal still reports (sent before the agent stopped it) is dropped.
+                break;
             case AgentBridgeTabsFrame tabs:
                 connection.Tabs = tabs.Available ? tabs.Tabs : null;
                 await RaiseAsync(e => e.MachinesChangedAsync(userId, ct));
@@ -195,6 +256,11 @@ public sealed class AgentHub(
             return BridgeCommandOutcome.Invalid;
         }
 
+        if (!IsWorkOn(userId))
+        {
+            return BridgeCommandOutcome.WorkDisabled;
+        }
+
         var connection = LiveConnections(userId).FirstOrDefault(c => c.Machine == machine);
         if (connection is null)
         {
@@ -218,6 +284,11 @@ public sealed class AgentHub(
         if (!BridgeRules.IsValid(command))
         {
             return BridgeCommandResult.NotSent(BridgeCommandOutcome.Invalid);
+        }
+
+        if (!IsWorkOn(userId))
+        {
+            return BridgeCommandResult.NotSent(BridgeCommandOutcome.WorkDisabled);
         }
 
         var connection = LiveConnections(userId).FirstOrDefault(c => c.Machine == machine);
@@ -269,6 +340,101 @@ public sealed class AgentHub(
             await CloseQuietlyAsync(socket, AgentCloseStatus.Normal, RevokedReason, ct);
             await AfterRemovalAsync(entry.UserId, resend, ct);
         }
+    }
+
+    public async Task SetWorkEnabledAsync(Guid userId, bool enabled, CancellationToken ct)
+    {
+        var agents = _users.GetOrAdd(userId, _ => new UserAgents());
+        List<Connection> live;
+        lock (agents.Gate)
+        {
+            agents.WorkEnabled = enabled;
+            agents.SwitchStamp++;
+            live = [.. agents.Live];
+            if (!enabled)
+            {
+                // The agents drop their terminals; until they report them again there is nothing to drive.
+                foreach (var connection in live)
+                {
+                    connection.Tabs = null;
+                    ForgetCommands(connection);
+                }
+            }
+        }
+
+        logger.LogInformation("Work of user {UserId} turned {State}.", userId, enabled ? "on" : "off");
+        foreach (var connection in live)
+        {
+            await SendQuietlyAsync(userId, connection.Socket, AgentProtocol.WorkState(enabled), ct);
+        }
+
+        await RaiseAsync(e => e.MachinesChangedAsync(userId, ct));
+    }
+
+    public async Task<int> SleepAsync(Guid userId, CancellationToken ct)
+    {
+        var agents = _users.GetOrAdd(userId, _ => new UserAgents());
+        lock (agents.Gate)
+        {
+            // From here on no connect of the user is accepted, whatever it read before.
+            agents.Asleep = true;
+            agents.SwitchStamp++;
+        }
+
+        foreach (var (socket, entry) in _sockets.ToArray())
+        {
+            if (entry.UserId == userId)
+            {
+                await PutToSleepAsync(userId, socket, ct);
+            }
+        }
+
+        // Under the queue lock replies are recorded under, so a reply racing this either lands first or is ignored.
+        var cancelled = await UnderQueueLockAsync(userId, async () =>
+        {
+            lock (agents.Gate)
+            {
+                agents.Carrier = null;
+            }
+
+            await using var scope = scopes.CreateAsyncScope();
+            return (await scope.ServiceProvider.GetRequiredService<ICancelPendingPromptsHandler>()
+                .ExecuteAsync(ct, new CancelPendingPromptsRequest(userId))).Cancelled;
+        }, ct);
+
+        logger.LogInformation("The assistant of user {UserId} was put to sleep; {Count} prompt(s) cancelled.", userId, cancelled);
+        await RaiseAsync(e => e.MachinesChangedAsync(userId, ct));
+        return cancelled;
+    }
+
+    public Task WakeAsync(Guid userId, CancellationToken ct)
+    {
+        var agents = _users.GetOrAdd(userId, _ => new UserAgents());
+        lock (agents.Gate)
+        {
+            agents.Asleep = false;
+            agents.SwitchStamp++;
+        }
+
+        logger.LogInformation("The assistant of user {UserId} was woken.", userId);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Takes the socket out of the live set (it stops being current first, so nothing more goes out on it),
+    /// then tells the agent to sleep and closes it.
+    /// </summary>
+    private async Task PutToSleepAsync(Guid userId, IAgentSocket socket, CancellationToken ct)
+    {
+        if (!_sockets.TryRemove(socket, out var entry))
+        {
+            return;
+        }
+
+        Remove(userId, entry.Connection);
+        logger.LogInformation("Agent of user {UserId} on machine {Machine} sent to sleep.", userId, entry.Connection.Machine);
+        await SendQuietlyAsync(userId, socket, AgentProtocol.Sleep(), ct);
+        await CloseQuietlyAsync(socket, AgentCloseStatus.Normal, AsleepReason, ct);
     }
 
     /// <summary>
@@ -475,7 +641,7 @@ public sealed class AgentHub(
 
         if (command.Waiter is { } waiter)
         {
-            waiter.TrySetResult(new BridgeCommandResult(BridgeCommandOutcome.Sent, result.Ok, result.Error, result.Path, result.TabId, result.Exists));
+            waiter.TrySetResult(new BridgeCommandResult(BridgeCommandOutcome.Sent, result.Ok, result.Error, result.Path, result.TabId, result.Exists, result.Text));
             return;
         }
 
@@ -566,6 +732,25 @@ public sealed class AgentHub(
         {
             gate.Release();
         }
+    }
+
+    private bool IsWorkOn(Guid userId)
+    {
+        if (!_users.TryGetValue(userId, out var agents))
+        {
+            return true;
+        }
+
+        lock (agents.Gate)
+        {
+            return agents.WorkEnabled && !agents.Asleep;
+        }
+    }
+
+    private async Task<GetSelectionResponse> SelectionAsync(Guid userId, CancellationToken ct)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        return await scope.ServiceProvider.GetRequiredService<IGetSelectionHandler>().ExecuteAsync(ct, new GetSelectionRequest(userId));
     }
 
     /// <summary>Runs <paramref name="work"/> under the user's queue lock, the one <see cref="PumpAsync"/> holds.</summary>
@@ -709,6 +894,15 @@ public sealed class AgentHub(
 
         /// <summary>The connection the in-flight prompt went out on; null when unknown (then it is sent again).</summary>
         public Connection? Carrier { get; set; }
+
+        /// <summary>The user's Work switch as last read on a connect or set by <see cref="SetWorkEnabledAsync"/>.</summary>
+        public bool WorkEnabled { get; set; } = true;
+
+        /// <summary>Whether the assistant is asleep, as last read on a connect or set by <see cref="SleepAsync"/> / <see cref="WakeAsync"/>.</summary>
+        public bool Asleep { get; set; }
+
+        /// <summary>Bumped by every switch change, so a connect knows whether the switches it read are still current.</summary>
+        public long SwitchStamp { get; set; }
     }
 
     private sealed record KnownMachine(DateTimeOffset LastSeenAt, string? AgentVersion);
@@ -722,3 +916,6 @@ public sealed class AgentHub(
         DateTimeOffset ExpiresAt,
         TaskCompletionSource<BridgeCommandResult>? Waiter);
 }
+
+/// <summary>The user's switches as read from storage before a connect, with the hub's switch stamp of that moment.</summary>
+public sealed record AgentSwitches(bool Asleep, bool WorkEnabled, long Stamp);

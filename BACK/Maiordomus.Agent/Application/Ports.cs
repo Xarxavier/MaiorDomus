@@ -34,6 +34,15 @@ internal interface IBridgeCommands
     Task HandleAsync(BridgeCommandFrame command, IAgentConnection server, CancellationToken ct);
 }
 
+/// <summary>
+/// The terminal bridges as a whole, switched by the user's Work setting (<c>work_enabled</c> / <c>work_disabled</c>).
+/// Off means nothing bridge-related runs: no terminal connection, no directory watch, no rescan.
+/// </summary>
+internal interface IWorkSwitch
+{
+    Task SetEnabledAsync(bool enabled, CancellationToken ct);
+}
+
 /// <summary>Clones git repositories into this machine's projects folder. Every command gets exactly one result frame.</summary>
 internal interface IWorkspaceCommands
 {

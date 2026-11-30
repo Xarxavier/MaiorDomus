@@ -518,4 +518,28 @@ public class TerminalToolsTests
         Assert.Equal(ErrorCodes.RepoUrlInvalid, error.Message);
         Assert.Empty(_relay.Requests);
     }
+
+    [Fact]
+    public async Task With_work_off_or_asleep_every_terminal_tool_refuses_with_msnWorkDisabled_and_nothing_reaches_the_agent()
+    {
+        await LinkAsync();
+        await new Maiordomus.Application.Features.Workspace.SetWorkEnabled.SetWorkEnabledHandler(_db.New(), _clock)
+            .ExecuteAsync(Ct, new Maiordomus.Application.Features.Workspace.SetWorkEnabled.SetWorkEnabledRequest(Ana, Enabled: false));
+        await new Maiordomus.Application.Features.Workspace.SetAsleep.SetAsleepHandler(_db.New(), _clock)
+            .ExecuteAsync(Ct, new Maiordomus.Application.Features.Workspace.SetAsleep.SetAsleepRequest(Bob, Asleep: true));
+
+        var errors = new[]
+        {
+            await Assert.ThrowsAsync<McpException>(() => Tools(Ana).TabsAsync(ct: Ct)),
+            await Assert.ThrowsAsync<McpException>(() => Tools(Ana).CloneAsync(Url, ct: Ct)),
+            await Assert.ThrowsAsync<McpException>(() => Tools(Ana).OpenTabAsync("/srv/dev/api", ct: Ct)),
+            await Assert.ThrowsAsync<McpException>(() => Tools(Ana).SendAsync("12-1", "hello", ct: Ct)),
+            await Assert.ThrowsAsync<McpException>(() => Tools(Bob).TabsAsync(ct: Ct)),
+        };
+
+        Assert.All(errors, e => Assert.Equal(ErrorCodes.WorkDisabled, e.Message));
+        Assert.Empty(_relay.Requests);
+        Assert.Equal(0, _actions.PendingCount);
+        Assert.Empty(_telegram.Sent);
+    }
 }

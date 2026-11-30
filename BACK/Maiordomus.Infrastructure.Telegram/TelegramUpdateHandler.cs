@@ -2,6 +2,7 @@ using System.Globalization;
 using Maiordomus.Application.Common.Abstractions;
 using Maiordomus.Application.Common.Entities;
 using Maiordomus.Application.Common.Options;
+using Maiordomus.Application.Common.Workspace;
 using Maiordomus.Application.Features.Conversations;
 using Maiordomus.Application.Features.Conversations.ReceiveInboundMessage;
 using Maiordomus.Application.Features.Conversations.ResetConversation;
@@ -28,7 +29,8 @@ public sealed record TelegramIncomingCallback(string Id, long ChatId, string? Da
 /// The bot's behavior for one incoming message or button press. Chat text is untrusted: it is stored and
 /// relayed but never logged, and a chat that is not linked to a user, or is not a private chat, gets one
 /// fixed reply and reaches nothing else. In Work mode plain text is typed into the selected terminal tab;
-/// in Assistant mode it is queued for the agent's restricted Claude.
+/// in Assistant mode it is queued for the agent's restricted Claude. While the assistant is asleep nothing
+/// is queued or relayed: every message but <c>/wake</c>, <c>/status</c> and <c>/help</c> gets the asleep reply.
 /// </summary>
 public sealed class TelegramUpdateHandler(
     IResolveTelegramChatHandler resolveChat,
@@ -71,6 +73,12 @@ public sealed class TelegramUpdateHandler(
             return;
         }
 
+        if (command is not ("/wake" or "/status" or "/help") && await workspace.IsAsleepAsync(user, ct))
+        {
+            await ReplyAsync(message.ChatId, TelegramBotTexts.Asleep, ct);
+            return;
+        }
+
         switch (command)
         {
             case null when message.Text is null:
@@ -94,7 +102,8 @@ public sealed class TelegramUpdateHandler(
 
                 return;
             case "/status":
-                await ReplyAsync(message.ChatId, TelegramBotTexts.Status(relay.GetPresence(user), relay.GetMachines(user)), ct);
+                var status = await workspace.ViewAsync(user, ct);
+                await ReplyAsync(message.ChatId, TelegramBotTexts.Status(relay.GetPresence(user), relay.GetMachines(user), status.WorkEnabled, status.Asleep), ct);
                 return;
             case "/panel" or "/pcs" or "/tabs":
                 await workspace.SendDashboardAsync(user, message.ChatId, ct);
@@ -106,7 +115,13 @@ public sealed class TelegramUpdateHandler(
                 await workspace.SendDashboardAsync(user, message.ChatId, ct);
                 return;
             case "/tab" when argument is not null:
-                await ReplyAsync(message.ChatId, await SelectTabByNameAsync(user, argument, ct), ct);
+                var (reply, selected) = await SelectTabByNameAsync(user, argument, ct);
+                await ReplyAsync(message.ChatId, reply, ct);
+                if (selected is var (machine, tab))
+                {
+                    workspace.ShowLastTabReplyLater(user, message.ChatId, machine.Name, tab);
+                }
+
                 return;
             case "/tab":
                 await workspace.SendDashboardAsync(user, message.ChatId, ct);
@@ -115,7 +130,19 @@ public sealed class TelegramUpdateHandler(
                 await ReplyAsync(message.ChatId, await workspace.SetModeAsync(user, WorkspaceMode.Work, ct), ct);
                 return;
             case "/home":
-                await ReplyAsync(message.ChatId, await workspace.SetModeAsync(user, WorkspaceMode.Assistant, ct), ct);
+                await HomeAsync(user, message.ChatId, ct);
+                return;
+            case "/workoff":
+                await ReplyAsync(message.ChatId, await workspace.SetWorkEnabledAsync(user, enabled: false, ct), ct);
+                return;
+            case "/workon":
+                await ReplyAsync(message.ChatId, await workspace.SetWorkEnabledAsync(user, enabled: true, ct), ct);
+                return;
+            case "/sleep":
+                await ReplyAsync(message.ChatId, await workspace.SleepAsync(user, ct), ct);
+                return;
+            case "/wake":
+                await ReplyAsync(message.ChatId, await workspace.WakeAsync(user, ct), ct);
                 return;
             case "/help":
                 await ReplyAsync(message.ChatId, TelegramBotTexts.Help, ct);
@@ -153,18 +180,40 @@ public sealed class TelegramUpdateHandler(
         }
 
         var data = TelegramCallbacks.Parse(callback.Data);
-        var answer = data is null ? TelegramBotTexts.UnknownButton : await ApplyAsync(user, callback.ChatId, data, ct);
+        if (data is not null && data.Action != TelegramCallbackAction.Refresh && await workspace.IsAsleepAsync(user, ct))
+        {
+            await telegram.AnswerCallbackAsync(callback.Id, TelegramBotTexts.Asleep, ct);
+            return;
+        }
+
+        Func<Task>? then = null;
+        var answer = data is null ? TelegramBotTexts.UnknownButton : await ApplyAsync(user, callback.ChatId, data, followUp => then = followUp, ct);
         await telegram.AnswerCallbackAsync(callback.Id, answer, ct);
+        if (then is not null)
+        {
+            await then();
+        }
     }
 
-    private async Task<string?> ApplyAsync(Guid user, long chatId, TelegramCallbackData data, CancellationToken ct)
+    /// <summary>
+    /// Applies a button press and returns the short answer shown on the button. What the chat should show
+    /// after that answer (a previous reply) goes to <paramref name="then"/>, run once the press is answered.
+    /// </summary>
+    private async Task<string?> ApplyAsync(Guid user, long chatId, TelegramCallbackData data, Action<Func<Task>> then, CancellationToken ct)
     {
         switch (data.Action)
         {
             case TelegramCallbackAction.Work:
                 return await workspace.SetModeAsync(user, WorkspaceMode.Work, ct);
             case TelegramCallbackAction.Home:
-                return await workspace.SetModeAsync(user, WorkspaceMode.Assistant, ct);
+                var wasWorking = (await workspace.ViewAsync(user, ct)).Mode == WorkspaceMode.Work;
+                var home = await workspace.SetModeAsync(user, WorkspaceMode.Assistant, ct);
+                if (wasWorking)
+                {
+                    then(() => workspace.ShowLastAssistantReplyAsync(user, chatId, ct));
+                }
+
+                return home;
             case TelegramCallbackAction.Refresh:
                 _ = workspace.RefreshAsync(user);
                 return null;
@@ -182,23 +231,60 @@ public sealed class TelegramUpdateHandler(
                     : TelegramBotTexts.UnknownPc;
             case TelegramCallbackAction.SelectTab:
                 var view = await workspace.ViewAsync(user, ct);
-                return view.Machine is { } current && TelegramWorkspace.FindTab(current, data.TabKey!) is { } tab
-                    ? await workspace.SelectTabAsync(user, current, tab, ct)
-                    : TelegramBotTexts.UnknownTab;
+                if (!view.WorkEnabled)
+                {
+                    return TelegramBotTexts.WorkIsOff;
+                }
+
+                if (view.Machine is not { } current || TelegramWorkspace.FindTab(current, data.TabKey!) is not { } tab)
+                {
+                    return TelegramBotTexts.UnknownTab;
+                }
+
+                ShowLastTabReply(then, user, chatId, current, tab);
+                return await workspace.SelectTabAsync(user, current, tab, ct);
             case TelegramCallbackAction.ConfirmAction or TelegramCallbackAction.CancelAction:
                 // Runs in the background (a clone can take minutes); its result is posted to the chat.
                 return terminalActions.Decide(user, data.ActionKey!, data.Action == TelegramCallbackAction.ConfirmAction).Text;
             case TelegramCallbackAction.GoTo or TelegramCallbackAction.Answer:
+                if (!(await workspace.ViewAsync(user, ct)).WorkEnabled)
+                {
+                    return TelegramBotTexts.WorkIsOff;
+                }
+
                 if (workspace.FindMachine(user, data.MachineKey!) is not { } target || TelegramWorkspace.FindTab(target, data.TabKey!) is not { } targetTab)
                 {
                     return TelegramBotTexts.UnknownTab;
                 }
 
-                return data.Action == TelegramCallbackAction.GoTo
-                    ? await workspace.GoToAsync(user, target, targetTab, ct)
-                    : await workspace.AnswerAsync(user, target, targetTab, data.Choice!, ct);
+                if (data.Action == TelegramCallbackAction.Answer)
+                {
+                    return await workspace.AnswerAsync(user, target, targetTab, data.Choice!, ct);
+                }
+
+                ShowLastTabReply(then, user, chatId, target, targetTab);
+                return await workspace.GoToAsync(user, target, targetTab, ct);
             default:
                 return TelegramBotTexts.UnknownButton;
+        }
+    }
+
+    /// <summary>Once the press is answered, the tab's last reply follows in the chat, without holding up other updates.</summary>
+    private void ShowLastTabReply(Action<Func<Task>> then, Guid user, long chatId, MachinePresence machine, BridgeTab tab) =>
+        then(() =>
+        {
+            workspace.ShowLastTabReplyLater(user, chatId, machine.Name, tab);
+            return Task.CompletedTask;
+        });
+
+    /// <summary>Back to the assistant; coming from Work mode, the assistant's last reply is shown again.</summary>
+    private async Task HomeAsync(Guid user, long chatId, CancellationToken ct)
+    {
+        var wasWorking = (await workspace.ViewAsync(user, ct)).Mode == WorkspaceMode.Work;
+        await ReplyAsync(chatId, await workspace.SetModeAsync(user, WorkspaceMode.Assistant, ct), ct);
+        if (wasWorking)
+        {
+            await workspace.ShowLastAssistantReplyAsync(user, chatId, ct);
         }
     }
 
@@ -207,13 +293,21 @@ public sealed class TelegramUpdateHandler(
             ? await workspace.SelectMachineAsync(user, machine, ct)
             : TelegramBotTexts.UnknownPc;
 
-    /// <summary><c>/tab 2</c> picks the second tab as the dashboard lists it; otherwise the title, exact first, then prefix.</summary>
-    private async Task<string> SelectTabByNameAsync(Guid user, string argument, CancellationToken ct)
+    /// <summary>
+    /// <c>/tab 2</c> picks the second tab as the dashboard lists it; otherwise the title, exact first, then prefix.
+    /// Returns the reply and, when a tab was selected, which one.
+    /// </summary>
+    private async Task<(string Reply, (MachinePresence Machine, BridgeTab Tab)? Selected)> SelectTabByNameAsync(Guid user, string argument, CancellationToken ct)
     {
         var view = await workspace.ViewAsync(user, ct);
+        if (!view.WorkEnabled)
+        {
+            return (TelegramBotTexts.WorkIsOff, null);
+        }
+
         if (view.Machine is not { BridgeAvailable: true } machine)
         {
-            return TelegramBotTexts.WorkUnavailable;
+            return (TelegramBotTexts.WorkUnavailable, null);
         }
 
         var tabs = machine.Tabs;
@@ -221,7 +315,7 @@ public sealed class TelegramUpdateHandler(
             ? tabs[index - 1]
             : tabs.FirstOrDefault(t => string.Equals(TelegramDashboard.TitleOf(t), argument, StringComparison.OrdinalIgnoreCase))
               ?? tabs.FirstOrDefault(t => TelegramDashboard.TitleOf(t).StartsWith(argument, StringComparison.OrdinalIgnoreCase));
-        return tab is null ? TelegramBotTexts.UnknownTab : await workspace.SelectTabAsync(user, machine, tab, ct);
+        return tab is null ? (TelegramBotTexts.UnknownTab, null) : (await workspace.SelectTabAsync(user, machine, tab, ct), (machine, tab));
     }
 
     private async Task TextAsync(Guid user, TelegramIncomingMessage message, string text, CancellationToken ct)

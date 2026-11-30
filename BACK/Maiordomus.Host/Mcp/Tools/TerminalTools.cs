@@ -21,6 +21,8 @@ public sealed class TerminalTools(TerminalActions actions, IHttpContextAccessor 
         + "in one chat message with the rest of the request (many short lines cost more): msnTerminalRequestTooLong otherwise. "
         + "No line may start with ! (msnTerminalShellModeNotAllowed) and no invisible format character such as U+202E is allowed (msnTerminalTextInvalid).";
 
+    private const string WorkNote = " Fails with msnWorkDisabled while the user has Work turned off (/workoff in the chat): tell them to send /workon.";
+
     private const string MachineNote = "Machine name from terminal_tabs; omit to use the user's selected machine, or the only one with a terminal. "
         + "Fails with msnTerminalNoMachine when that is ambiguous.";
 
@@ -29,7 +31,7 @@ public sealed class TerminalTools(TerminalActions actions, IHttpContextAccessor 
     [McpServerTool(Name = "terminal_tabs", ReadOnly = true)]
     [Description("List the user's machines (online, selected, whether a terminal is running) and their terminal tabs: id, title, "
         + "Claude state (none, idle, working, waiting), working directory (cwd) and whether remote control is on. "
-        + "Use it before terminal_open_tab or terminal_send, and to find a tab already open in a repository.")]
+        + "Use it before terminal_open_tab or terminal_send, and to find a tab already open in a repository." + WorkNote)]
     public Task<TerminalTabsResponse> TabsAsync(
         [Description("Only this machine; omit for all.")] string? machine = null,
         CancellationToken ct = default) =>
@@ -41,7 +43,7 @@ public sealed class TerminalTools(TerminalActions actions, IHttpContextAccessor 
         + "Only plain https URLs (no credentials, query or fragment): msnRepoUrlInvalid otherwise. When the folder already exists the "
         + "answer is status=already_exists with code msnRepoAlreadyExists and its path, and nothing is cloned: open it with terminal_open_tab instead. "
         + "With open=true a terminal tab with Claude opens in the clone afterwards, starting with prompt (one confirmation for both)."
-        + TextNote + ConfirmNote)]
+        + TextNote + ConfirmNote + WorkNote)]
     public Task<TerminalActionResponse> CloneAsync(
         [Description("https URL of the repository, e.g. https://github.com/owner/repo.")] string url,
         [Description(MachineNote)] string? machine = null,
@@ -56,7 +58,7 @@ public sealed class TerminalTools(TerminalActions actions, IHttpContextAccessor 
     [Description("Open a new terminal tab with Claude Code started in a folder of one of the user's machines, optionally typing a first prompt. "
         + "The prompt may start with a slash command such as /init, followed by context on the next lines. "
         + "The machine needs a running terminal (msnTerminalNoTerminal)."
-        + TextNote + ConfirmNote)]
+        + TextNote + ConfirmNote + WorkNote)]
     public Task<TerminalActionResponse> OpenTabAsync(
         [Description("Absolute local folder on that machine (/... or X:\\...; no network share, device or relative path: msnTerminalPathInvalid), "
             + "e.g. a cwd from terminal_tabs or the path from repo_clone.")] string path,
@@ -69,7 +71,7 @@ public sealed class TerminalTools(TerminalActions actions, IHttpContextAccessor 
     [McpServerTool(Name = "terminal_send")]
     [Description("Type text into an existing terminal tab of one of the user's machines and press Enter, as if the user typed it "
         + "(the same rules as Work mode). Fails with msnTerminalTabNotFound for an unknown tab."
-        + TextNote + ConfirmNote)]
+        + TextNote + ConfirmNote + WorkNote)]
     public Task<TerminalActionResponse> SendAsync(
         [Description("tabId from terminal_tabs.")] string tabId,
         [Description("Text to type.")] string text,

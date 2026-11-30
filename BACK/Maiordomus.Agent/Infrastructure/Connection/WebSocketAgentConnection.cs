@@ -12,6 +12,9 @@ internal sealed class AgentConnectionRejectedException(HttpStatusCode status)
     public HttpStatusCode Status { get; } = status;
 }
 
+/// <summary>The server refused the connection because the user's assistant is asleep (409 with the asleep state header).</summary>
+internal sealed class AgentAsleepException() : Exception("The assistant is asleep.");
+
 /// <summary>Outbound WebSocket to <c>/api/agent/ws</c> authenticated with the personal access token.</summary>
 internal sealed class WebSocketAgentConnection : IAgentDuplexConnection
 {
@@ -31,6 +34,10 @@ internal sealed class WebSocketAgentConnection : IAgentDuplexConnection
     /// <summary>Upgrade header with the machine name, so the server knows which connection this one replaces before any frame.</summary>
     public const string MachineHeader = "X-Maiordomus-Machine";
 
+    /// <summary>Response header of an upgrade refused while asleep, with the value <see cref="AsleepState"/>.</summary>
+    public const string StateHeader = "X-Maiordomus-Agent-State";
+    public const string AsleepState = "asleep";
+
     public static async Task<WebSocketAgentConnection> ConnectAsync(Uri uri, string token, string machine, Action<string>? log, CancellationToken ct)
     {
         var socket = new ClientWebSocket();
@@ -41,6 +48,11 @@ internal sealed class WebSocketAgentConnection : IAgentDuplexConnection
         try
         {
             await socket.ConnectAsync(uri, ct);
+        }
+        catch (WebSocketException) when (IsAsleepRefusal(socket.HttpStatusCode, socket.HttpResponseHeaders))
+        {
+            socket.Dispose();
+            throw new AgentAsleepException();
         }
         catch (WebSocketException) when (socket.HttpStatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
         {
@@ -56,6 +68,12 @@ internal sealed class WebSocketAgentConnection : IAgentDuplexConnection
 
         return new WebSocketAgentConnection(socket, log);
     }
+
+    public static bool IsAsleepRefusal(HttpStatusCode status, IReadOnlyDictionary<string, IEnumerable<string>>? headers) =>
+        status == HttpStatusCode.Conflict
+        && headers is not null
+        && headers.Any(h => string.Equals(h.Key, StateHeader, StringComparison.OrdinalIgnoreCase)
+            && h.Value.Any(v => string.Equals(v, AsleepState, StringComparison.OrdinalIgnoreCase)));
 
     public async Task SendAsync(AgentFrame frame, CancellationToken ct)
     {

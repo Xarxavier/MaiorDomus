@@ -46,6 +46,9 @@ public enum BridgeCommandKind
 
     /// <summary>Clone a git repository into the agent's projects folder.</summary>
     Clone,
+
+    /// <summary>Ask a tab for the last assistant text of its Claude session (<see cref="BridgeCommandResult.Text"/>); changes nothing.</summary>
+    LastReply,
 }
 
 /// <summary>
@@ -77,6 +80,8 @@ public sealed record BridgeCommand(
 
     public static BridgeCommand CloneRepository(string url) => new(BridgeCommandKind.Clone, string.Empty, Url: url);
 
+    public static BridgeCommand LastReply(string tabId) => new(BridgeCommandKind.LastReply, tabId);
+
     /// <summary>True for commands a terminal carries out (so the machine needs one); clones are the agent's own work.</summary>
     public bool NeedsTerminal => Kind is not (BridgeCommandKind.ResolveClone or BridgeCommandKind.Clone);
 }
@@ -92,6 +97,9 @@ public enum BridgeCommandOutcome
 
     /// <summary>The command breaks the protocol limits (tab id, text, choice); nothing was sent.</summary>
     Invalid,
+
+    /// <summary>The user turned Work off (<c>/workoff</c> or <c>/sleep</c>); nothing was sent.</summary>
+    WorkDisabled,
 }
 
 /// <summary>
@@ -99,7 +107,8 @@ public enum BridgeCommandOutcome
 /// <see cref="BridgeCommandOutcome.Sent"/> means nothing was sent. When sent, <see cref="Ok"/> and
 /// <see cref="Error"/> (one of <see cref="BridgeRules.ErrorCodes"/>) are the agent's answer, or <c>timeout</c>
 /// / <c>bridge_unavailable</c> when none came. <see cref="Path"/> is a clone's folder (also with
-/// <c>repo_exists</c>), <see cref="Exists"/> whether that folder is already taken, <see cref="TabId"/> a new tab.
+/// <c>repo_exists</c>), <see cref="Exists"/> whether that folder is already taken, <see cref="TabId"/> a new tab,
+/// <see cref="Text"/> a tab's last assistant text (<see cref="BridgeCommandKind.LastReply"/>).
 /// </summary>
 public sealed record BridgeCommandResult(
     BridgeCommandOutcome Outcome,
@@ -107,7 +116,8 @@ public sealed record BridgeCommandResult(
     string? Error = null,
     string? Path = null,
     string? TabId = null,
-    bool Exists = false)
+    bool Exists = false,
+    string? Text = null)
 {
     public static BridgeCommandResult NotSent(BridgeCommandOutcome outcome) => new(outcome, false);
 

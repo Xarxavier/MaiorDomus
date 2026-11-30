@@ -135,6 +135,164 @@ public class AgentSessionTests
         Assert.Equal([new ReplyFrame("p-1", "again", "s-1")], next.Sent.OfType<ReplyFrame>());
     }
 
+    private sealed class RecordingSwitch : IWorkSwitch
+    {
+        public List<bool> Applied { get; } = [];
+
+        public Task SetEnabledAsync(bool enabled, CancellationToken ct)
+        {
+            lock (Applied)
+            {
+                Applied.Add(enabled);
+            }
+
+            return Task.CompletedTask;
+        }
+    }
+
+    [Fact]
+    public async Task Work_switch_frames_turn_the_terminal_bridges_on_and_off_in_order()
+    {
+        var work = new RecordingSwitch();
+        var connection = new ScriptedConnection(keepOpen: false, new WorkStateFrame(true), new WorkStateFrame(false), new PingFrame(), new WorkStateFrame(true));
+        var session = new AgentSession(new PromptProcessor(new FakeClaudeRunner(), TimeProvider.System, TimeSpan.FromMinutes(1)), workSwitch: work);
+
+        var end = await session.RunAsync(connection, new HelloFrame("0.4.0", "2"), CancellationToken.None);
+
+        Assert.Equal(SessionEnd.Closed, end);
+        Assert.Equal([true, false, true], work.Applied);
+        Assert.Equal([new HelloFrame("0.4.0", "2"), new PongFrame()], connection.Sent);
+    }
+
+    [Fact]
+    public async Task Sleep_stops_the_running_claude_turn_and_the_bridges_and_ends_the_session_asleep()
+    {
+        var started = new TaskCompletionSource();
+        var cancelled = false;
+        var runner = new FakeClaudeRunner().Runs(async (_, ct) =>
+        {
+            started.SetResult();
+            try
+            {
+                await Task.Delay(Timeout.Infinite, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                cancelled = true;
+                throw;
+            }
+
+            return ClaudeRunResult.Success("never", "s-1");
+        });
+        var work = new RecordingSwitch();
+        var connection = new ScriptedConnection(keepOpen: true, new PromptFrame("p-1", "c-1", "long task", null));
+        var session = new AgentSession(new PromptProcessor(runner, TimeProvider.System, TimeSpan.FromMinutes(1)), workSwitch: work);
+
+        var running = session.RunAsync(connection, new HelloFrame("0.4.0", "2"), CancellationToken.None);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        connection.Push(new SleepFrame());
+        var end = await running.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+        Assert.Equal(SessionEnd.Asleep, end);
+        Assert.True(cancelled);
+        Assert.Equal([false], work.Applied);
+        Assert.DoesNotContain(connection.Sent, f => f is ReplyFrame or ErrorFrame);
+    }
+
+    [Fact]
+    public async Task Sleep_still_ends_the_session_asleep_when_stopping_the_bridges_fails()
+    {
+        var logged = new List<string>();
+        var connection = new ScriptedConnection(keepOpen: true, new SleepFrame());
+        var session = new AgentSession(
+            new PromptProcessor(new FakeClaudeRunner(), TimeProvider.System, TimeSpan.FromMinutes(1)),
+            workSwitch: new FailingSwitch(),
+            log: logged.Add);
+
+        var end = await session.RunAsync(connection, new HelloFrame("0.4.0", "2"), CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+        Assert.Equal(SessionEnd.Asleep, end);
+        Assert.Contains(logged, l => l.Contains("Stopping the terminal bridges for sleep failed", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Sleep_waits_for_a_pending_terminal_command_so_nothing_answers_after_the_session_ended()
+    {
+        var bridge = new SlowBridge();
+        var connection = new ScriptedConnection(keepOpen: true, new BridgeCommandFrame("c-1", BridgeCommandKind.SendText, "1-1", "hi", null));
+        var session = new AgentSession(new PromptProcessor(new FakeClaudeRunner(), TimeProvider.System, TimeSpan.FromMinutes(1)), bridge);
+
+        var running = session.RunAsync(connection, new HelloFrame("0.4.0", "2"), CancellationToken.None);
+        await bridge.Started.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        connection.Push(new SleepFrame());
+        var end = await running.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        var sentWhenEnded = connection.Sent.Count;
+        await Task.Delay(100, TestContext.Current.CancellationToken);
+
+        Assert.Equal(SessionEnd.Asleep, end);
+        Assert.True(bridge.Finished);
+        Assert.Equal(sentWhenEnded, connection.Sent.Count);
+    }
+
+    [Fact]
+    public async Task Sleep_gives_up_on_work_that_ignores_cancellation_after_the_drain_timeout()
+    {
+        var never = new TaskCompletionSource();
+        var bridge = new SlowBridge { IgnoreCancellation = never.Task };
+        var connection = new ScriptedConnection(keepOpen: true, new BridgeCommandFrame("c-1", BridgeCommandKind.Clear, "1-1", null, null));
+        var session = new AgentSession(
+            new PromptProcessor(new FakeClaudeRunner(), TimeProvider.System, TimeSpan.FromMinutes(1)), bridge, drainTimeout: TimeSpan.FromMilliseconds(100));
+
+        var running = session.RunAsync(connection, new HelloFrame("0.4.0", "2"), CancellationToken.None);
+        await bridge.Started.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        connection.Push(new SleepFrame());
+
+        Assert.Equal(SessionEnd.Asleep, await running.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+        never.SetResult();
+    }
+
+    private sealed class FailingSwitch : IWorkSwitch
+    {
+        public Task SetEnabledAsync(bool enabled, CancellationToken ct) => throw new IOException("bridge stuck");
+    }
+
+    /// <summary>A terminal command that runs until cancelled (or until <see cref="IgnoreCancellation"/> completes).</summary>
+    private sealed class SlowBridge : IBridgeCommands
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task? IgnoreCancellation { get; init; }
+        public bool Finished { get; private set; }
+
+        public Task AttachAsync(IAgentConnection server, CancellationToken ct) => Task.CompletedTask;
+
+        public void Detach(IAgentConnection server)
+        {
+        }
+
+        public async Task HandleAsync(BridgeCommandFrame command, IAgentConnection server, CancellationToken ct)
+        {
+            Started.TrySetResult();
+            try
+            {
+                if (IgnoreCancellation is { } ignore)
+                {
+                    await ignore;
+                }
+                else
+                {
+                    await Task.Delay(Timeout.Infinite, ct);
+                }
+
+                await server.SendAsync(new BridgeResultFrame(command.Id, true, null), ct);
+            }
+            finally
+            {
+                Finished = true;
+            }
+        }
+    }
+
     private sealed class ScriptedConnection : IAgentDuplexConnection
     {
         private readonly Channel<ServerFrame> _inbound = Channel.CreateUnbounded<ServerFrame>();
@@ -155,6 +313,8 @@ public class AgentSessionTests
         public List<AgentFrame> Sent { get; } = [];
 
         public void Close() => _inbound.Writer.TryComplete();
+
+        public void Push(ServerFrame frame) => _inbound.Writer.TryWrite(frame);
 
         public async Task WaitForSentAsync(Func<AgentFrame, bool> predicate)
         {

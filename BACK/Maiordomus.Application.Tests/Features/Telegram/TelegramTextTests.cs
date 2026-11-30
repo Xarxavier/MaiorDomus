@@ -49,4 +49,38 @@ public class TelegramTextTests
     {
         Assert.Equal([TelegramText.EmptyReply], TelegramText.Split("  "));
     }
+
+    [Fact]
+    public void Keep_end_leaves_a_message_that_fits_untouched()
+    {
+        Assert.Equal("Last:\nhello", TelegramText.KeepEnd("Last:\n", "hello"));
+    }
+
+    [Fact]
+    public void Keep_end_cuts_the_start_of_a_long_body_marks_it_and_fits_one_message()
+    {
+        var body = "start-" + new string('x', TelegramText.MaxLength) + "-end";
+
+        var text = TelegramText.KeepEnd("Last:\n", body);
+
+        Assert.Equal(TelegramText.MaxLength, text.Length);
+        Assert.StartsWith("Last:\n" + TelegramText.CutMarker, text);
+        Assert.EndsWith("x-end", text);
+        Assert.DoesNotContain("start-", text);
+    }
+
+    [Fact]
+    public void Keep_end_never_starts_inside_a_surrogate_pair()
+    {
+        const string header = "H\n";
+        var keep = TelegramText.MaxLength - header.Length - TelegramText.CutMarker.Length;
+        // The cut lands between the two halves of the emoji just before the kept part.
+        var body = new string('a', 10) + "😀" + new string('b', keep - 1);
+
+        var text = TelegramText.KeepEnd(header, body);
+
+        Assert.True(text.Length <= TelegramText.MaxLength);
+        Assert.False(char.IsLowSurrogate(text[header.Length + TelegramText.CutMarker.Length]));
+        Assert.EndsWith(new string('b', keep - 1), text);
+    }
 }

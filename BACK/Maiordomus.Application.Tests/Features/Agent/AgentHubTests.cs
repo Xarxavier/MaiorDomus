@@ -321,15 +321,33 @@ public class AgentHubTests
         Assert.Empty(_channel.Sent);
     }
 
+    /// <summary>
+    /// Records what the hub sends. The Work switch every connect carries (<c>work_enabled</c> / <c>work_disabled</c>)
+    /// goes to <see cref="WorkStates"/>, so <see cref="Frames"/> holds the traffic each test is about.
+    /// </summary>
     public sealed class FakeSocket : IAgentSocket
     {
         public List<JsonElement> Frames { get; } = [];
+        public List<bool> WorkStates { get; } = [];
         public string? ClosedWith { get; private set; }
         public AgentCloseStatus? ClosedStatus { get; private set; }
 
         public Task SendAsync(string json, CancellationToken ct)
         {
-            Frames.Add(JsonDocument.Parse(json).RootElement.Clone());
+            var frame = JsonDocument.Parse(json).RootElement.Clone();
+            switch (frame.GetProperty("type").GetString())
+            {
+                case "work_enabled":
+                    WorkStates.Add(true);
+                    break;
+                case "work_disabled":
+                    WorkStates.Add(false);
+                    break;
+                default:
+                    Frames.Add(frame);
+                    break;
+            }
+
             return Task.CompletedTask;
         }
 

@@ -39,4 +39,23 @@ public class ReconnectBackoffTests
 
         Assert.Equal(TimeSpan.FromSeconds(1), backoff.NextDelay());
     }
+
+    [Fact]
+    public void Only_a_connection_that_stayed_up_30_seconds_resets_the_delay()
+    {
+        var backoff = new ReconnectBackoff(() => 0.5);
+        for (var i = 0; i < 7; i++)
+        {
+            backoff.NextDelay();
+        }
+
+        // Accepted and dropped at once, over and over (an old agent ignoring frames, a refused connect...).
+        backoff.ConnectionEnded(TimeSpan.FromSeconds(2));
+        var afterShortConnection = backoff.NextDelay();
+        backoff.ConnectionEnded(ReconnectBackoff.StableAfter);
+        var afterStableConnection = backoff.NextDelay();
+
+        Assert.Equal(60, afterShortConnection.TotalSeconds);
+        Assert.Equal(1, afterStableConnection.TotalSeconds);
+    }
 }

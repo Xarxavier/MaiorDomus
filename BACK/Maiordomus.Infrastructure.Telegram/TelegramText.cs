@@ -8,6 +8,30 @@ public static class TelegramText
     /// <summary>Telegram rejects empty messages; an agent that answered nothing still gets a visible reply.</summary>
     public const string EmptyReply = "(empty reply)";
 
+    /// <summary>Starts the kept end of a text that was too long for one message.</summary>
+    public const string CutMarker = "[…] ";
+
+    /// <summary>
+    /// <paramref name="header"/> then <paramref name="body"/> as one message of at most <paramref name="max"/>
+    /// characters. When it does not fit, the start of the body is dropped and <see cref="CutMarker"/> says so: the
+    /// end of a reply is what matters when coming back to a conversation. Never cuts a surrogate pair in two.
+    /// </summary>
+    public static string KeepEnd(string header, string body, int max = MaxLength)
+    {
+        if (header.Length + body.Length <= max)
+        {
+            return header + body;
+        }
+
+        var start = body.Length - (max - header.Length - CutMarker.Length);
+        if (char.IsLowSurrogate(body[start]))
+        {
+            start++;
+        }
+
+        return header + CutMarker + body[start..];
+    }
+
     /// <summary>
     /// Splits text into messages Telegram accepts, preferring a line break in the second half of each
     /// chunk so paragraphs stay whole, and never cutting a surrogate pair (an emoji) in two.

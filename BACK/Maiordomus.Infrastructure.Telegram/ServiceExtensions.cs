@@ -32,6 +32,7 @@ public static class ServiceExtensions
         services.AddSingleton<TelegramChatChannel>();
         services.AddSingleton<IChatChannel>(sp => sp.GetRequiredService<TelegramChatChannel>());
         services.AddSingleton<IUserNotifier, TelegramUserNotifier>();
+        services.AddSingleton<TelegramBackgroundWork>();
         services.AddSingleton<TelegramWorkspace>();
         services.AddSingleton<IWorkspaceEvents>(sp => sp.GetRequiredService<TelegramWorkspace>());
         services.AddSingleton<ITerminalConfirmations, TelegramTerminalConfirmations>();

@@ -26,6 +26,20 @@ internal sealed class ReconnectBackoff(Func<double> random)
         return TimeSpan.FromSeconds(Math.Min(Max.TotalSeconds, baseSeconds * jitter));
     }
 
-    /// <summary>Called after a connection was established, so the next outage starts short again.</summary>
+    /// <summary>
+    /// A connection must stay up this long before the delay starts short again: a server that accepts and drops
+    /// at once (or an agent it keeps turning away) then backs off to the maximum instead of retrying every second.
+    /// </summary>
+    public static readonly TimeSpan StableAfter = TimeSpan.FromSeconds(30);
+
     public void Reset() => _attempt = 0;
+
+    /// <summary>Called when a connection ends: resets the delay only when it stayed up for <see cref="StableAfter"/>.</summary>
+    public void ConnectionEnded(TimeSpan uptime)
+    {
+        if (uptime >= StableAfter)
+        {
+            Reset();
+        }
+    }
 }

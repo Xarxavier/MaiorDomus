@@ -12,6 +12,18 @@ internal sealed record ResetFrame(string ConversationId) : ServerFrame;
 /// <summary>Liveness probe; the agent must answer with <see cref="PongFrame"/>.</summary>
 internal sealed record PingFrame : ServerFrame;
 
+/// <summary>
+/// <c>work_enabled</c> / <c>work_disabled</c>: whether this machine may run its terminal bridges. The server sends
+/// it on every connect and whenever the user turns Work on or off (<c>/workon</c>, <c>/workoff</c>).
+/// </summary>
+internal sealed record WorkStateFrame(bool Enabled) : ServerFrame;
+
+/// <summary>
+/// <c>sleep</c>: the user put the assistant to sleep. The agent stops everything, closes the connection and only
+/// polls <c>GET /api/agent/state</c> until it is awake again. The server closes the socket right after it.
+/// </summary>
+internal sealed record SleepFrame : ServerFrame;
+
 internal enum BridgeCommandKind
 {
     SendText,
@@ -21,11 +33,14 @@ internal enum BridgeCommandKind
 
     /// <summary>Open a new tab in <see cref="BridgeCommandFrame.Cwd"/>; the first prompt is <see cref="BridgeCommandFrame.Text"/>.</summary>
     OpenTab,
+
+    /// <summary>Read the tab's last assistant text; answered with <see cref="BridgeResultFrame.Text"/>.</summary>
+    LastReply,
 }
 
 /// <summary>
 /// A request for a terminal (<c>bridge_send_text</c>, <c>bridge_clear</c>, <c>bridge_answer</c>,
-/// <c>bridge_focus</c>, <c>bridge_open_tab</c>). Fields are not validated here: an invalid command still
+/// <c>bridge_focus</c>, <c>bridge_open_tab</c>, <c>bridge_last_reply</c>). Fields are not validated here: an invalid command still
 /// gets a <see cref="BridgeResultFrame"/> with <c>invalid</c>, so the server learns why nothing happened.
 /// <c>bridge_open_tab</c> carries no tab id (empty) and its <c>prompt</c> in <see cref="Text"/>.
 /// </summary>
@@ -92,6 +107,7 @@ internal sealed record BridgeNeedsYouFrame(string Machine, string TabId, string 
 /// <summary>
 /// Outcome of a <see cref="BridgeCommandFrame"/> or <see cref="WorkspaceCommandFrame"/>; <see cref="Error"/> is a
 /// protocol error code when not ok. <see cref="Path"/> (a clone's folder, also with <c>repo_exists</c>),
-/// <see cref="Exists"/> and <see cref="TabId"/> (a new tab) go in the frame's <c>result</c> object.
+/// <see cref="Exists"/>, <see cref="TabId"/> (a new tab) and <see cref="Text"/> (a tab's last reply) go in the frame's
+/// <c>result</c> object.
 /// </summary>
-internal sealed record BridgeResultFrame(string Id, bool Ok, string? Error, string? Path = null, string? TabId = null, bool? Exists = null) : AgentFrame;
+internal sealed record BridgeResultFrame(string Id, bool Ok, string? Error, string? Path = null, string? TabId = null, bool? Exists = null, string? Text = null) : AgentFrame;

@@ -34,6 +34,25 @@ public static class TelegramBotTexts
 
     public const string UnknownButton = "That button is no longer valid. /panel shows a fresh dashboard.";
 
+    public const string WorkOff = "🔌 Work is off: your PCs stop their terminal bridges and only the assistant answers. /workon turns it back on.";
+
+    public const string WorkOn = "🔌 Work is on: your PCs reconnect their terminals in a few seconds. /work switches to Work mode.";
+
+    public const string WorkIsOff = "Work is off. /workon turns it back on.";
+
+    public const string Sleeping = "😴 The assistant is asleep: your PCs disconnect and stop everything, and messages you send now are not kept. /wake wakes it up.";
+
+    public const string Asleep = "😴 The assistant is asleep, so this was not kept. /wake wakes it up.";
+
+    public const string Waking = "☀️ Waking up: your PCs reconnect within about 30 seconds.";
+
+    public const string AlreadyAwake = "The assistant is already awake.";
+
+    /// <summary>Messages still waiting or in progress at <c>/sleep</c> are dropped for good: a cancelled run is never replayed.</summary>
+    public static string PromptsCancelled(int count) => count == 1
+        ? "⏹ The message that was waiting or in progress was cancelled by /sleep and will not be answered."
+        : $"⏹ {count} messages that were waiting or in progress were cancelled by /sleep and will not be answered.";
+
     public const string Help =
         "Send any text: in Assistant mode your agent answers it; in Work mode it is typed into the selected terminal tab.\n" +
         "/panel - live dashboard with buttons\n" +
@@ -43,6 +62,8 @@ public static class TelegramBotTexts
         "/home - Assistant mode\n" +
         "/clear - clear the selected tab (Work) or start a fresh conversation (Assistant)\n" +
         "/new - start a fresh conversation\n" +
+        "/workoff - turn Work off on all your PCs (only the assistant runs), /workon - turn it back on\n" +
+        "/sleep - put the assistant to sleep (your PCs disconnect), /wake - wake it up\n" +
         "/status - are your agents online?\n" +
         "/help - this message";
 
@@ -66,6 +87,11 @@ public static class TelegramBotTexts
             : " It has not connected since the server started.";
         return state + seen;
     }
+
+    /// <summary>The user's switches when one is off, then <see cref="Status(AgentPresence, IReadOnlyList{MachinePresence})"/>.</summary>
+    public static string Status(AgentPresence presence, IReadOnlyList<MachinePresence> machines, bool workEnabled, bool asleep) =>
+        (asleep ? "😴 The assistant is asleep (/wake wakes it up).\n" : workEnabled ? string.Empty : "🔌 Work is off (/workon turns it on).\n")
+        + Status(presence, machines);
 
     /// <summary>The overall line, then one line per machine when the user has more than the unnamed default one.</summary>
     public static string Status(AgentPresence presence, IReadOnlyList<MachinePresence> machines)

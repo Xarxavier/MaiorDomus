@@ -89,12 +89,16 @@ internal static class FrameSerializer
         return ReadString(root, "type") switch
         {
             "ping" => new PingFrame(),
+            "work_enabled" => new WorkStateFrame(true),
+            "work_disabled" => new WorkStateFrame(false),
+            "sleep" => new SleepFrame(),
             "reset" => ReadString(root, "conversationId") is { } conversationId ? new ResetFrame(conversationId) : null,
             "prompt" => ReadPrompt(root),
             "bridge_send_text" => ReadBridgeCommand(root, BridgeCommandKind.SendText),
             "bridge_clear" => ReadBridgeCommand(root, BridgeCommandKind.Clear),
             "bridge_answer" => ReadBridgeCommand(root, BridgeCommandKind.Answer),
             "bridge_focus" => ReadBridgeCommand(root, BridgeCommandKind.Focus),
+            "bridge_last_reply" => ReadBridgeCommand(root, BridgeCommandKind.LastReply),
             "bridge_open_tab" => ReadString(root, "id") is { } openId && ReadString(root, "cwd") is { } cwd
                 ? new BridgeCommandFrame(openId, BridgeCommandKind.OpenTab, string.Empty, ReadString(root, "prompt"), null, cwd, ReadString(root, "title"),
                     root["claude"] is JsonValue claude && claude.TryGetValue<bool>(out var start) && start)
@@ -153,7 +157,7 @@ internal static class FrameSerializer
             node["error"] = result.Error;
         }
 
-        if (result.Path is not null || result.TabId is not null || result.Exists is not null)
+        if (result.Path is not null || result.TabId is not null || result.Exists is not null || result.Text is not null)
         {
             var details = new JsonObject();
             if (result.Path is not null)
@@ -169,6 +173,11 @@ internal static class FrameSerializer
             if (result.TabId is not null)
             {
                 details["tabId"] = result.TabId;
+            }
+
+            if (result.Text is not null)
+            {
+                details["text"] = result.Text;
             }
 
             node["result"] = details;

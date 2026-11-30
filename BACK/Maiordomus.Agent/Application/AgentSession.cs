@@ -16,11 +16,26 @@ namespace Maiordomus.Agent.Application;
 /// A prompt id already running, queued or answered is ignored: the server may send a prompt again
 /// after a reconnect race, and running it twice would answer the chat twice.
 /// </remarks>
-internal sealed class AgentSession(PromptProcessor processor, IBridgeCommands? bridge = null, IWorkspaceCommands? workspace = null)
+/// <remarks>
+/// The user's switches arrive here: <see cref="WorkStateFrame"/> turns the terminal bridges on or off, and
+/// <see cref="SleepFrame"/> stops them, cancels the running Claude turn and ends the session with
+/// <see cref="SessionEnd.Asleep"/>, so the caller closes the connection and waits dormant.
+/// </remarks>
+internal sealed class AgentSession(
+    PromptProcessor processor,
+    IBridgeCommands? bridge = null,
+    IWorkspaceCommands? workspace = null,
+    IWorkSwitch? workSwitch = null,
+    Action<string>? log = null,
+    TimeSpan? drainTimeout = null)
 {
-    private readonly RecentPrompts _recent = new();
+    /// <summary>How long a session put to sleep waits for its cancelled work before it ends anyway.</summary>
+    public static readonly TimeSpan DefaultDrainTimeout = TimeSpan.FromSeconds(15);
 
-    public async Task RunAsync(IAgentDuplexConnection connection, HelloFrame hello, CancellationToken ct)
+    private readonly RecentPrompts _recent = new();
+    private readonly TimeSpan _drainTimeout = drainTimeout ?? DefaultDrainTimeout;
+
+    public async Task<SessionEnd> RunAsync(IAgentDuplexConnection connection, HelloFrame hello, CancellationToken ct)
     {
         await connection.SendAsync(hello, ct);
 
@@ -28,6 +43,7 @@ internal sealed class AgentSession(PromptProcessor processor, IBridgeCommands? b
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var worker = RunWorkerAsync(work.Reader, connection, stop);
         var commands = new List<Task>();
+        var asleep = false;
         if (bridge is not null)
         {
             await bridge.AttachAsync(connection, stop.Token);
@@ -35,12 +51,21 @@ internal sealed class AgentSession(PromptProcessor processor, IBridgeCommands? b
 
         try
         {
-            while (await connection.ReceiveAsync(stop.Token) is { } frame)
+            while (!asleep && await connection.ReceiveAsync(stop.Token) is { } frame)
             {
                 switch (frame)
                 {
                     case PingFrame:
                         await connection.SendAsync(new PongFrame(), stop.Token);
+                        break;
+                    case WorkStateFrame state when workSwitch is not null:
+                        await workSwitch.SetEnabledAsync(state.Enabled, stop.Token);
+                        break;
+                    case SleepFrame:
+                        asleep = true;
+                        // Stops the running Claude turn (its process is killed) and the queue; nothing is answered.
+                        await stop.CancelAsync();
+                        await StopBridgesQuietlyAsync(ct);
                         break;
                     case BridgeCommandFrame command:
                         commands.RemoveAll(t => t.IsCompleted);
@@ -76,7 +101,12 @@ internal sealed class AgentSession(PromptProcessor processor, IBridgeCommands? b
 
         try
         {
-            await Task.WhenAll(commands);
+            // Asleep, the cancelled commands get a bounded wait: nothing may still answer once the caller closes the socket.
+            await (asleep ? Task.WhenAll(commands).WaitAsync(_drainTimeout, ct) : Task.WhenAll(commands));
+        }
+        catch (TimeoutException)
+        {
+            log?.Invoke("A terminal command did not stop in time after sleep; dropping it.");
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
@@ -87,11 +117,39 @@ internal sealed class AgentSession(PromptProcessor processor, IBridgeCommands? b
         // session with an exception so the caller reconnects and the server re-delivers them.
         try
         {
-            await worker;
+            await (asleep ? worker.WaitAsync(_drainTimeout, ct) : worker);
+        }
+        catch (OperationCanceledException) when (asleep && !ct.IsCancellationRequested)
+        {
+            // The cancelled turn: the server cancelled that prompt for good, it is never answered.
+        }
+        catch (TimeoutException) when (asleep)
+        {
+            log?.Invoke("The Claude run did not stop in time after sleep; leaving it behind.");
         }
         finally
         {
             _recent.ForgetUnanswered();
+        }
+
+        return asleep ? SessionEnd.Asleep : SessionEnd.Closed;
+    }
+
+    /// <summary>Sleep must end the session whatever the bridges do: a failure to stop them is only logged.</summary>
+    private async Task StopBridgesQuietlyAsync(CancellationToken ct)
+    {
+        if (workSwitch is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await workSwitch.SetEnabledAsync(false, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            log?.Invoke($"Stopping the terminal bridges for sleep failed: {ex.Message}");
         }
     }
 
@@ -124,4 +182,13 @@ internal sealed class AgentSession(PromptProcessor processor, IBridgeCommands? b
             }
         }
     }
+}
+
+internal enum SessionEnd
+{
+    /// <summary>The connection ended (closed by the server or broken): reconnect.</summary>
+    Closed,
+
+    /// <summary>The server put the assistant to sleep: stay disconnected and poll until awake.</summary>
+    Asleep,
 }

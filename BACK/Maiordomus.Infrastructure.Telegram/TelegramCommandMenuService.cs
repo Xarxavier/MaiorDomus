@@ -21,6 +21,10 @@ public sealed class TelegramCommandMenuService(ITelegramApi telegram, ILogger<Te
         new("tab", "Select a tab: /tab <number|title>"),
         new("clear", "Clear the tab (Work) or start fresh (Assistant)"),
         new("new", "Start a fresh conversation"),
+        new("workoff", "Turn Work off: only the assistant runs"),
+        new("workon", "Turn Work back on"),
+        new("sleep", "Put the assistant to sleep"),
+        new("wake", "Wake the assistant up"),
         new("status", "Are your agents online?"),
         new("help", "What the bot can do"),
     ];

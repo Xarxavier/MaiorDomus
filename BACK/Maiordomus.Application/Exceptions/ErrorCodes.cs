@@ -91,4 +91,10 @@ public static class ErrorCodes
     public const string TerminalRequestTooLong = "msnTerminalRequestTooLong";
     public const string RepoUrlInvalid = "msnRepoUrlInvalid";
     public const string RepoAlreadyExists = "msnRepoAlreadyExists";
+
+    // The user turned Work mode off (/workoff) or put the assistant to sleep: no terminal tool runs.
+    public const string WorkDisabled = "msnWorkDisabled";
+
+    // The agent WebSocket upgrade is refused (409) while the user's assistant is asleep.
+    public const string AgentAsleep = "msnAgentAsleep";
 }

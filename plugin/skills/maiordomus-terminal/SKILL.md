@@ -28,6 +28,7 @@ The new Claude starts with no knowledge of this conversation, so the prompt carr
 
 - Omit `machine` to use the user's selected machine, or the only one with a terminal. With several machines and no selection the tools answer `msnTerminalNoMachine`: ask the user which one, using the names from `terminal_tabs`.
 - `msnTerminalNoTerminal`: no terminal is running on that machine; ask the user to start it.
+- `msnWorkDisabled`: the user turned Work off. Do not retry; tell them to send `/workon` in the chat if they want it.
 
 ## Safety
 

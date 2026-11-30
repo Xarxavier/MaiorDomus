@@ -335,6 +335,171 @@ public sealed class BridgeManagerTests : IAsyncDisposable
             _server.Sent.OfType<BridgeResultFrame>());
     }
 
+    private static async Task WaitUntilAsync(Func<bool> condition, string what)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (!condition())
+        {
+            if (DateTime.UtcNow > deadline)
+            {
+                throw new TimeoutException($"Timed out waiting for: {what}.");
+            }
+
+            await Task.Delay(10, Ct);
+        }
+    }
+
+    [Fact]
+    public async Task Stop_closes_every_terminal_connection_the_watch_and_the_loop_and_start_brings_them_back()
+    {
+        var bridge = Bridge(FakeBridgeServer.Tab("1-1"));
+        bridge.WriteDiscoveryFile(_dir, AlivePid);
+        await _manager.AttachAsync(_server, Ct);
+
+        await _manager.StartAsync();
+        await WaitUntilAsync(() => _manager.ConnectedBridges == 1 && bridge.OpenClients == 1 && _manager.Watching, "connected and watching");
+        await _manager.StopAsync();
+
+        Assert.False(_manager.Running);
+        Assert.False(_manager.Watching);
+        Assert.Equal(0, _manager.ConnectedBridges);
+        await WaitUntilAsync(() => bridge.OpenClients == 0, "the terminal saw the agent leave");
+
+        // Stopped, nothing reconnects: not a later scan, not the old watch.
+        await _manager.ScanAsync(Ct);
+        bridge.WriteDiscoveryFile(_dir, AlivePid);
+        await Task.Delay(100, Ct);
+        Assert.Equal(1, bridge.Hellos);
+        Assert.Equal(0, _manager.ConnectedBridges);
+
+        lock (_server.Sent)
+        {
+            _server.Sent.Clear();
+        }
+
+        await _manager.StartAsync();
+        await WaitUntilAsync(() => _manager.ConnectedBridges == 1 && bridge.OpenClients == 1, "reconnected");
+        Assert.True(_manager.Running);
+        Assert.Equal(2, bridge.Hellos);
+        // The tabs are the same as before the stop, and still reach the server again.
+        Assert.Single((await WaitForSentAsync<BridgeTabsFrame>()).Tabs);
+    }
+
+    [Fact]
+    public async Task Stop_fails_a_request_still_waiting_for_the_terminal_and_refuses_commands_until_started()
+    {
+        var bridge = Bridge(FakeBridgeServer.Tab("1-1"));
+        bridge.WriteDiscoveryFile(_dir, AlivePid);
+        await _manager.ScanAsync(Ct);
+        bridge.Silent = true;
+
+        var waiting = _manager.HandleAsync(new BridgeCommandFrame("c-1", BridgeCommandKind.SendText, "1-1", "hello", null), _server, Ct);
+        await bridge.WaitForRequestAsync(r => r.GetProperty("type").GetString() == "send_text");
+        await _manager.StopAsync();
+        await waiting;
+        await _manager.HandleAsync(new BridgeCommandFrame("c-2", BridgeCommandKind.Clear, "1-1", null, null), _server, Ct);
+
+        Assert.Equal(
+            [new BridgeResultFrame("c-1", false, "bridge_unavailable"), new BridgeResultFrame("c-2", false, "bridge_unavailable")],
+            _server.Sent.OfType<BridgeResultFrame>());
+        Assert.Single(bridge.Requests, r => r.GetProperty("type").GetString() == "send_text");
+    }
+
+    [Fact]
+    public async Task Stop_and_start_are_idempotent()
+    {
+        await _manager.StopAsync();
+        await _manager.StartAsync();
+        await _manager.StartAsync();
+        Assert.True(_manager.Running);
+
+        await _manager.SetEnabledAsync(false, Ct);
+        await _manager.SetEnabledAsync(false, Ct);
+
+        Assert.False(_manager.Running);
+        Assert.False(_manager.Watching);
+    }
+
+    [Fact]
+    public async Task Last_reply_asks_the_terminal_that_owns_the_tab_and_returns_its_text()
+    {
+        var bridge = Bridge(FakeBridgeServer.Tab("1-1"));
+        bridge.LastReplyText = "Line one\u0007\nLine two";
+        bridge.WriteDiscoveryFile(_dir, AlivePid);
+        await _manager.ScanAsync(Ct);
+
+        await _manager.HandleAsync(new BridgeCommandFrame("l-1", BridgeCommandKind.LastReply, "1-1", null, null), _server, Ct);
+
+        var request = Assert.Single(bridge.Requests, r => r.GetProperty("type").GetString() == "last_reply");
+        Assert.Equal("1-1", request.GetProperty("tabId").GetString());
+        Assert.Equal(new BridgeResultFrame("l-1", true, null, Text: "Line one\nLine two"), Assert.Single(_server.Sent.OfType<BridgeResultFrame>()));
+    }
+
+    [Fact]
+    public async Task A_last_reply_over_the_limit_keeps_its_end_and_an_empty_one_has_no_text()
+    {
+        var bridge = Bridge(FakeBridgeServer.Tab("1-1"));
+        bridge.LastReplyText = "start " + new string('x', BridgeRules.MaxTextLength) + " end";
+        bridge.WriteDiscoveryFile(_dir, AlivePid);
+        await _manager.ScanAsync(Ct);
+
+        await _manager.HandleAsync(new BridgeCommandFrame("l-1", BridgeCommandKind.LastReply, "1-1", null, null), _server, Ct);
+        bridge.LastReplyText = "  ";
+        await _manager.HandleAsync(new BridgeCommandFrame("l-2", BridgeCommandKind.LastReply, "1-1", null, null), _server, Ct);
+
+        var results = _server.Sent.OfType<BridgeResultFrame>().ToList();
+        Assert.Equal(BridgeRules.MaxTextLength, results[0].Text!.Length);
+        Assert.EndsWith("x end", results[0].Text);
+        Assert.Equal(new BridgeResultFrame("l-2", true, null), results[1]);
+    }
+
+    [Fact]
+    public async Task Start_stop_start_in_quick_succession_ends_running_with_one_connection()
+    {
+        var bridge = Bridge(FakeBridgeServer.Tab("1-1"));
+        bridge.WriteDiscoveryFile(_dir, AlivePid);
+
+        await _manager.StartAsync();
+        await _manager.StopAsync();
+        await _manager.StartAsync();
+        await WaitUntilAsync(() => _manager.ConnectedBridges == 1 && bridge.OpenClients == 1, "connected once more");
+
+        Assert.True(_manager.Running);
+        Assert.True(_manager.Watching);
+        Assert.Equal(1, bridge.OpenClients);
+    }
+
+    [Fact]
+    public async Task A_loop_that_died_on_its_own_still_stops_cleanly_and_can_start_again()
+    {
+        var failing = true;
+        await using var manager = new BridgeManager(
+            _dir,
+            "desk",
+            pid => failing ? throw new InvalidOperationException("process table unavailable") : _alive.Contains(pid),
+            line =>
+            {
+                // A logger that breaks too: the scan failure escapes the loop and faults it.
+                if (failing && line.StartsWith("Scanning terminal bridges failed", StringComparison.Ordinal))
+                {
+                    throw new IOException("log is gone");
+                }
+            });
+        var bridge = Bridge(FakeBridgeServer.Tab("1-1"));
+        bridge.WriteDiscoveryFile(_dir, AlivePid);
+
+        await manager.StartAsync();
+        await WaitUntilAsync(() => !manager.Watching, "the loop died");
+        await manager.StopAsync();
+        var runningAfterStop = manager.Running;
+        failing = false;
+        await manager.StartAsync();
+        await WaitUntilAsync(() => manager.ConnectedBridges == 1, "connected after the restart");
+
+        Assert.False(runningAfterStop);
+        Assert.True(manager.Running);
+    }
+
     public async ValueTask DisposeAsync()
     {
         await _manager.DisposeAsync();

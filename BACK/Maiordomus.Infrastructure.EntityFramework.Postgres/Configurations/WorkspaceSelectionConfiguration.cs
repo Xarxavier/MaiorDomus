@@ -17,5 +17,7 @@ public sealed class WorkspaceSelectionConfiguration : IEntityTypeConfiguration<W
         builder.Property(s => s.Machine).HasColumnName("machine");
         builder.Property(s => s.TabId).HasColumnName("tab_id");
         builder.Property(s => s.UpdatedAt).HasColumnName("updated_at");
+        builder.Property(s => s.WorkEnabled).HasColumnName("work_enabled");
+        builder.Property(s => s.Asleep).HasColumnName("asleep");
     }
 }

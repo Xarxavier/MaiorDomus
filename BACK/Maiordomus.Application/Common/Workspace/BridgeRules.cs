@@ -163,7 +163,7 @@ public static class BridgeRules
     {
         BridgeCommandKind.SendText => IsValidTabId(command.TabId) && IsValidText(command.Text),
         BridgeCommandKind.Answer => IsValidTabId(command.TabId) && IsValidChoice(command.Choice),
-        BridgeCommandKind.Clear or BridgeCommandKind.Focus => IsValidTabId(command.TabId),
+        BridgeCommandKind.Clear or BridgeCommandKind.Focus or BridgeCommandKind.LastReply => IsValidTabId(command.TabId),
         BridgeCommandKind.OpenTab => IsValidPath(command.Cwd) && IsValidOpenTabTitle(command.Title)
             && (command.Text is null || IsValidText(command.Text)),
         BridgeCommandKind.ResolveClone or BridgeCommandKind.Clone => IsValidCloneUrl(command.Url),

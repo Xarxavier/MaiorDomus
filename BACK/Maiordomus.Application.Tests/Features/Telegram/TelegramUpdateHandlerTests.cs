@@ -47,14 +47,14 @@ public class TelegramUpdateHandlerTests
             NullLogger<TelegramUpdateHandler>.Instance);
 
     /// <summary>The real workspace service over the test database, with the given fakes.</summary>
-    public static TelegramWorkspace Workspace(TestDb db, TimeProvider clock, ITelegramApi telegram, IAgentRelay relay)
+    public static TelegramWorkspace Workspace(TestDb db, TimeProvider clock, ITelegramApi telegram, IAgentRelay relay, TelegramBackgroundWork? background = null)
     {
         var services = new ServiceCollection();
         services.AddMaiordomusApplication();
         services.AddSingleton(clock);
         services.AddScoped<IMaiordomusDb>(_ => db.New());
         return new TelegramWorkspace(telegram, relay, services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(), clock,
-            NullLogger<TelegramWorkspace>.Instance);
+            NullLogger<TelegramWorkspace>.Instance, background);
     }
 
     /// <summary>Scopes resolving the real application handlers over the test database.</summary>
@@ -442,6 +442,34 @@ public class TelegramUpdateHandlerTests
         public Task DisconnectTokenAsync(Guid tokenId, CancellationToken ct)
         {
             DisconnectedTokens.Add(tokenId);
+            return Task.CompletedTask;
+        }
+
+        /// <summary>Work switches applied, in order.</summary>
+        public List<(Guid UserId, bool Enabled)> WorkSwitches { get; } = [];
+
+        public List<Guid> Slept { get; } = [];
+
+        public Task SetWorkEnabledAsync(Guid userId, bool enabled, CancellationToken ct)
+        {
+            WorkSwitches.Add((userId, enabled));
+            return Task.CompletedTask;
+        }
+
+        /// <summary>What <see cref="SleepAsync"/> reports as cancelled prompts.</summary>
+        public int CancelledOnSleep { get; set; }
+
+        public List<Guid> Woken { get; } = [];
+
+        public Task<int> SleepAsync(Guid userId, CancellationToken ct)
+        {
+            Slept.Add(userId);
+            return Task.FromResult(CancelledOnSleep);
+        }
+
+        public Task WakeAsync(Guid userId, CancellationToken ct)
+        {
+            Woken.Add(userId);
             return Task.CompletedTask;
         }
     }

@@ -39,6 +39,9 @@ internal static class AgentEndpoints
 
     public static Uri Notify(string serverUrl) => Combine(serverUrl, "api/notify");
 
+    /// <summary>Polled by a sleeping agent to learn when to reconnect.</summary>
+    public static Uri State(string serverUrl) => Combine(serverUrl, "api/agent/state");
+
     public static Uri HealthLive(string serverUrl) => Combine(serverUrl, "health/live");
 
     private static Uri Combine(string serverUrl, string relative)

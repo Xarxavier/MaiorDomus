@@ -2,11 +2,15 @@ using System.Collections.Concurrent;
 using Maiordomus.Application.Common.Abstractions;
 using Maiordomus.Application.Common.Entities;
 using Maiordomus.Application.Common.Workspace;
+using Maiordomus.Application.Features.Conversations;
+using Maiordomus.Application.Features.Conversations.GetLastReply;
 using Maiordomus.Application.Features.Telegram.GetTelegramChat;
 using Maiordomus.Application.Features.Telegram.SetDashboardMessage;
 using Maiordomus.Application.Features.Workspace;
 using Maiordomus.Application.Features.Workspace.GetSelection;
 using Maiordomus.Application.Features.Workspace.SaveSelection;
+using Maiordomus.Application.Features.Workspace.SetAsleep;
+using Maiordomus.Application.Features.Workspace.SetWorkEnabled;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -24,12 +28,17 @@ public sealed class TelegramWorkspace(
     IAgentRelay relay,
     IServiceScopeFactory scopes,
     TimeProvider time,
-    ILogger<TelegramWorkspace> logger) : IWorkspaceEvents
+    ILogger<TelegramWorkspace> logger,
+    TelegramBackgroundWork? background = null) : IWorkspaceEvents
 {
     /// <summary>Telegram allows about one edit per second per chat; faster changes are folded into the next edit.</summary>
     public static readonly TimeSpan MinEditInterval = TimeSpan.FromSeconds(1);
 
+    /// <summary>The agent gives the terminal 10 seconds to answer <c>last_reply</c>; this leaves room for its answer.</summary>
+    public static readonly TimeSpan LastReplyTimeout = TimeSpan.FromSeconds(15);
+
     private readonly ConcurrentDictionary<Guid, RefreshState> _refresh = new();
+    private readonly TelegramBackgroundWork _background = background ?? new TelegramBackgroundWork();
 
     public async Task<WorkspaceView> ViewAsync(Guid userId, CancellationToken ct)
     {
@@ -87,6 +96,11 @@ public sealed class TelegramWorkspace(
     public async Task<string> SelectTabAsync(Guid userId, MachinePresence machine, BridgeTab tab, CancellationToken ct)
     {
         var selection = await SelectionAsync(userId, ct);
+        if (!selection.WorkOn)
+        {
+            return TelegramBotTexts.WorkIsOff;
+        }
+
         await SaveAsync(userId, selection.Mode, machine.Name, tab.TabId, ct);
         return $"Tab: {TelegramDashboard.TitleOf(tab)} on {machine.Name}.";
     }
@@ -94,6 +108,11 @@ public sealed class TelegramWorkspace(
     /// <summary>Selects a tab and switches to Work mode: the button under a finished turn or a waiting prompt.</summary>
     public async Task<string> GoToAsync(Guid userId, MachinePresence machine, BridgeTab tab, CancellationToken ct)
     {
+        if (!(await SelectionAsync(userId, ct)).WorkOn)
+        {
+            return TelegramBotTexts.WorkIsOff;
+        }
+
         await SaveAsync(userId, WorkspaceMode.Work, machine.Name, tab.TabId, ct);
         return $"🛠️ Work mode: {TelegramDashboard.TitleOf(tab)} on {machine.Name}.";
     }
@@ -103,6 +122,11 @@ public sealed class TelegramWorkspace(
         var selection = await SelectionAsync(userId, ct);
         if (mode == WorkspaceMode.Work)
         {
+            if (!selection.WorkOn)
+            {
+                return TelegramBotTexts.WorkIsOff;
+            }
+
             var view = WorkspaceView.Resolve(selection, relay.GetMachines(userId));
             if (!view.WorkAvailable)
             {
@@ -164,6 +188,98 @@ public sealed class TelegramWorkspace(
     {
         var outcome = await relay.SendBridgeCommandAsync(userId, machine.Name, BridgeCommand.Answer(tab.TabId, choice), ct);
         return outcome == BridgeCommandOutcome.Sent ? $"Answered {TelegramDashboard.TitleOf(tab)}." : Unreachable(machine.Name, outcome);
+    }
+
+    /// <summary>Stores the user's Work switch and applies it to their agents. Refused while asleep (<c>/wake</c> first).</summary>
+    public async Task<string> SetWorkEnabledAsync(Guid userId, bool enabled, CancellationToken ct)
+    {
+        SetWorkEnabledResponse stored;
+        await using (var scope = scopes.CreateAsyncScope())
+        {
+            // The handler refuses on the same row it writes, so a /sleep can never be undone by a /workon.
+            stored = await scope.ServiceProvider.GetRequiredService<ISetWorkEnabledHandler>().ExecuteAsync(ct, new SetWorkEnabledRequest(userId, enabled));
+        }
+
+        if (stored.Asleep)
+        {
+            return TelegramBotTexts.Asleep;
+        }
+
+        await relay.SetWorkEnabledAsync(userId, enabled, ct);
+        _ = RefreshAsync(userId);
+        return enabled ? TelegramBotTexts.WorkOn : TelegramBotTexts.WorkOff;
+    }
+
+    /// <summary>Puts the assistant to sleep: stored first, then every agent of the user is told and disconnected.</summary>
+    public async Task<string> SleepAsync(Guid userId, CancellationToken ct)
+    {
+        await using (var scope = scopes.CreateAsyncScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<ISetAsleepHandler>().ExecuteAsync(ct, new SetAsleepRequest(userId, Asleep: true));
+        }
+
+        var cancelled = await relay.SleepAsync(userId, ct);
+        _ = RefreshAsync(userId);
+        return cancelled == 0 ? TelegramBotTexts.Sleeping : TelegramBotTexts.Sleeping + "\n" + TelegramBotTexts.PromptsCancelled(cancelled);
+    }
+
+    /// <summary>Wakes the assistant; the sleeping agents notice on their next poll and reconnect.</summary>
+    public async Task<string> WakeAsync(Guid userId, CancellationToken ct)
+    {
+        SetAsleepResponse woken;
+        await using (var scope = scopes.CreateAsyncScope())
+        {
+            woken = await scope.ServiceProvider.GetRequiredService<ISetAsleepHandler>().ExecuteAsync(ct, new SetAsleepRequest(userId, Asleep: false));
+        }
+
+        await relay.WakeAsync(userId, ct);
+        _ = RefreshAsync(userId);
+        return woken.Changed ? TelegramBotTexts.Waking : TelegramBotTexts.AlreadyAwake;
+    }
+
+    public async Task<bool> IsAsleepAsync(Guid userId, CancellationToken ct) => (await SelectionAsync(userId, ct)).Asleep;
+
+    /// <summary>
+    /// Starts <see cref="ShowLastTabReplyAsync"/> in the background: the terminal can take seconds to answer and
+    /// updates are handled one at a time, so the update path never waits for it.
+    /// </summary>
+    public void ShowLastTabReplyLater(Guid userId, long chatId, string machine, BridgeTab tab) =>
+        _background.Run(() => ShowLastTabReplyAsync(userId, chatId, machine, tab));
+
+    /// <summary>
+    /// Posts the tab's last Claude reply to the chat, so the user sees where that conversation stands. Asks the
+    /// terminal (<c>last_reply</c>); when it cannot answer, has nothing, or times out, nothing is posted.
+    /// </summary>
+    public async Task ShowLastTabReplyAsync(Guid userId, long chatId, string machine, BridgeTab tab)
+    {
+        try
+        {
+            var result = await relay.RequestAsync(userId, machine, BridgeCommand.LastReply(tab.TabId), LastReplyTimeout, CancellationToken.None);
+            if (result is { Ok: true, Text: { } text } && !string.IsNullOrWhiteSpace(text))
+            {
+                await telegram.SendMessageAsync(chatId, TelegramText.KeepEnd($"💬 Last reply in {TelegramDashboard.TitleOf(tab)}:\n", text), CancellationToken.None);
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.LogInformation(ex, "Showing the last reply of a tab of user {UserId} failed.", userId);
+        }
+    }
+
+    /// <summary>Posts the assistant's last reply (back in Assistant mode), when there is one since the last <c>/new</c>.</summary>
+    public async Task ShowLastAssistantReplyAsync(Guid userId, long chatId, CancellationToken ct)
+    {
+        GetLastReplyResponse last;
+        await using (var scope = scopes.CreateAsyncScope())
+        {
+            last = await scope.ServiceProvider.GetRequiredService<IGetLastReplyHandler>()
+                .ExecuteAsync(ct, new GetLastReplyRequest(userId, ConversationChannels.Telegram));
+        }
+
+        if (last.Text is { } text && !string.IsNullOrWhiteSpace(text))
+        {
+            await telegram.SendMessageAsync(chatId, TelegramText.KeepEnd("💬 Last assistant reply:\n", text), ct);
+        }
     }
 
     public Task MachinesChangedAsync(Guid userId, CancellationToken ct)
@@ -228,6 +344,7 @@ public sealed class TelegramWorkspace(
     /// <summary>Why Work mode cannot type into a tab right now, or null when it can.</summary>
     private static string? Target(WorkspaceView view) => view switch
     {
+        { WorkEnabled: false } => TelegramBotTexts.WorkIsOff,
         { Machine: null } => TelegramBotTexts.WorkUnavailable,
         { Machine.Online: false } => $"{view.Machine.Name} is offline. /home switches back to the assistant.",
         { Machine.BridgeAvailable: false } => $"No terminal is running on {view.Machine.Name}.",
@@ -239,6 +356,7 @@ public sealed class TelegramWorkspace(
     {
         BridgeCommandOutcome.MachineOffline => $"{machine} is offline.",
         BridgeCommandOutcome.NoBridge => $"No terminal is running on {machine}.",
+        BridgeCommandOutcome.WorkDisabled => TelegramBotTexts.WorkIsOff,
         _ => "That request is not valid for a terminal.",
     };
 

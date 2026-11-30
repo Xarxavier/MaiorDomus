@@ -85,4 +85,28 @@ public class FrameSerializerTests
     {
         Assert.Null(FrameSerializer.Deserialize(json));
     }
+
+    [Theory]
+    [InlineData("""{"type":"work_enabled"}""", true)]
+    [InlineData("""{"type":"work_disabled"}""", false)]
+    public void Work_switch_frames_deserialize(string json, bool enabled)
+    {
+        Assert.Equal(new WorkStateFrame(enabled), FrameSerializer.Deserialize(json));
+    }
+
+    [Fact]
+    public void Sleep_deserializes()
+    {
+        Assert.Equal(new SleepFrame(), FrameSerializer.Deserialize("""{"type":"sleep"}"""));
+    }
+
+    [Fact]
+    public void Last_reply_request_deserializes_and_its_result_carries_the_text()
+    {
+        var command = FrameSerializer.Deserialize("""{"type":"bridge_last_reply","id":"c-1","tabId":"12-1"}""");
+        var json = FrameSerializer.Serialize(new BridgeResultFrame("c-1", true, null, Text: "done"));
+
+        Assert.Equal(new BridgeCommandFrame("c-1", BridgeCommandKind.LastReply, "12-1", null, null), command);
+        Assert.Equal("""{"type":"bridge_result","id":"c-1","ok":true,"result":{"text":"done"}}""", json);
+    }
 }

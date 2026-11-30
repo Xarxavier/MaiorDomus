@@ -11,21 +11,25 @@ namespace Maiordomus.Application.Features.Workspace;
 /// </summary>
 /// <param name="Machine">The machine the chat drives: the selected one, else a sensible online one; null when none.</param>
 /// <param name="Tab">The selected tab when it still exists on <paramref name="Machine"/>.</param>
-/// <param name="WorkAvailable">True when some online machine has a terminal: only then is Work mode offered.</param>
+/// <param name="WorkAvailable">True when Work is on and some online machine has a terminal: only then is Work mode offered.</param>
+/// <param name="WorkEnabled">False after <c>/workoff</c> (or while asleep): no terminal is driven from chat.</param>
+/// <param name="Asleep">True after <c>/sleep</c>, until <c>/wake</c>.</param>
 public sealed record WorkspaceView(
     WorkspaceMode Mode,
     MachinePresence? Machine,
     BridgeTab? Tab,
     bool WorkAvailable,
-    IReadOnlyList<MachinePresence> Machines)
+    IReadOnlyList<MachinePresence> Machines,
+    bool WorkEnabled = true,
+    bool Asleep = false)
 {
     public static WorkspaceView Resolve(GetSelectionResponse selection, IReadOnlyList<MachinePresence> machines)
     {
-        var workAvailable = machines.Any(m => m.Online && m.BridgeAvailable);
+        var workAvailable = selection.WorkOn && machines.Any(m => m.Online && m.BridgeAvailable);
         var machine = machines.FirstOrDefault(m => m.Name == selection.Machine)
             ?? (selection.Mode == WorkspaceMode.Work ? machines.FirstOrDefault(m => m.Online && m.BridgeAvailable) : null)
             ?? machines.FirstOrDefault(m => m.Online);
         var tab = machine?.Tabs.FirstOrDefault(t => t.TabId == selection.TabId);
-        return new WorkspaceView(selection.Mode, machine, tab, workAvailable, machines);
+        return new WorkspaceView(selection.Mode, machine, tab, workAvailable, machines, selection.WorkOn, selection.Asleep);
     }
 }
