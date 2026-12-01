@@ -57,6 +57,8 @@ Manual install: put maiordomus-agent.exe in a folder on your PATH, then
     maiordomus-agent doctor
     maiordomus-agent run
 
+When the agent says an update is available, run: maiordomus-agent update
+
 hooks.example.json is a sample for exposing local commands to Claude as tools.
 Documentation: docs/AGENT.md in the Maiordomus repository.
 EOF

@@ -29,7 +29,7 @@ Local tools can ping your chat with `maiordomus-agent notify "<text>"`.
    irm https://maiordomus.example.com/install.ps1 | iex
    ```
 
-   It installs the agent, asks for the token, starts the agent at logon and adds the Maiordomus plugin to Claude Code. Run it again to update. Other systems and details: [docs/AGENT.md](docs/AGENT.md).
+   It installs the agent, asks for the token, starts the agent at logon and adds the Maiordomus plugin to Claude Code. Run it again to update, or run `maiordomus-agent update` when the agent tells you a newer version is available. Other systems and details: [docs/AGENT.md](docs/AGENT.md).
 3. Link Telegram from the panel and start chatting.
 
 ## Development

@@ -45,6 +45,8 @@ What it does, in order:
 
 Running the command again updates the agent and the plugin and keeps your configuration. The script only changes the current user's profile and does not touch the execution policy. On failure it stops with an error (exit code 1 when run with `powershell -File`).
 
+`maiordomus-agent update` runs that same command for you when the server publishes a newer agent (see "Updates" below).
+
 To uninstall:
 
 ```powershell
@@ -79,7 +81,8 @@ maiordomus-agent config set agentName desk                     # optional; how t
 maiordomus-agent config set projectsRoot <folder>              # optional; where repositories cloned from chat go
 maiordomus-agent config set cloneLayout "{root}/{host}/{owner}/{repo}"   # optional; folder layout under projectsRoot
 maiordomus-agent config show                                   # token is masked
-maiordomus-agent doctor                                        # checks config, Claude, server
+maiordomus-agent doctor                                        # checks config, Claude, server, agent updates
+maiordomus-agent version                                       # this agent's version (also --version)
 ```
 
 `serverUrl` must use `https://`: the token is sent as a bearer header on every request (the WebSocket upgrade and each MCP call), so plain `http://` would expose it. `config set serverUrl`, `run` and `doctor` refuse `http://` unless the host is `localhost`, `127.0.0.1` or `[::1]` (local development against a server on the same machine).
@@ -93,6 +96,30 @@ The config file is `maiordomus-agent.json` in the per-user application data fold
 `projectsRoot` is the folder repositories cloned from chat go into (absolute local path, not a network share; default `dev` in your user profile folder, e.g. `%USERPROFILE%\dev`). `cloneLayout` decides the folder under it: by default `{root}/github/{owner}/{repo}` for github.com and `{root}/{host}/{path}` for any other host; a configured layout applies to every host, must start with `{root}`, contain `{repo}` and use only `{root}`, `{host}`, `{owner}` (first path segment), `{repo}` (last segment, `.git` removed) and `{path}` (every segment). See "Repositories from chat" below.
 
 On Windows, if Claude Code was installed through npm, `claude` resolves to a `claude.cmd` shim. Windows starts `.cmd` and `.bat` files through `cmd.exe`, which re-parses their arguments as shell syntax, so chat text could inject commands. The agent therefore refuses such a `claudePath`: `doctor` reports it and `run` stops with a message. Set `claudePath` to the full path of the native Claude Code executable instead (the native installer provides `claude.exe`).
+
+## Updates
+
+Like Claude Code, the agent tells you when a newer version is available. It reads the version the server publishes in `<serverUrl>/downloads/agent.json` (anonymously: no token is sent; 3-second limit for the whole request, body included) and compares it with its own (semantic versioning; a prerelease is older than its release, anything that is not a valid version is ignored). The answer is cached in `update-check.json` in the config folder, apart from the token, so the server is asked at most once every 24 hours. A failed check shows nothing and is retried after an hour.
+
+When the server has a newer version:
+
+- `doctor` adds a warning line (`[warn] agent 0.4.1, 0.4.2 available`), never a failure.
+- `doctor`, `config show`, `version` / `--version` and `run` started in a terminal end (or, for `run`, start) with:
+
+  ```text
+  Update available: 0.4.1 -> 0.4.2. Run `maiordomus-agent update` to install it.
+  ```
+
+  The notice goes to stderr, and only when stdout is a console, so scripts reading these commands' output are not affected.
+- A `run` without a visible console (the headless autostart) writes the same line to its log at startup and then once a day (an hour later when a check failed).
+
+```sh
+maiordomus-agent update            # install the version the server publishes, after asking
+maiordomus-agent update --yes      # same without asking (also -y)
+maiordomus-agent update --check    # only report whether there is one
+```
+
+`update` always asks the server now (ignoring the 24-hour cache). If the agent is up to date it says so. On Windows it first asks `Will download and run the installer from <host> (0.4.1 -> 0.4.2). Continue? [y/N]` (only `y` or `yes` goes on; `--yes` skips the question; without a console to ask on and without `--yes` it installs nothing and prints the `irm` command instead), then opens a new PowerShell window running the server's one-line installer (`powershell -NoProfile -NoExit -ExecutionPolicy Bypass -Command "irm '<serverUrl>/install.ps1' | iex"`, started with separate arguments, never through a shell string) and exits, so the installer can stop the running agent, replace the executable, keep your configuration and start it again at logon. On Linux and macOS, where the agent is built from source, it prints the steps instead: `git pull`, the same `dotnet publish` as in "From source (any OS)", then restart the agent (`systemctl --user restart maiordomus-agent` for the systemd unit below).
 
 ## Run
 

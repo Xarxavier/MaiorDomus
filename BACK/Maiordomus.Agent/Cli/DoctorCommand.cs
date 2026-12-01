@@ -1,8 +1,10 @@
+using Maiordomus.Agent.Application.Updates;
 using Maiordomus.Agent.Infrastructure;
 using Maiordomus.Agent.Infrastructure.Claude;
 using Maiordomus.Agent.Infrastructure.Config;
 using Maiordomus.Agent.Infrastructure.Connection;
 using Maiordomus.Agent.Infrastructure.Hooks;
+using Maiordomus.Agent.Infrastructure.Updates;
 
 namespace Maiordomus.Agent.Cli;
 
@@ -73,11 +75,27 @@ internal static class DoctorCommand
             else
             {
                 Report(await IsReachableAsync(AgentEndpoints.HealthLive(serverUrl), ct), $"server {AgentEndpoints.HealthLive(serverUrl)}");
+
+                using var http = AgentUpdateChecker.CreateHttpClient();
+                if (UpdateNotices.CheckerFor(store, http) is { } checker)
+                {
+                    var update = await checker.CheckAsync(force: false, ct);
+                    Console.WriteLine(VersionLine(update));
+                    UpdateNotices.Write(Console.Out, update);
+                }
             }
         }
 
         return failures == 0 ? 0 : 1;
     }
+
+    /// <summary>The agent version check: a warning, never a failure, when the server publishes a newer agent.</summary>
+    public static string VersionLine(UpdateCheckResult update) => update switch
+    {
+        { UpdateAvailable: true } => $"[warn] agent {update.CurrentVersion}, {update.LatestVersion} available",
+        { LatestVersion: null } => $"[ok] agent {update.CurrentVersion} (latest version unknown)",
+        _ => $"[ok] agent {update.CurrentVersion} (up to date)",
+    };
 
     private static async Task<bool> IsReachableAsync(Uri uri, CancellationToken ct)
     {

@@ -1,9 +1,11 @@
 using Maiordomus.Agent.Application;
+using Maiordomus.Agent.Application.Updates;
 using Maiordomus.Agent.Infrastructure;
 using Maiordomus.Agent.Infrastructure.Bridge;
 using Maiordomus.Agent.Infrastructure.Claude;
 using Maiordomus.Agent.Infrastructure.Config;
 using Maiordomus.Agent.Infrastructure.Connection;
+using Maiordomus.Agent.Infrastructure.Updates;
 using Maiordomus.Agent.Infrastructure.Workspace;
 using Maiordomus.Agent.Protocol;
 
@@ -60,6 +62,14 @@ internal static class RunCommand
         var backoff = new ReconnectBackoff();
 
         ConsoleLog.Write($"maiordomus-agent {AgentInfo.Version}, claude {claudeVersion}, machine {machine}, server {uri}");
+
+        // A newer published agent is announced at startup (a visible block in an interactive console) and then logged
+        // once a day, which is all a headless autostarted agent can do. The check never throws nor delays the loop.
+        using var updateHttp = AgentUpdateChecker.CreateHttpClient();
+        using var stopUpdates = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var updates = UpdateNotices.CheckerFor(store, updateHttp) is { } checker
+            ? new UpdateWatcher(checker, TimeProvider.System, StartupNotice, ConsoleLog.Write).RunAsync(stopUpdates.Token)
+            : Task.CompletedTask;
         while (!ct.IsCancellationRequested)
         {
             var asleep = false;
@@ -124,8 +134,24 @@ internal static class RunCommand
             }
         }
 
+        await stopUpdates.CancelAsync();
+        await updates;
         await bridge.StopAsync();
         ConsoleLog.Write("Stopped.");
         return 0;
+    }
+
+    private static void StartupNotice(string notice)
+    {
+        if (UpdateNotices.IsInteractive)
+        {
+            Console.Error.WriteLine();
+            Console.Error.WriteLine(notice);
+            Console.Error.WriteLine();
+        }
+        else
+        {
+            ConsoleLog.Write(notice);
+        }
     }
 }

@@ -27,11 +27,13 @@ try
     return args switch
     {
         ["run"] => await RunCommand.RunAsync(store, shutdown.Token),
+        ["config", "show"] => await WithUpdateNoticeAsync(ConfigCommand.Run(["show"], store)),
         ["config", .. var rest] => ConfigCommand.Run(rest, store),
         ["mcp-hooks"] => await RunHooksServerAsync(store, shutdown.Token),
         ["doctor"] => await DoctorCommand.RunAsync(store, shutdown.Token),
         ["notify", var text] => await NotifyCommand.RunAsync(text, store, shutdown.Token),
-        ["--version"] => PrintVersion(),
+        ["update", .. var rest] => await UpdateCommand.RunAsync(rest, store, shutdown.Token),
+        ["--version"] or ["version"] => await WithUpdateNoticeAsync(PrintVersion()),
         _ => PrintUsage(),
     };
 }
@@ -63,6 +65,13 @@ static async Task<int> RunHooksServerAsync(AgentConfigStore store, CancellationT
     return 0;
 }
 
+// Interactive commands end with the "update available" notice, checked at most once a day.
+async Task<int> WithUpdateNoticeAsync(int exitCode)
+{
+    await UpdateNotices.PrintIfAvailableAsync(store, shutdown.Token);
+    return exitCode;
+}
+
 static int PrintVersion()
 {
     Console.WriteLine(AgentInfo.Version);
@@ -79,7 +88,10 @@ static int PrintUsage()
           config show                 Print the configuration (token masked).
           config set <key> <value>    Set serverUrl, token, claudePath, workingDirectory, model or agentName.
           notify "<text>"             Send a short text (at most 1000 characters) to your chat.
-          doctor                      Check configuration, Claude Code and server reachability.
+          doctor                      Check configuration, Claude Code, server reachability and agent updates.
+          update [--check | --yes]    Install the agent version the server publishes, after asking
+                                      (--check: only report it; --yes / -y: do not ask).
+          version, --version          Print the agent version.
           mcp-hooks                   Stdio MCP server for local hooks (started by Claude Code).
         """);
     return 2;

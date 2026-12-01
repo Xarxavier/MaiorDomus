@@ -44,6 +44,12 @@ internal static class AgentEndpoints
 
     public static Uri HealthLive(string serverUrl) => Combine(serverUrl, "health/live");
 
+    /// <summary>The published agent build: <c>{ version, file, sha256, size, date }</c>. Anonymous.</summary>
+    public static Uri AgentManifest(string serverUrl) => Combine(serverUrl, "downloads/agent.json");
+
+    /// <summary>The Windows installer bound to this server; running it again updates the agent in place.</summary>
+    public static Uri InstallScript(string serverUrl) => Combine(serverUrl, "install.ps1");
+
     private static Uri Combine(string serverUrl, string relative)
     {
         if (ServerUrlProblem(serverUrl) is { } problem)
