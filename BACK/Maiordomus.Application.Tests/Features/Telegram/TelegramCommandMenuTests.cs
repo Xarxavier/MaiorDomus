@@ -18,7 +18,7 @@ public class TelegramCommandMenuTests
         await service.ExecuteTask!;
 
         var menu = Assert.Single(telegram.CommandMenus);
-        Assert.Equal(["panel", "work", "home", "pcs", "pc", "tabs", "tab", "clear", "new", "workoff", "workon", "sleep", "wake", "status", "help"], menu.Select(c => c.Command));
+        Assert.Equal(["panel", "work", "home", "asistente", "pcs", "pc", "tabs", "tab", "clear", "new", "workoff", "workon", "sleep", "wake", "status", "help"], menu.Select(c => c.Command));
         Assert.All(menu, c => Assert.InRange(c.Description.Length, 1, 256));
     }
 

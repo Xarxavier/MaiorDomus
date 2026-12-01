@@ -15,6 +15,7 @@ public sealed class TelegramCommandMenuService(ITelegramApi telegram, ILogger<Te
         new("panel", "Live dashboard with buttons"),
         new("work", "Work mode: drive a terminal tab"),
         new("home", "Assistant mode"),
+        new("asistente", "Your assistant (its topic in topic mode)"),
         new("pcs", "Your PCs"),
         new("pc", "Select a PC: /pc <name>"),
         new("tabs", "Terminal tabs"),

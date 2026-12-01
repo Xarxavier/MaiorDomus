@@ -54,6 +54,9 @@ public sealed class TelegramUpdateHandler(
     /// <summary>The topic of the update being handled: the bot's replies go back to it. One handler per update.</summary>
     private int? _thread;
 
+    /// <summary>What this update's eager ensure of the assistant's topic did: <c>/asistente</c> builds on it.</summary>
+    private TopicCreation? _assistantTopic;
+
     public async Task HandleAsync(TelegramIncomingMessage message, CancellationToken ct)
     {
         _thread = message.ThreadId;
@@ -74,6 +77,12 @@ public sealed class TelegramUpdateHandler(
             var linked = await linkChat.ExecuteAsync(ct, new LinkTelegramChatRequest(message.ChatId, argument));
             logger.LogInformation("Telegram link attempt from chat {ChatId}: {Outcome}.", message.ChatId, linked.Linked ? "linked" : "rejected");
             await ReplyAsync(message.ChatId, linked.Linked ? TelegramBotTexts.Linked : TelegramBotTexts.InvalidLinkCode(publicBaseUrl), ct);
+            if (linked.Linked && (await resolveChat.ExecuteAsync(ct, new ResolveTelegramChatRequest(message.ChatId))).UserId is { } linkedUser
+                && topics is not null && await workspace.TopicModeAsync(ct) && !await workspace.IsAsleepAsync(linkedUser, ct))
+            {
+                await EnsureAssistantTopicAsync(linkedUser, message.ChatId, ct);
+            }
+
             return;
         }
 
@@ -84,14 +93,21 @@ public sealed class TelegramUpdateHandler(
             return;
         }
 
-        if (command is not ("/wake" or "/status" or "/help") && await workspace.IsAsleepAsync(user, ct))
+        var asleep = await workspace.IsAsleepAsync(user, ct);
+        if (asleep && command is not ("/wake" or "/status" or "/help"))
         {
             await ReplyAsync(message.ChatId, TelegramBotTexts.Asleep, ct);
             return;
         }
 
+        // A sleeping user's updates create nothing; /wake creates the topic once the assistant is awake.
         if (topics is not null && await workspace.TopicModeAsync(ct))
         {
+            if (!asleep)
+            {
+                await EnsureAssistantTopicAsync(user, message.ChatId, ct);
+            }
+
             await HandleInTopicAsync(user, message, command, argument, ct);
             return;
         }
@@ -146,7 +162,7 @@ public sealed class TelegramUpdateHandler(
             case "/work":
                 await ReplyAsync(message.ChatId, await workspace.SetModeAsync(user, WorkspaceMode.Work, ct), ct);
                 return;
-            case "/home":
+            case "/home" or "/asistente" or "/assistant":
                 await HomeAsync(user, message.ChatId, ct);
                 return;
             case "/workoff":
@@ -198,7 +214,8 @@ public sealed class TelegramUpdateHandler(
         }
 
         var data = TelegramCallbacks.Parse(callback.Data);
-        if (data is not null && data.Action != TelegramCallbackAction.Refresh && await workspace.IsAsleepAsync(user, ct))
+        var asleep = await workspace.IsAsleepAsync(user, ct);
+        if (asleep && data is not null && data.Action != TelegramCallbackAction.Refresh)
         {
             await telegram.AnswerCallbackAsync(callback.Id, TelegramBotTexts.Asleep, ct);
             return;
@@ -207,6 +224,12 @@ public sealed class TelegramUpdateHandler(
         Func<Task>? then = null;
         var answer = data is null ? TelegramBotTexts.UnknownButton : await ApplyAsync(user, callback.ChatId, data, followUp => then = followUp, ct);
         await telegram.AnswerCallbackAsync(callback.Id, answer, ct);
+
+        // After the answer, so the button stops spinning without waiting for Telegram to create a topic.
+        if (!asleep && topics is not null && await workspace.TopicModeAsync(ct))
+        {
+            await EnsureAssistantTopicAsync(user, callback.ChatId, ct);
+        }
         if (then is not null)
         {
             await then();
@@ -429,9 +452,13 @@ public sealed class TelegramUpdateHandler(
                 return;
             case "/wake":
                 await ReplyAsync(chatId, await workspace.WakeAsync(user, ct), ct);
+                await EnsureAssistantTopicAsync(user, chatId, ct);
                 return;
             case "/help":
                 await ReplyAsync(chatId, TelegramBotTexts.TopicsHelp, ct);
+                return;
+            case "/asistente" or "/assistant":
+                await PointToAssistantTopicAsync(user, chatId, ct);
                 return;
             case null when message.Text is null:
                 await ReplyAsync(chatId, TelegramBotTexts.OnlyText, ct);
@@ -467,6 +494,63 @@ public sealed class TelegramUpdateHandler(
                 await ReplyAsync(chatId, TelegramBotTexts.TopicsHelp, ct);
                 return;
         }
+    }
+
+    /// <summary>
+    /// Topic mode, an awake user: makes sure there is an assistant's topic to write to. Cheap once it is stored (no
+    /// Telegram call) and skipped for a while after a failed creation. A failure never stops the update.
+    /// </summary>
+    private async Task EnsureAssistantTopicAsync(Guid user, long chatId, CancellationToken ct)
+    {
+        try
+        {
+            _assistantTopic = await topics!.EnsureAssistantAsync(user, chatId, eager: true, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Ensuring the assistant topic in chat {ChatId} failed.", chatId);
+        }
+    }
+
+    /// <summary>
+    /// <c>/asistente</c> in topic mode, from any topic: replies once, with a link to the assistant's topic. A topic
+    /// created by this update (here with no failure cooldown) gets a greeting, which brings it up in the chat list.
+    /// </summary>
+    private async Task PointToAssistantTopicAsync(Guid user, long chatId, CancellationToken ct)
+    {
+        string reply;
+        try
+        {
+            reply = await AssistantTopicLinkAsync(user, chatId, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Opening the assistant topic in chat {ChatId} failed.", chatId);
+            reply = TelegramBotTexts.AssistantTopicUnavailable;
+        }
+
+        await ReplyAsync(chatId, reply, ct);
+    }
+
+    private async Task<string> AssistantTopicLinkAsync(Guid user, long chatId, CancellationToken ct)
+    {
+        // The eager ensure of this update already found, created or failed to create it: no second createForumTopic.
+        var ensured = _assistantTopic is { Topic: not null } or { Attempted: true }
+            ? _assistantTopic
+            : await topics!.EnsureAssistantAsync(user, chatId, eager: false, ct);
+        if (ensured.Topic is not { } topic)
+        {
+            return TelegramBotTexts.AssistantTopicUnavailable;
+        }
+
+        if (ensured.Created)
+        {
+            // Into the new topic; should it be gone already, it is created once more and the link follows it.
+            await topics!.SendToAssistantAsync(user, chatId, TelegramBotTexts.AssistantTopicGreeting, null, ct);
+            topic = await topics.FindAsync(user, chatId, WorkspaceProjects.AssistantKey, ct) ?? topic;
+        }
+
+        return TelegramBotTexts.AssistantTopicLink(await topics!.LinkAsync(topic.ThreadId, ct));
     }
 
     private async Task HandleInProjectTopicAsync(Guid user, long chatId, TelegramTopicItem topic, string? command, string? argument, string text, CancellationToken ct)

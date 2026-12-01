@@ -3,6 +3,7 @@ using Maiordomus.Application.Common.Options;
 using Maiordomus.Application.Common.Workspace;
 using Maiordomus.Application.Features.Conversations.ReceiveInboundMessage;
 using Maiordomus.Application.Features.Conversations.ResetConversation;
+using Maiordomus.Application.Features.Telegram.CreateLinkCode;
 using Maiordomus.Application.Features.Telegram.LinkTelegramChat;
 using Maiordomus.Application.Features.Telegram.ResolveTelegramChat;
 using Maiordomus.Application.Tests.Support;
@@ -43,7 +44,7 @@ public class TelegramTopicModeTests
     public TelegramTopicModeTests()
     {
         var scopes = Scopes(_db, _clock);
-        _topics = new TelegramTopics(_telegram, new FakeBotInfo(), scopes, NullLogger<TelegramTopics>.Instance);
+        _topics = new TelegramTopics(_telegram, new FakeBotInfo(), scopes, _clock, NullLogger<TelegramTopics>.Instance);
         _workspace = new TelegramWorkspace(_telegram, _relay, scopes, _clock, NullLogger<TelegramWorkspace>.Instance, _background, _topics);
         _relay.Machines[Ana] = [Desk];
         _relay.Online = true;
@@ -67,8 +68,8 @@ public class TelegramTopicModeTests
 
     private Task LinkAsync() => _db.AddAsync(new TelegramLink { UserId = Ana, ChatId = AnaChat, LinkedAt = TestClock.DefaultStart });
 
-    private Task Send(string text, int? thread = null) =>
-        Handler().HandleAsync(new TelegramIncomingMessage(AnaChat, 5, text, IsPrivateChat: true, thread), Ct);
+    private Task Send(string text, int? thread = null, int messageId = 5) =>
+        Handler().HandleAsync(new TelegramIncomingMessage(AnaChat, messageId, text, IsPrivateChat: true, thread), Ct);
 
     private Task Press(string data, int? thread = null) =>
         Handler().HandleCallbackAsync(new TelegramIncomingCallback("cb-1", AnaChat, data, IsPrivateChat: true, thread), Ct);
@@ -155,7 +156,7 @@ public class TelegramTopicModeTests
 
         await Press(TelegramCallbacks.OpenProject("laptop", Repo));
 
-        Assert.Single(_telegram.CreatedTopics);
+        Assert.Single(_telegram.CreatedTopics, t => t.Name == "📁 repo");
         await Send("hello", thread);
         Assert.Equal([BridgeCommand.SendText("40-1", "hello")], TypedInto("laptop"));
     }
@@ -284,6 +285,7 @@ public class TelegramTopicModeTests
 
         await Send("hello", thread: 999);
 
+        Assert.Equal(TelegramTopics.AssistantTitle, Assert.Single(_telegram.CreatedTopics).Name);
         Assert.Empty(_relay.Queued);
         Assert.Empty(_relay.Commands);
         Assert.Equal((999, TelegramBotTexts.UnknownTopic), (_telegram.InTopics[^1].ThreadId, _telegram.InTopics[^1].Text));
@@ -329,6 +331,234 @@ public class TelegramTopicModeTests
         await Send("/work");
 
         Assert.Equal(TelegramBotTexts.TopicsHint, _telegram.Sent[^1].Text);
+    }
+
+    [Fact]
+    public async Task The_first_message_creates_the_assistants_topic_once()
+    {
+        await LinkAsync();
+
+        await Send("hello");
+        await Send("again", messageId: 6);
+
+        var created = Assert.Single(_telegram.CreatedTopics);
+        Assert.Equal(TelegramTopics.AssistantTitle, created.Name);
+        var stored = Assert.Single(await _db.AllAsync<TelegramTopic>());
+        Assert.Equal((WorkspaceProjects.AssistantKey, created.ThreadId), (stored.Key, stored.ThreadId));
+        Assert.Equal([Ana, Ana], _relay.Queued);
+    }
+
+    [Fact]
+    public async Task A_button_press_creates_the_assistants_topic_too()
+    {
+        await LinkAsync();
+
+        await Press(TelegramCallbacks.Refresh);
+
+        Assert.Equal(TelegramTopics.AssistantTitle, Assert.Single(_telegram.CreatedTopics).Name);
+    }
+
+    [Fact]
+    public async Task Linking_the_chat_creates_the_assistants_topic()
+    {
+        var code = await new CreateLinkCodeHandler(_db.New(), new FixedSecrets(), _clock).ExecuteAsync(Ct, new CreateLinkCodeRequest(Ana));
+
+        await Send($"/start {code.Code}");
+
+        Assert.Equal(TelegramBotTexts.Linked, _telegram.Sent[0].Text);
+        Assert.Equal(TelegramTopics.AssistantTitle, Assert.Single(_telegram.CreatedTopics).Name);
+    }
+
+    [Fact]
+    public async Task A_failing_topic_creation_does_not_stop_the_message()
+    {
+        await LinkAsync();
+        _telegram.CreateTopicFailure = new HttpRequestException("down");
+
+        await Send("remind me to pay rent");
+
+        Assert.Equal([Ana], _relay.Queued);
+        Assert.Empty(await _db.AllAsync<TelegramTopic>());
+    }
+
+    [Theory]
+    [InlineData("/asistente")]
+    [InlineData("/assistant")]
+    public async Task Asistente_in_a_project_topic_is_a_bot_command_that_only_links_an_existing_assistant_topic(string command)
+    {
+        await LinkAsync();
+        var thread = await OpenRepoAsync();
+        var sentBefore = _telegram.InTopics.Count;
+
+        await Send(command, thread);
+
+        var assistant = Assert.Single(_telegram.CreatedTopics, t => t.Name == TelegramTopics.AssistantTitle).ThreadId;
+        var reply = Assert.Single(_telegram.InTopics.Skip(sentBefore));
+        Assert.Equal((thread, TelegramBotTexts.AssistantTopicLink($"https://t.me/maiordomus_test_bot/{assistant}")), (reply.ThreadId!.Value, reply.Text));
+        Assert.DoesNotContain(_telegram.Sent, m => m.Text == TelegramBotTexts.AssistantTopicGreeting);
+        Assert.DoesNotContain(_relay.Commands, c => c.Command.Kind == BridgeCommandKind.SendText);
+    }
+
+    [Fact]
+    public async Task Asistente_creating_the_topic_greets_in_it_and_answers_once_with_the_link()
+    {
+        await LinkAsync();
+
+        await Send("/asistente");
+
+        var assistant = Assert.Single(_telegram.CreatedTopics).ThreadId;
+        var greeting = Assert.Single(_telegram.InTopics);
+        Assert.Equal((assistant, TelegramBotTexts.AssistantTopicGreeting), (greeting.ThreadId!.Value, greeting.Text));
+        Assert.Equal(
+            [TelegramBotTexts.AssistantTopicGreeting, TelegramBotTexts.AssistantTopicLink($"https://t.me/maiordomus_test_bot/{assistant}")],
+            _telegram.Sent.Select(m => m.Text));
+    }
+
+    [Fact]
+    public async Task Asistente_with_an_existing_topic_only_links_it()
+    {
+        await LinkAsync();
+        await Send("hello");
+        var assistant = Assert.Single(_telegram.CreatedTopics).ThreadId;
+
+        await Send("/asistente", messageId: 6);
+
+        Assert.Single(_telegram.CreatedTopics);
+        Assert.Equal([TelegramBotTexts.AssistantTopicLink($"https://t.me/maiordomus_test_bot/{assistant}")], _telegram.Sent.Select(m => m.Text));
+    }
+
+    [Fact]
+    public async Task Asistente_when_the_topic_cannot_be_created_answers_unavailable_once_and_skips_the_cooldown()
+    {
+        await LinkAsync();
+        _telegram.CreateTopicFailure = new HttpRequestException("down");
+        await Send("hello");
+
+        await Send("/asistente", messageId: 6);
+
+        Assert.Equal(2, _telegram.CreateTopicAttempts);
+        Assert.Equal([TelegramBotTexts.AssistantTopicUnavailable], _telegram.Sent.Select(m => m.Text));
+    }
+
+    [Fact]
+    public async Task Asistente_when_the_greeting_fails_answers_unavailable_once()
+    {
+        await LinkAsync();
+        _telegram.TopicSendFailure = new HttpRequestException("down");
+
+        await Send("/asistente");
+
+        Assert.Equal([TelegramBotTexts.AssistantTopicUnavailable], _telegram.Sent.Select(m => m.Text));
+    }
+
+    [Fact]
+    public async Task An_asleep_user_creates_no_topic_until_wake()
+    {
+        await LinkAsync();
+        await _workspace.SleepAsync(Ana, Ct);
+
+        await Send("hello");
+        await Send("/status", messageId: 6);
+        await Press(TelegramCallbacks.Refresh);
+
+        Assert.Equal(0, _telegram.CreateTopicAttempts);
+
+        await Send("/wake", messageId: 7);
+
+        Assert.Equal(TelegramTopics.AssistantTitle, Assert.Single(_telegram.CreatedTopics).Name);
+    }
+
+    [Fact]
+    public async Task After_a_failed_creation_eager_attempts_wait_for_the_cooldown()
+    {
+        await LinkAsync();
+        _telegram.CreateTopicFailure = new HttpRequestException("down");
+
+        await Send("one");
+        await Send("two", messageId: 6);
+        await Press(TelegramCallbacks.Refresh);
+
+        Assert.Equal(1, _telegram.CreateTopicAttempts);
+        Assert.Equal([Ana, Ana], _relay.Queued);
+
+        _clock.Advance(TelegramTopics.FailureCooldown);
+        _telegram.CreateTopicFailure = null;
+        await Send("three", messageId: 7);
+
+        Assert.Equal(2, _telegram.CreateTopicAttempts);
+        Assert.Single(_telegram.CreatedTopics);
+    }
+
+    [Fact]
+    public async Task Linking_without_topic_mode_creates_no_topic()
+    {
+        _telegram.TopicsEnabled = false;
+        var code = await new CreateLinkCodeHandler(_db.New(), new FixedSecrets(), _clock).ExecuteAsync(Ct, new CreateLinkCodeRequest(Ana));
+
+        await Send($"/start {code.Code}");
+
+        Assert.Equal(TelegramBotTexts.Linked, Assert.Single(_telegram.Sent).Text);
+        Assert.Equal(0, _telegram.CreateTopicAttempts);
+    }
+
+    [Fact]
+    public async Task Asistente_after_a_failed_eager_attempt_in_the_same_update_does_not_try_again()
+    {
+        await LinkAsync();
+        _telegram.CreateTopicFailure = new HttpRequestException("down");
+
+        await Send("/asistente");
+
+        Assert.Equal(1, _telegram.CreateTopicAttempts);
+        Assert.Equal([TelegramBotTexts.AssistantTopicUnavailable], _telegram.Sent.Select(m => m.Text));
+    }
+
+    [Fact]
+    public async Task Concurrent_asistente_commands_greet_once_in_the_one_topic_they_create()
+    {
+        await LinkAsync();
+
+        await Task.WhenAll(Send("/asistente"), Send("/asistente", messageId: 6));
+
+        var assistant = Assert.Single(_telegram.CreatedTopics).ThreadId;
+        Assert.Single(_telegram.Sent, m => m.Text == TelegramBotTexts.AssistantTopicGreeting);
+        Assert.Equal(2, _telegram.Sent.Count(m => m.Text == TelegramBotTexts.AssistantTopicLink($"https://t.me/maiordomus_test_bot/{assistant}")));
+    }
+
+    [Fact]
+    public async Task The_cooldown_of_the_assistants_topic_does_not_hold_back_project_topics()
+    {
+        await LinkAsync();
+        _telegram.CreateTopicFailure = new HttpRequestException("down");
+        await Send("hello");
+        _telegram.CreateTopicFailure = null;
+
+        await Press(TelegramCallbacks.OpenProject("desk", Repo));
+
+        Assert.Equal("📁 repo", Assert.Single(_telegram.CreatedTopics).Name);
+    }
+
+    [Fact]
+    public async Task Two_concurrent_first_updates_create_one_assistant_topic()
+    {
+        await LinkAsync();
+
+        await Task.WhenAll(Send("hello"), Press(TelegramCallbacks.Refresh));
+
+        Assert.Single(_telegram.CreatedTopics);
+        Assert.Single(await _db.AllAsync<TelegramTopic>());
+    }
+
+    [Fact]
+    public async Task Without_topic_mode_asistente_is_home()
+    {
+        await LinkAsync();
+        _telegram.TopicsEnabled = false;
+
+        await Send("/asistente");
+
+        Assert.Equal(TelegramBotTexts.AssistantMode, _telegram.Sent[^1].Text);
+        Assert.Empty(_telegram.CreatedTopics);
     }
 
     [Fact]

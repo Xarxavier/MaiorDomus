@@ -59,7 +59,7 @@ public static class TelegramBotTexts
         "/pcs - your PCs, /pc <name> - select one\n" +
         "/tabs - terminal tabs, /tab <number|title> - select one\n" +
         "/work - Work mode (drive a terminal tab)\n" +
-        "/home - Assistant mode\n" +
+        "/home or /asistente - Assistant mode\n" +
         "/clear - clear the selected tab (Work) or start a fresh conversation (Assistant)\n" +
         "/new - start a fresh conversation\n" +
         "/workoff - turn Work off on all your PCs (only the assistant runs), /workon - turn it back on\n" +
@@ -75,6 +75,7 @@ public static class TelegramBotTexts
         "In a project's topic, text is typed into its terminal tab; /pc - which PC it goes to, /pc <name> - send it to another PC; " +
         "/clear - clear that tab; other slash commands go to the tab's Claude.\n" +
         "In 🏠 Asistente: /clear or /new - start a fresh conversation.\n" +
+        "/asistente - a link to 🏠 Asistente, from any topic\n" +
         "/workoff - turn Work off on all your PCs (only the assistant runs), /workon - turn it back on\n" +
         "/sleep - put the assistant to sleep (your PCs disconnect), /wake - wake it up\n" +
         "/status - are your agents online?\n" +
@@ -83,6 +84,14 @@ public static class TelegramBotTexts
     public const string TopicsHint = "Each project has its own topic: /panel, pick a PC, then a project.";
 
     public const string UnknownTopic = "This topic is not one of mine. Write in 🏠 Asistente, or open a project with /panel.";
+
+    public const string AssistantTopicGreeting = "🏠 Write here to talk to your assistant (finances, notes, reminders, memory).";
+
+    public const string AssistantTopicUnavailable = "I could not open the 🏠 Asistente topic. Is topic mode still on for the bot?";
+
+    /// <summary>The answer to <c>/asistente</c> in topic mode: where the assistant's topic is.</summary>
+    public static string AssistantTopicLink(string? url) =>
+        url is null ? "🏠 Your assistant is in the 🏠 Asistente topic." : $"🏠 Your assistant is in its own topic: {url}";
 
     public const string TopicUnavailable = "I could not open a topic for that project. Is topic mode still on for the bot?";
 

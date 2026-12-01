@@ -398,6 +398,11 @@ public class TelegramUpdateHandlerTests
                     throw new TelegramTopicGoneException("gone");
                 }
 
+                if (threadId is not null && TopicSendFailure is { } failure)
+                {
+                    throw failure;
+                }
+
                 var id = ++_nextMessageId;
                 Sent.Add((chatId, text));
                 InTopics.Add((chatId, threadId, text, keyboard));
@@ -410,8 +415,25 @@ public class TelegramUpdateHandlerTests
             }
         }
 
+        /// <summary>When set, creating a topic fails with it (the bot lost the right, Telegram is down...).</summary>
+        public Exception? CreateTopicFailure { get; set; }
+
+        /// <summary>Every createForumTopic call, failed ones included.</summary>
+        public int CreateTopicAttempts => Volatile.Read(ref _createTopicAttempts);
+
+        private int _createTopicAttempts;
+
+        /// <summary>When set, sending into a topic fails with it.</summary>
+        public Exception? TopicSendFailure { get; set; }
+
         public Task<int> CreateTopicAsync(long chatId, string name, CancellationToken ct)
         {
+            Interlocked.Increment(ref _createTopicAttempts);
+            if (CreateTopicFailure is { } failure)
+            {
+                return Task.FromException<int>(failure);
+            }
+
             lock (Sent)
             {
                 var thread = ++_nextThreadId;
