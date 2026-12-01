@@ -155,6 +155,42 @@ param(
         return Get-Field $Config.Values $Name
     }
 
+    function Save-Download([string]$Uri, [string]$Path) {
+        # Invoke-WebRequest on Windows PowerShell 5.1 waits up to 5 minutes on a stalled body read.
+        # Fail fast on a stall (30 s without bytes, not a cap on total time) and retry a few times,
+        # since a server that is redeploying can stall or refuse for a moment.
+        $attempts = 3
+        for ($attempt = 1; ; $attempt++) {
+            try {
+                $request = [Net.HttpWebRequest]::Create($Uri)
+                $request.Timeout = 30000
+                $request.ReadWriteTimeout = 30000
+                $response = $request.GetResponse()
+                try {
+                    $source = $response.GetResponseStream()
+                    $target = [IO.File]::Create($Path)
+                    try { $source.CopyTo($target) } finally { $target.Dispose(); $source.Dispose() }
+                } finally {
+                    $response.Dispose()
+                }
+                return
+            } catch {
+                $status = $null
+                $webError = $_.Exception.GetBaseException()
+                if ($webError -is [Net.WebException] -and $null -ne $webError.Response) {
+                    $status = [int]$webError.Response.StatusCode
+                }
+                # A 4xx answer will not change on retry.
+                if ($attempt -ge $attempts -or ($null -ne $status -and $status -ge 400 -and $status -lt 500)) {
+                    throw "Download of $Uri failed: $($webError.Message)"
+                }
+                Write-Warn "download attempt $attempt failed ($($webError.Message)); retrying"
+                Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+                Start-Sleep -Seconds (2 * $attempt)
+            }
+        }
+    }
+
     function Confirm-Choice([string]$Question) {
         $answer = Read-Host "$Question [y/N]"
         return ($answer -match '^(y|yes)$')
@@ -216,7 +252,7 @@ param(
         New-Item -ItemType Directory -Path $temp | Out-Null
         try {
             $zip = Join-Path $temp $file
-            Invoke-WebRequest -UseBasicParsing -Uri "$ServerUrl/downloads/$file" -OutFile $zip
+            Save-Download "$ServerUrl/downloads/$file" $zip
             $actualHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
             if ($actualHash -ne $expectedHash.ToUpperInvariant()) {
                 throw "SHA-256 mismatch for $file (expected $expectedHash, got $actualHash). Nothing was installed."
