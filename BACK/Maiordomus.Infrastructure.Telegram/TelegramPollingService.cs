@@ -38,7 +38,8 @@ public sealed class TelegramPollingService(
                         if (update.Message is { } message)
                         {
                             await handler.HandleAsync(
-                                new TelegramIncomingMessage(message.Chat.Id, message.Id, message.Text, message.Chat.Type == ChatType.Private, message.MessageThreadId), stoppingToken);
+                                new TelegramIncomingMessage(message.Chat.Id, message.Id, message.Text, message.Chat.Type == ChatType.Private, message.MessageThreadId,
+                                    IsService: !TelegramIncomingMessage.IsContent(message.Type)), stoppingToken);
                         }
                         else if (update.CallbackQuery is { Message: { } pressedOn } callback)
                         {

@@ -398,6 +398,15 @@ public sealed class TelegramWorkspace(
         return $"📁 {project.Title} on {machine.Name}.";
     }
 
+    /// <summary>After <c>/topics_reset</c>: the dashboard stops linking to a project topic that no longer exists.</summary>
+    public void ForgetOpenedTopic(Guid userId)
+    {
+        if (_opened.TryRemove(userId, out _))
+        {
+            _ = RefreshAsync(userId);
+        }
+    }
+
     /// <summary>Topic mode: sends a project's text to another PC from now on (the switch buttons, <c>/pc &lt;name&gt;</c> in the topic).</summary>
     public async Task<string> SwitchProjectMachineAsync(Guid userId, long chatId, TelegramTopicItem topic, MachinePresence machine, CancellationToken ct)
     {

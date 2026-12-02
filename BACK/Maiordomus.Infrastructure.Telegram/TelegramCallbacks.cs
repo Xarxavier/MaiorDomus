@@ -30,6 +30,12 @@ public enum TelegramCallbackAction
 
     /// <summary>Topic mode: send a project's text to another of the user's machines.</summary>
     SwitchMachine,
+
+    /// <summary>Confirm <c>/topics_reset</c> (its key in <see cref="TelegramCallbackData.ActionKey"/>).</summary>
+    ResetTopics,
+
+    /// <summary>Cancel <c>/topics_reset</c>.</summary>
+    CancelResetTopics,
 }
 
 /// <param name="MachineKey">Short key of a machine name (<see cref="TelegramCallbacks.Key"/>), never the name itself.</param>
@@ -74,6 +80,11 @@ public static class TelegramCallbacks
 
     public static string SwitchMachine(string projectKey, string machine) => $"s:{Key(projectKey)}:{Key(machine)}";
 
+    /// <summary>The <c>/topics_reset</c> buttons; the key is the one <c>TelegramTopics.RequestReset</c> issued (12 hex characters).</summary>
+    public static string ResetTopics(string resetKey) => $"zr:{resetKey}";
+
+    public static string CancelResetTopics(string resetKey) => $"zn:{resetKey}";
+
     /// <summary>Null for anything the bot did not produce.</summary>
     public static TelegramCallbackData? Parse(string? data)
     {
@@ -98,6 +109,8 @@ public static class TelegramCallbacks
             ["no", var k] when IsActionKey(k) => new TelegramCallbackData(TelegramCallbackAction.CancelAction, ActionKey: k),
             ["p", var m, var k] when IsKey(m) && IsKey(k) => new TelegramCallbackData(TelegramCallbackAction.OpenProject, m, ProjectKey: k),
             ["s", var k, var m] when IsKey(k) && IsKey(m) => new TelegramCallbackData(TelegramCallbackAction.SwitchMachine, m, ProjectKey: k),
+            ["zr", var k] when IsActionKey(k) => new TelegramCallbackData(TelegramCallbackAction.ResetTopics, ActionKey: k),
+            ["zn", var k] when IsActionKey(k) => new TelegramCallbackData(TelegramCallbackAction.CancelResetTopics, ActionKey: k),
             _ => null,
         };
     }

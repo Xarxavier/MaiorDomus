@@ -13,6 +13,7 @@ using Maiordomus.Application.Features.Telegram.ResolveTelegramChat;
 using Maiordomus.Application.Features.Workspace;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Telegram.Bot.Types.Enums;
 
 namespace Maiordomus.Infrastructure.Telegram;
 
@@ -20,8 +21,17 @@ namespace Maiordomus.Infrastructure.Telegram;
 /// A message the bot received. <see cref="Text"/> is null for anything that is not text (photos, stickers...).
 /// <see cref="IsPrivateChat"/> is false for groups, supergroups and channels, where anyone in the chat could
 /// speak for the linked user. <see cref="ThreadId"/> is the topic it was written in (topic mode), else null.
+/// <see cref="IsService"/> marks a service message (a topic created, renamed or closed, a message pinned...): nobody
+/// wrote it, so it gets no reply.
 /// </summary>
-public sealed record TelegramIncomingMessage(long ChatId, int MessageId, string? Text, bool IsPrivateChat, int? ThreadId = null);
+public sealed record TelegramIncomingMessage(long ChatId, int MessageId, string? Text, bool IsPrivateChat, int? ThreadId = null, bool IsService = false)
+{
+    /// <summary>Message types a person sends; everything else (topic and pin events, unknown types) is a service message.</summary>
+    public static bool IsContent(MessageType type) => type is MessageType.Text or MessageType.Photo or MessageType.Audio or MessageType.Video
+        or MessageType.Voice or MessageType.VideoNote or MessageType.Document or MessageType.Sticker or MessageType.Animation
+        or MessageType.Contact or MessageType.Location or MessageType.Venue or MessageType.Poll or MessageType.Dice
+        or MessageType.Story or MessageType.PaidMedia or MessageType.Checklist or MessageType.LivePhoto;
+}
 
 /// <summary>
 /// A press on one of the bot's inline buttons. <see cref="Data"/> is untrusted: the client can send anything.
@@ -60,6 +70,12 @@ public sealed class TelegramUpdateHandler(
     public async Task HandleAsync(TelegramIncomingMessage message, CancellationToken ct)
     {
         _thread = message.ThreadId;
+        if (message.IsService)
+        {
+            // Telegram reports topic and pin events as messages; answering them would only add noise to the chat.
+            return;
+        }
+
         if (!message.IsPrivateChat)
         {
             // In a group anyone could send "/start <code>" or speak for a linked user, so nothing from a
@@ -97,6 +113,12 @@ public sealed class TelegramUpdateHandler(
         if (asleep && command is not ("/wake" or "/status" or "/help"))
         {
             await ReplyAsync(message.ChatId, TelegramBotTexts.Asleep, ct);
+            return;
+        }
+
+        if (command == "/topics_reset")
+        {
+            await AskResetTopicsAsync(user, message.ChatId, ct);
             return;
         }
 
@@ -302,6 +324,17 @@ public sealed class TelegramUpdateHandler(
                 return await workspace.FindTopicAsync(user, chatId, data.ProjectKey!, ct) is { } switched && workspace.FindMachine(user, data.MachineKey!) is { } to
                     ? await workspace.SwitchProjectMachineAsync(user, chatId, switched, to, ct)
                     : TelegramBotTexts.UnknownPc;
+            case TelegramCallbackAction.ResetTopics:
+                if (topics is null || !topics.TryConfirmReset(user, data.ActionKey!))
+                {
+                    return TelegramBotTexts.TopicsResetExpired;
+                }
+
+                then(() => ResetTopicsAsync(user, chatId, ct));
+                return TelegramBotTexts.TopicsResetStarted;
+            case TelegramCallbackAction.CancelResetTopics:
+                topics?.CancelReset(user, data.ActionKey!);
+                return TelegramBotTexts.TopicsResetCancelled;
             case TelegramCallbackAction.ConfirmAction or TelegramCallbackAction.CancelAction:
                 // Runs in the background (a clone can take minutes); its result is posted to the chat.
                 return terminalActions.Decide(user, data.ActionKey!, data.Action == TelegramCallbackAction.ConfirmAction).Text;
@@ -335,6 +368,42 @@ public sealed class TelegramUpdateHandler(
             workspace.ShowLastTabReplyLater(user, chatId, machine.Name, tab);
             return Task.CompletedTask;
         });
+
+    /// <summary><c>/topics_reset</c>: nothing happens before the user confirms with the buttons, which expire.</summary>
+    private async Task AskResetTopicsAsync(Guid user, long chatId, CancellationToken ct)
+    {
+        if (topics is null)
+        {
+            await ReplyAsync(chatId, TelegramBotTexts.TopicsResetUnavailable, ct);
+            return;
+        }
+
+        var key = topics.RequestReset(user);
+        await ReplyAsync(chatId, TelegramBotTexts.TopicsResetQuestion, ct, new TelegramKeyboard(
+        [[
+            new TelegramButton(TelegramBotTexts.ResetConfirmLabel, TelegramCallbacks.ResetTopics(key)),
+            new TelegramButton(TelegramBotTexts.ResetCancelLabel, TelegramCallbacks.CancelResetTopics(key)),
+        ]]));
+    }
+
+    /// <summary>
+    /// The confirmed reset, after the press is answered. The topic the buttons were in is deleted with the rest, so the
+    /// outcome goes to the new assistant's topic, or to the chat itself when there is none.
+    /// </summary>
+    private async Task ResetTopicsAsync(Guid user, long chatId, CancellationToken ct)
+    {
+        var result = await topics!.ResetAsync(user, chatId, recreateAssistant: await workspace.TopicModeAsync(ct), ct);
+        workspace.ForgetOpenedTopic(user);
+        var text = TelegramBotTexts.TopicsResetDone(result.Deleted, result.AlreadyGone, result.Failed, result.Assistant is not null);
+        if (result.Assistant is not null)
+        {
+            await topics.SendToAssistantAsync(user, chatId, text, null, ct);
+        }
+        else
+        {
+            await telegram.SendMessageAsync(chatId, text, ct);
+        }
+    }
 
     /// <summary>Back to the assistant; coming from Work mode, the assistant's last reply is shown again.</summary>
     private async Task HomeAsync(Guid user, long chatId, CancellationToken ct)
@@ -466,9 +535,16 @@ public sealed class TelegramUpdateHandler(
         }
 
         var topic = message.ThreadId is { } thread ? await topics!.FindByThreadAsync(user, chatId, thread, ct) : null;
-        if (topic is { Key: not WorkspaceProjects.AssistantKey } project)
+        if (topic is { Key: not WorkspaceProjects.AssistantKey } project && !WorkspaceProjects.IsRetired(project.Key))
         {
             await HandleInProjectTopicAsync(user, chatId, project, command, argument, message.Text!, ct);
+            return;
+        }
+
+        if (topic is not null && WorkspaceProjects.IsRetired(topic.Key))
+        {
+            // A duplicate retired by migration 0.0.11: kept only so /topics_reset can delete it.
+            await ReplyAsync(chatId, TelegramBotTexts.RetiredTopic, ct);
             return;
         }
 

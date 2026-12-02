@@ -1,5 +1,6 @@
 using Maiordomus.Application.Common.Db;
 using Maiordomus.Application.Common.Entities;
+using Maiordomus.Application.Common.Workspace;
 using Microsoft.EntityFrameworkCore;
 
 namespace Maiordomus.Application.Features.Telegram.SaveTelegramTopic;
@@ -14,12 +15,14 @@ public sealed class SaveTelegramTopicHandler(IMaiordomusDb db, TimeProvider time
             return new SaveTelegramTopicResponse(false);
         }
 
+        // One row per normalized key (the unique index of 0.0.11), so a key reported in another case or remote form finds it.
+        var key = WorkspaceProjects.NormalizeKey(request.Key);
         var now = time.GetUtcNow();
         var topic = await db.Set<TelegramTopic>().AsTracking()
-            .SingleOrDefaultAsync(t => t.UserId == request.UserId && t.Key == request.Key, ct);
+            .SingleOrDefaultAsync(t => t.UserId == request.UserId && t.Key == key, ct);
         if (topic is null)
         {
-            topic = new TelegramTopic { UserId = request.UserId, Key = request.Key, CreatedAt = now };
+            topic = new TelegramTopic { UserId = request.UserId, Key = key, CreatedAt = now };
             db.Set<TelegramTopic>().Add(topic);
         }
 

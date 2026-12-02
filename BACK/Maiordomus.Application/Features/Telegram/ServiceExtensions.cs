@@ -1,4 +1,5 @@
 using Maiordomus.Application.Features.Telegram.CreateLinkCode;
+using Maiordomus.Application.Features.Telegram.DeleteTelegramTopics;
 using Maiordomus.Application.Features.Telegram.GetTelegramChat;
 using Maiordomus.Application.Features.Telegram.GetTelegramTopics;
 using Maiordomus.Application.Features.Telegram.LinkTelegramChat;
@@ -22,6 +23,7 @@ public static class ServiceExtensions
         services.AddScoped<ISetDashboardMessageHandler, SetDashboardMessageHandler>();
         services.AddScoped<IGetTelegramTopicsHandler, GetTelegramTopicsHandler>();
         services.AddScoped<ISaveTelegramTopicHandler, SaveTelegramTopicHandler>();
+        services.AddScoped<IDeleteTelegramTopicsHandler, DeleteTelegramTopicsHandler>();
         return services;
     }
 }

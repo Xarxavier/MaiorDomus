@@ -101,6 +101,34 @@ public class WorkspaceProjectsTests
         Assert.Equal("2", Target(Machine("desk", Tab("1", state: BridgeTabState.None), Tab("2")), tabId: null));
     }
 
+    [Theory]
+    [InlineData("github.com/owner/repo", "github.com/owner/repo")]
+    [InlineData(" GitHub.com/Owner/MaiorDomus ", "github.com/owner/maiordomus")]
+    [InlineData("ssh.dev.azure.com/v3/org/proj/web", "dev.azure.com/org/proj/_git/web")]
+    [InlineData("vs-ssh.visualstudio.com/v3/org/proj/web", "dev.azure.com/org/proj/_git/web")]
+    [InlineData("org.visualstudio.com/proj/_git/web", "dev.azure.com/org/proj/_git/web")]
+    [InlineData("org.visualstudio.com/DefaultCollection/proj/_git/web", "dev.azure.com/org/proj/_git/web")]
+    [InlineData("dev.azure.com/org/proj/_git/web", "dev.azure.com/org/proj/_git/web")]
+    [InlineData("assistant", "assistant")]
+    [InlineData("local:0123456789abcdef", "local:0123456789abcdef")]
+    [InlineData("vs-ssh.visualstudio.com/proj/_git/web", "vs-ssh.visualstudio.com/proj/_git/web")]
+    public void Keys_are_normalized_the_same_way_for_old_and_new_remote_forms(string key, string expected)
+    {
+        Assert.Equal(expected, WorkspaceProjects.NormalizeKey(key));
+        Assert.Equal(expected, WorkspaceProjects.NormalizeKey(expected));
+    }
+
+    [Fact]
+    public void An_old_agents_remote_form_is_the_same_project_as_the_new_one()
+    {
+        var oldAgent = Tab("1", project: "ssh.dev.azure.com/v3/org/proj/web");
+        var newAgent = Tab("2", project: "dev.azure.com/org/proj/_git/web");
+
+        Assert.Equal(WorkspaceProjects.KeyOf("laptop", newAgent), WorkspaceProjects.KeyOf("desk", oldAgent));
+        var found = WorkspaceProjects.Resolve([Machine("desk", oldAgent)], "dev.azure.com/org/proj/_git/web", "desk", null);
+        Assert.Equal("1", Assert.IsType<ProjectTarget.Found>(found).Tab.TabId);
+    }
+
     private static string Target(MachinePresence machine, string? tabId) =>
         Assert.IsType<ProjectTarget.Found>(WorkspaceProjects.Resolve([machine], Repo, machine.Name, tabId)).Tab.TabId;
 }

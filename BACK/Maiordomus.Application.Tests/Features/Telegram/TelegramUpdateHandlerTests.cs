@@ -443,6 +443,27 @@ public class TelegramUpdateHandlerTests
         }
 
         public Task<bool> TopicsEnabledAsync(CancellationToken ct) => Task.FromResult(TopicsEnabled);
+
+        /// <summary>Every deleteForumTopic call, in order, failed ones included.</summary>
+        public List<(long ChatId, int ThreadId)> DeleteTopicCalls { get; } = [];
+
+        /// <summary>Failures to throw, in order, before deletes succeed (flood control, outages...).</summary>
+        public Queue<Exception> DeleteTopicFailures { get; } = new();
+
+        public Task<bool> DeleteTopicAsync(long chatId, int threadId, CancellationToken ct)
+        {
+            lock (Sent)
+            {
+                DeleteTopicCalls.Add((chatId, threadId));
+                if (DeleteTopicFailures.TryDequeue(out var failure))
+                {
+                    return Task.FromException<bool>(failure);
+                }
+
+                // A topic the user already deleted, or one this fake deleted before, is reported as gone.
+                return Task.FromResult(GoneTopics.Add(threadId));
+            }
+        }
     }
 
     /// <summary>The bot's name for topic links.</summary>

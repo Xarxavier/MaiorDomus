@@ -66,8 +66,7 @@ public sealed class TelegramBotApi(ITelegramBotClient client, TimeProvider time,
             return (await client.SendMessage(chatId, text, replyMarkup: keyboard is null ? null : Markup(keyboard), messageThreadId: threadId,
                 linkPreviewOptions: NoPreview, cancellationToken: ct)).Id;
         }
-        catch (ApiRequestException ex) when (threadId is not null && ex.ErrorCode == 400
-            && ex.Message.Contains("thread not found", StringComparison.OrdinalIgnoreCase))
+        catch (ApiRequestException ex) when (threadId is not null && IsTopicGone(ex))
         {
             throw new TelegramTopicGoneException("The topic of this message no longer exists.", ex);
         }
@@ -75,6 +74,32 @@ public sealed class TelegramBotApi(ITelegramBotClient client, TimeProvider time,
 
     public async Task<int> CreateTopicAsync(long chatId, string name, CancellationToken ct) =>
         (await client.CreateForumTopic(chatId, name, cancellationToken: ct)).MessageThreadId;
+
+    public async Task<bool> DeleteTopicAsync(long chatId, int threadId, CancellationToken ct)
+    {
+        try
+        {
+            await client.DeleteForumTopic(chatId, threadId, cancellationToken: ct);
+            return true;
+        }
+        catch (ApiRequestException ex) when (IsTopicGone(ex))
+        {
+            return false;
+        }
+        catch (ApiRequestException ex) when (ex.ErrorCode == 429)
+        {
+            throw new TelegramRateLimitedException(TimeSpan.FromSeconds(ex.Parameters?.RetryAfter ?? 1), ex);
+        }
+    }
+
+    /// <summary>
+    /// The errors Telegram answers for a topic that was deleted (by the user or the bot): "message thread not found",
+    /// <c>TOPIC_DELETED</c>, <c>TOPIC_ID_INVALID</c>.
+    /// </summary>
+    public static bool IsTopicGone(ApiRequestException ex) =>
+        ex.ErrorCode == 400 && (ex.Message.Contains("thread not found", StringComparison.OrdinalIgnoreCase)
+            || ex.Message.Contains("TOPIC_DELETED", StringComparison.OrdinalIgnoreCase)
+            || ex.Message.Contains("TOPIC_ID_INVALID", StringComparison.OrdinalIgnoreCase));
 
     public async Task<bool> TopicsEnabledAsync(CancellationToken ct)
     {

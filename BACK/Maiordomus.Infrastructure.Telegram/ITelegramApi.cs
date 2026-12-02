@@ -36,12 +36,25 @@ public interface ITelegramApi
     /// <summary>Creates a topic in the user's private chat with the bot (<c>createForumTopic</c>); returns its thread id.</summary>
     Task<int> CreateTopicAsync(long chatId, string name, CancellationToken ct);
 
+    /// <summary>
+    /// Deletes a topic and all its messages (<c>deleteForumTopic</c>, which works in a private chat with the user). False
+    /// when the topic no longer exists. Throws <see cref="TelegramRateLimitedException"/> on flood control.
+    /// </summary>
+    Task<bool> DeleteTopicAsync(long chatId, int threadId, CancellationToken ct);
+
     /// <summary>Whether topic mode is on for the bot's private chats (BotFather setting, <c>getMe</c>'s <c>has_topics_enabled</c>).</summary>
     Task<bool> TopicsEnabledAsync(CancellationToken ct);
 }
 
 /// <summary>The topic a message was sent to no longer exists (the user deleted it).</summary>
 public sealed class TelegramTopicGoneException(string message, Exception? inner = null) : Exception(message, inner);
+
+/// <summary>Telegram's flood control refused a request: it may be repeated after <see cref="RetryAfter"/>.</summary>
+public sealed class TelegramRateLimitedException(TimeSpan retryAfter, Exception? inner = null)
+    : Exception($"Too many requests; retry after {retryAfter.TotalSeconds:0} s.", inner)
+{
+    public TimeSpan RetryAfter { get; } = retryAfter;
+}
 
 /// <summary>One entry of the bot's command menu: <see cref="Command"/> without the slash.</summary>
 public sealed record TelegramCommand(string Command, string Description);

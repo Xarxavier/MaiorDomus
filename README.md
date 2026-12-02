@@ -16,6 +16,8 @@ Two chat modes, switched with `/work` and `/home` or the buttons of the live das
 
 `/workoff` turns Work off on all your PCs (their agents stop every terminal connection and only the assistant answers) until `/workon`; `/sleep` puts the assistant to sleep too (your PCs disconnect and only check every 30 seconds whether to wake up; messages are not kept) until `/wake`.
 
+With topic mode on for the bot (@BotFather), every conversation gets its own topic: `🏠 Asistente` and one `📁` topic per project. `/topics_reset` (after a `✅ Borrar todo` confirmation that expires in 2 minutes) deletes every topic the bot made in your chat, with their messages, and starts again from a fresh `🏠 Asistente`; project topics come back when you open a project. Notes, memory, finances and conversations are not touched. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#topic-mode-one-topic-per-project).
+
 From Assistant mode you can also ask Maiordomus to clone a repository on one of your PCs (under the agent's `projectsRoot`, `%USERPROFILE%\dev` by default) and open a terminal tab with Claude there, starting with `/init` and a brief of what you discussed. Every such action waits for your `✅ Hacer` on a confirmation the bot sends you.
 
 Local tools can ping your chat with `maiordomus-agent notify "<text>"`.

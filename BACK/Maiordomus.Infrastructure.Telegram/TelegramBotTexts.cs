@@ -65,6 +65,7 @@ public static class TelegramBotTexts
         "/workoff - turn Work off on all your PCs (only the assistant runs), /workon - turn it back on\n" +
         "/sleep - put the assistant to sleep (your PCs disconnect), /wake - wake it up\n" +
         "/status - are your agents online?\n" +
+        "/topics_reset - delete the topics the bot made in this chat and start them from zero\n" +
         "/help - this message";
 
     /// <summary>Help in topic mode: the topic decides where text goes, so there are no modes to switch.</summary>
@@ -79,6 +80,7 @@ public static class TelegramBotTexts
         "/workoff - turn Work off on all your PCs (only the assistant runs), /workon - turn it back on\n" +
         "/sleep - put the assistant to sleep (your PCs disconnect), /wake - wake it up\n" +
         "/status - are your agents online?\n" +
+        "/topics_reset - delete every topic I made here (with its messages) and start again from 🏠 Asistente\n" +
         "/help - this message";
 
     public const string TopicsHint = "Each project has its own topic: /panel, pick a PC, then a project.";
@@ -92,6 +94,45 @@ public static class TelegramBotTexts
     /// <summary>The answer to <c>/asistente</c> in topic mode: where the assistant's topic is.</summary>
     public static string AssistantTopicLink(string? url) =>
         url is null ? "🏠 Your assistant is in the 🏠 Asistente topic." : $"🏠 Your assistant is in its own topic: {url}";
+
+    public const string RetiredTopic = "This topic is an old duplicate and no longer goes anywhere. /topics_reset deletes the old topics and starts again.";
+
+    public const string ResetConfirmLabel = "✅ Borrar todo";
+    public const string ResetCancelLabel = "❌ Cancelar";
+
+    public const string TopicsResetQuestion =
+        "♻️ Reset topics? I will delete every topic I made in this chat, with all its messages, and forget them. " +
+        "Then I create 🏠 Asistente again; project topics come back when you open a project. Your notes, memory, " +
+        "finances and conversations are not touched. These buttons expire in 2 minutes.";
+
+    public const string TopicsResetUnavailable = "Topics are not available for this bot.";
+
+    public const string TopicsResetStarted = "♻️ Resetting topics…";
+
+    public const string TopicsResetCancelled = "Cancelled: the topics stay as they are.";
+
+    public const string TopicsResetExpired = "That confirmation expired or was already used. Send /topics_reset again.";
+
+    /// <summary>What the reset did, posted in the new 🏠 Asistente topic (or the chat itself when there is none).</summary>
+    public static string TopicsResetDone(int deleted, int alreadyGone, int failed, bool assistantCreated)
+    {
+        var text = new StringBuilder($"♻️ Topics reset: {deleted} deleted");
+        if (alreadyGone > 0)
+        {
+            text.Append($", {alreadyGone} already gone");
+        }
+
+        if (failed > 0)
+        {
+            text.Append($", {failed} could not be deleted (delete them by hand; I no longer use them)");
+        }
+
+        text.Append(". ");
+        text.Append(assistantCreated
+            ? "This is the new 🏠 Asistente topic. Open a project with /panel to get its topic back."
+            : "Open a project with /panel to get its topic back.");
+        return text.ToString();
+    }
 
     public const string TopicUnavailable = "I could not open a topic for that project. Is topic mode still on for the bot?";
 

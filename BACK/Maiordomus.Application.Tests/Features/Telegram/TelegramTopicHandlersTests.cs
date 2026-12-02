@@ -1,4 +1,5 @@
 using Maiordomus.Application.Common.Entities;
+using Maiordomus.Application.Features.Telegram.DeleteTelegramTopics;
 using Maiordomus.Application.Features.Telegram.GetTelegramTopics;
 using Maiordomus.Application.Features.Telegram.SaveTelegramTopic;
 using Maiordomus.Application.Tests.Support;
@@ -90,4 +91,51 @@ public class TelegramTopicHandlersTests
         var row = Assert.Single(await _db.AllAsync<TelegramTopic>());
         Assert.Equal((300L, 9), (row.ChatId, row.ThreadId));
     }
+
+    [Fact]
+    public async Task A_key_is_stored_normalized_so_another_case_updates_the_same_topic()
+    {
+        await LinkAsync();
+        await Save(Ana, AnaChat, "GitHub.com/Owner/Repo", 7);
+
+        await Save(Ana, AnaChat, "github.com/owner/repo", 8);
+
+        var row = Assert.Single(await _db.AllAsync<TelegramTopic>());
+        Assert.Equal(("github.com/owner/repo", 8), (row.Key, row.ThreadId));
+    }
+
+    [Fact]
+    public async Task Deleting_forgets_one_topic_only_while_it_points_at_the_same_thread()
+    {
+        await LinkAsync();
+        await Save(Ana, AnaChat, "github.com/owner/repo", 7);
+        await Save(Ana, AnaChat, "assistant", 3);
+        await Save(Bob, 200, "github.com/owner/repo", 9);
+
+        var stale = await Delete(new DeleteTelegramTopicsRequest(Ana, "GitHub.com/owner/repo", ThreadId: 6));
+        var current = await Delete(new DeleteTelegramTopicsRequest(Ana, "GitHub.com/owner/repo", ThreadId: 7));
+
+        Assert.Equal((0, 1), (stale.Deleted, current.Deleted));
+        Assert.Equal([3], (await Topics(Ana)).Select(t => t.ThreadId));
+        Assert.Single(await Topics(Bob, chat: 200));
+    }
+
+    [Fact]
+    public async Task Deleting_without_a_key_forgets_all_of_the_users_topics_and_no_one_elses()
+    {
+        await LinkAsync();
+        await Save(Ana, AnaChat, "github.com/owner/repo", 7);
+        await Save(Ana, AnaChat, "assistant", 3);
+        await Save(Bob, 200, "assistant", 9);
+
+        var deleted = await Delete(new DeleteTelegramTopicsRequest(Ana));
+        var again = await Delete(new DeleteTelegramTopicsRequest(Ana));
+
+        Assert.Equal((2, 0), (deleted.Deleted, again.Deleted));
+        Assert.Empty(await Topics(Ana));
+        Assert.Single(await Topics(Bob, chat: 200));
+    }
+
+    private Task<DeleteTelegramTopicsResponse> Delete(DeleteTelegramTopicsRequest request) =>
+        new DeleteTelegramTopicsHandler(_db.New()).ExecuteAsync(Ct, request);
 }
