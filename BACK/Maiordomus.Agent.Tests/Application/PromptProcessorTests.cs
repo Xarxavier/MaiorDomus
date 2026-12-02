@@ -28,6 +28,34 @@ public class PromptProcessorTests
     }
 
     [Fact]
+    public async Task The_servers_taint_flag_reaches_the_runner_and_the_runs_taint_reaches_the_server()
+    {
+        _runner.Returns(ClaudeRunResult.Success("defanged", "s-1") with { Tainted = true });
+        _runner.Returns(ClaudeRunResult.Failure("boom") with { Tainted = true });
+
+        await CreateProcessor().ProcessAsync(new PromptFrame("p-1", "c-1", "hello", "s-1", SessionTainted: true), _connection, CancellationToken.None);
+        await CreateProcessor().ProcessAsync(new PromptFrame("p-2", "c-1", "again", "s-1"), _connection, CancellationToken.None);
+
+        Assert.True(_runner.Requests[0].SessionTainted);
+        Assert.False(_runner.Requests[1].SessionTainted);
+        Assert.Equal([new ReplyFrame("p-1", "defanged", "s-1", Tainted: true), new ErrorFrame("p-2", ErrorFrame.ClaudeFailed, Tainted: true)], _connection.Sent);
+    }
+
+    [Fact]
+    public async Task After_a_reset_the_old_sessions_taint_flag_is_ignored()
+    {
+        _runner.Returns(ClaudeRunResult.Success("fresh", "s-new"));
+        var processor = CreateProcessor();
+        processor.Reset(new ResetFrame("c-1"));
+
+        await processor.ProcessAsync(new PromptFrame("p-1", "c-1", "hello", "s-old", SessionTainted: true), _connection, CancellationToken.None);
+
+        var request = Assert.Single(_runner.Requests);
+        Assert.Null(request.ResumeSessionId);
+        Assert.False(request.SessionTainted);
+    }
+
+    [Fact]
     public async Task Claude_output_over_the_limit_is_answered_with_a_stable_code_and_no_text()
     {
         _runner.Returns(ClaudeRunResult.OutputTooLarge("stdout passed 256 KiB"));

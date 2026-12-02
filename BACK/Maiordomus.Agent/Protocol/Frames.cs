@@ -4,7 +4,8 @@ namespace Maiordomus.Agent.Protocol;
 internal abstract record ServerFrame;
 
 /// <summary>Asks the agent to run one prompt. A null session id means "start a new Claude session".</summary>
-internal sealed record PromptFrame(string Id, string ConversationId, string Text, string? SessionId) : ServerFrame;
+/// <param name="SessionTainted">The server's record that the session has had email content (<c>"sessionTainted": true</c>).</param>
+internal sealed record PromptFrame(string Id, string ConversationId, string Text, string? SessionId, bool SessionTainted = false) : ServerFrame;
 
 /// <summary>Tells the agent the user started a fresh conversation (e.g. Telegram <c>/new</c>).</summary>
 internal sealed record ResetFrame(string ConversationId) : ServerFrame;
@@ -71,10 +72,11 @@ internal abstract record AgentFrame;
 internal sealed record HelloFrame(string AgentVersion, string ClaudeVersion, string? Machine = null) : AgentFrame;
 
 /// <summary>Claude's answer to a prompt, with the session it used so the server can resume it next time.</summary>
-internal sealed record ReplyFrame(string Id, string Text, string SessionId) : AgentFrame;
+/// <param name="Tainted">Sent as <c>"tainted": true</c> only when set, so the frame is unchanged for clean runs.</param>
+internal sealed record ReplyFrame(string Id, string Text, string SessionId, bool Tainted = false) : AgentFrame;
 
 /// <summary>A prompt could not be answered; <see cref="Message"/> is a stable <c>msn*</c> code, never raw output.</summary>
-internal sealed record ErrorFrame(string Id, string Message) : AgentFrame
+internal sealed record ErrorFrame(string Id, string Message, bool Tainted = false) : AgentFrame
 {
     public const string ClaudeFailed = "msnAgentClaudeFailed";
     public const string ClaudeTimeout = "msnAgentClaudeTimeout";

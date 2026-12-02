@@ -11,9 +11,10 @@ public abstract record AgentFrame;
 /// <param name="Machine">The agent's machine name; null from agents that predate multi-machine support.</param>
 public sealed record AgentHelloFrame(string? AgentVersion, string? ClaudeVersion, string? Machine = null) : AgentFrame;
 
-public sealed record AgentReplyFrame(Guid Id, string Text, string? SessionId) : AgentFrame;
+/// <param name="Tainted">The run had email content in its context (<c>"tainted": true</c>; absent from older agents).</param>
+public sealed record AgentReplyFrame(Guid Id, string Text, string? SessionId, bool Tainted = false) : AgentFrame;
 
-public sealed record AgentErrorFrame(Guid Id, string? Message) : AgentFrame;
+public sealed record AgentErrorFrame(Guid Id, string? Message, bool Tainted = false) : AgentFrame;
 
 public sealed record AgentPongFrame : AgentFrame;
 
@@ -53,15 +54,24 @@ public static class AgentProtocol
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
-    public static string Prompt(Guid id, Guid conversationId, string text, string? sessionId) =>
-        new JsonObject
+    /// <param name="sessionTainted">Adds <c>"sessionTainted": true</c> (only when true, so older agents see the frame as before).</param>
+    public static string Prompt(Guid id, Guid conversationId, string text, string? sessionId, bool sessionTainted = false)
+    {
+        var frame = new JsonObject
         {
             ["type"] = "prompt",
             ["id"] = id.ToString(),
             ["conversationId"] = conversationId.ToString(),
             ["text"] = text,
             ["sessionId"] = sessionId,
-        }.ToJsonString(Options);
+        };
+        if (sessionTainted)
+        {
+            frame["sessionTainted"] = true;
+        }
+
+        return frame.ToJsonString(Options);
+    }
 
     public static string Reset(Guid conversationId) =>
         new JsonObject { ["type"] = "reset", ["conversationId"] = conversationId.ToString() }.ToJsonString(Options);
@@ -154,10 +164,10 @@ public static class AgentProtocol
                 Truncate(ReadString(root, "claudeVersion")),
                 ReadString(root, "machine") is { } machine && BridgeRules.IsValidMachineName(machine) ? machine : null),
             "reply" => Guid.TryParse(ReadString(root, "id"), out var replyId) && ReadString(root, "text") is { } text
-                ? new AgentReplyFrame(replyId, text, ReadString(root, "sessionId"))
+                ? new AgentReplyFrame(replyId, text, ReadString(root, "sessionId"), IsTrue(root, "tainted"))
                 : null,
             "error" => Guid.TryParse(ReadString(root, "id"), out var errorId)
-                ? new AgentErrorFrame(errorId, ReadString(root, "message"))
+                ? new AgentErrorFrame(errorId, ReadString(root, "message"), IsTrue(root, "tainted"))
                 : null,
             "pong" => new AgentPongFrame(),
             "bridge_tabs" => root["tabs"] is JsonArray tabs
@@ -169,6 +179,9 @@ public static class AgentProtocol
             _ => null,
         };
     }
+
+    private static bool IsTrue(JsonObject root, string name) =>
+        root[name] is JsonValue value && value.TryGetValue<bool>(out var flag) && flag;
 
     private static List<BridgeTab> ReadTabs(JsonArray tabs)
     {

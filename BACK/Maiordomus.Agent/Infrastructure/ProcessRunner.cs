@@ -28,7 +28,8 @@ internal static class ProcessRunner
         CancellationToken ct,
         int? maxCapturedChars = null,
         int? maxStdoutChars = null,
-        IReadOnlyDictionary<string, string>? environment = null)
+        IReadOnlyDictionary<string, string>? environment = null,
+        string? standardInput = null)
     {
         // Checked again here, not only when hooks.json is loaded: the file on disk can change, and this
         // is the one place every process start goes through. The resolved path is what gets started.
@@ -78,7 +79,12 @@ internal static class ProcessRunner
         process.Start();
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
-        // Nothing is ever fed on stdin; closing it stops tools that would wait for input.
+        // Only the guard probe is fed on stdin; closing it stops tools that would wait for input.
+        if (standardInput is not null)
+        {
+            await process.StandardInput.WriteAsync(standardInput.AsMemory(), ct);
+        }
+
         process.StandardInput.Close();
 
         using var timeoutCts = timeout is { } t ? new CancellationTokenSource(t) : new CancellationTokenSource();

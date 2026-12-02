@@ -21,6 +21,27 @@ public class FrameSerializerTests
     }
 
     [Fact]
+    public void Tainted_reply_and_error_add_the_flag_and_clean_ones_stay_unchanged()
+    {
+        Assert.Equal("""{"type":"reply","id":"p-1","text":"hi","sessionId":"s-1","tainted":true}""",
+            FrameSerializer.Serialize(new ReplyFrame("p-1", "hi", "s-1", Tainted: true)));
+        Assert.Equal("""{"type":"error","id":"p-1","message":"msnAgentClaudeFailed","tainted":true}""",
+            FrameSerializer.Serialize(new ErrorFrame("p-1", ErrorFrame.ClaudeFailed, Tainted: true)));
+    }
+
+    [Fact]
+    public void A_prompt_carries_the_servers_session_taint_flag_when_present()
+    {
+        var tainted = FrameSerializer.Deserialize("""{"type":"prompt","id":"p","conversationId":"c","text":"t","sessionId":"s","sessionTainted":true}""");
+        var clean = FrameSerializer.Deserialize("""{"type":"prompt","id":"p","conversationId":"c","text":"t","sessionId":"s"}""");
+        var odd = FrameSerializer.Deserialize("""{"type":"prompt","id":"p","conversationId":"c","text":"t","sessionId":"s","sessionTainted":"yes"}""");
+
+        Assert.True(Assert.IsType<PromptFrame>(tainted).SessionTainted);
+        Assert.False(Assert.IsType<PromptFrame>(clean).SessionTainted);
+        Assert.False(Assert.IsType<PromptFrame>(odd).SessionTainted);
+    }
+
+    [Fact]
     public void Error_serializes_exactly_as_the_contract()
     {
         var json = FrameSerializer.Serialize(new ErrorFrame("p-1", ErrorFrame.ClaudeFailed));

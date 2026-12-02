@@ -33,26 +33,30 @@ internal sealed class PromptProcessor(IClaudeRunner runner, TimeProvider time, T
             sessionId = _resetConversations.Remove(prompt.ConversationId) ? null : prompt.SessionId;
         }
 
+        // A fresh session (reset, or none yet) has no mail in it, whatever the server said about the old one.
+        var sessionTainted = sessionId is not null && prompt.SessionTainted;
+        var observer = new ClaudeRunObserver();
+
         using var timeoutCts = new CancellationTokenSource(timeout, time);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
 
         AgentFrame response;
         try
         {
-            var result = await runner.RunAsync(new ClaudeRunRequest(prompt.Text, sessionId), linked.Token);
+            var result = await runner.RunAsync(new ClaudeRunRequest(prompt.Text, sessionId, sessionTainted, observer), linked.Token);
             if (result is { Status: ClaudeRunStatus.Succeeded, Text: not null, SessionId: not null })
             {
-                response = new ReplyFrame(prompt.Id, result.Text, result.SessionId);
+                response = new ReplyFrame(prompt.Id, result.Text, result.SessionId, result.Tainted);
             }
             else if (result.Status == ClaudeRunStatus.OutputTooLarge)
             {
                 log?.Invoke($"Claude output too large for prompt {prompt.Id}: {result.Detail}");
-                response = new ErrorFrame(prompt.Id, ErrorFrame.ClaudeOutputTooLarge);
+                response = new ErrorFrame(prompt.Id, ErrorFrame.ClaudeOutputTooLarge, result.Tainted);
             }
             else
             {
                 log?.Invoke($"Claude failed for prompt {prompt.Id}: {result.Detail}");
-                response = new ErrorFrame(prompt.Id, ErrorFrame.ClaudeFailed);
+                response = new ErrorFrame(prompt.Id, ErrorFrame.ClaudeFailed, result.Tainted);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -62,12 +66,13 @@ internal sealed class PromptProcessor(IClaudeRunner runner, TimeProvider time, T
         catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested)
         {
             log?.Invoke($"Claude timed out after {timeout} for prompt {prompt.Id}.");
-            response = new ErrorFrame(prompt.Id, ErrorFrame.ClaudeTimeout);
+            // The runner reported the run's taint to the observer before the exception left it.
+            response = new ErrorFrame(prompt.Id, ErrorFrame.ClaudeTimeout, sessionTainted || observer.Tainted);
         }
         catch (Exception ex)
         {
             log?.Invoke($"Claude failed for prompt {prompt.Id}: {ex.Message}");
-            response = new ErrorFrame(prompt.Id, ErrorFrame.ClaudeFailed);
+            response = new ErrorFrame(prompt.Id, ErrorFrame.ClaudeFailed, sessionTainted || observer.Tainted);
         }
 
         await connection.SendAsync(response, ct);

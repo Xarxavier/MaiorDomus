@@ -5,7 +5,7 @@ namespace Maiordomus.Host.Endpoints;
 
 /// <summary>
 /// One error contract for the whole API. A broken rule is HTTP 200 with a stable code in
-/// <c>message</c>; "not found" is 404 with the same envelope; anything unexpected is logged
+/// <c>message</c>; "not found" is 404 and a lost optimistic-concurrency race 409, with the same envelope; anything unexpected is logged
 /// (path only, never the query) and answered with a fixed code, never the exception text.
 /// </summary>
 public static class ApiExceptionHandler
@@ -25,6 +25,10 @@ public static class ApiExceptionHandler
                     case NotFoundException notFound:
                         context.Response.StatusCode = StatusCodes.Status404NotFound;
                         await context.Response.WriteAsJsonAsync(ErrorResponse.Business(notFound.Code));
+                        return;
+                    case ConflictException conflict:
+                        context.Response.StatusCode = StatusCodes.Status409Conflict;
+                        await context.Response.WriteAsJsonAsync(ErrorResponse.Business(conflict.Code));
                         return;
                     case BusinessException business:
                         context.Response.StatusCode = StatusCodes.Status200OK;

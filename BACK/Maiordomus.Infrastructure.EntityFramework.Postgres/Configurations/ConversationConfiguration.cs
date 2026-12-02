@@ -15,6 +15,7 @@ public sealed class ConversationConfiguration : IEntityTypeConfiguration<Convers
         builder.Property(c => c.Channel).HasColumnName("channel").IsRequired();
         builder.Property(c => c.ExternalChatId).HasColumnName("external_chat_id").IsRequired();
         builder.Property(c => c.ClaudeSessionId).HasColumnName("claude_session_id");
+        builder.Property(c => c.SessionTainted).HasColumnName("claude_session_tainted");
         builder.Property(c => c.CreatedAt).HasColumnName("created_at");
         builder.Property(c => c.UpdatedAt).HasColumnName("updated_at");
         builder.Property(c => c.ResetAt).HasColumnName("reset_at");

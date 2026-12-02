@@ -16,4 +16,9 @@
         <PackageReference Include="Telegram.Bot" Version="22.10.5" />
     </ItemGroup>
 
+    <ItemGroup>
+        <!-- Shared source, see the header of each file. -->
+        <Compile Include="..\Shared\TextSafety.cs" Link="Shared\TextSafety.cs" />
+    </ItemGroup>
+
 </Project>

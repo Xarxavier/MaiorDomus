@@ -49,7 +49,20 @@ internal interface IWorkspaceCommands
     Task HandleAsync(WorkspaceCommandFrame command, IAgentConnection server, CancellationToken ct);
 }
 
-internal sealed record ClaudeRunRequest(string Prompt, string? ResumeSessionId);
+/// <param name="SessionTainted">The server says the session to resume has had email content (restricted run).</param>
+/// <param name="Observer">Told by the runner whether the run ended tainted, even when it ends with an exception.</param>
+internal sealed record ClaudeRunRequest(string Prompt, string? ResumeSessionId, bool SessionTainted = false, ClaudeRunObserver? Observer = null);
+
+/// <summary>What the runner reports about a run beside its result, so a caller learns it even from a timeout or a crash.</summary>
+internal sealed class ClaudeRunObserver
+{
+    private volatile bool _tainted;
+
+    /// <summary>The run had email content in its context (set before the run's result or exception reaches the caller).</summary>
+    public bool Tainted => _tainted;
+
+    public void ReportTainted() => _tainted = true;
+}
 
 internal enum ClaudeRunStatus
 {
@@ -66,6 +79,9 @@ internal enum ClaudeRunStatus
 /// </summary>
 internal sealed record ClaudeRunResult(ClaudeRunStatus Status, string? Text, string? SessionId, string? Detail)
 {
+    /// <summary>The run had email content in its context: reported to the server, which keeps the session restricted.</summary>
+    public bool Tainted { get; init; }
+
     public static ClaudeRunResult Success(string text, string sessionId) => new(ClaudeRunStatus.Succeeded, text, sessionId, null);
 
     public static ClaudeRunResult Failure(string detail) => new(ClaudeRunStatus.Failed, null, null, detail);

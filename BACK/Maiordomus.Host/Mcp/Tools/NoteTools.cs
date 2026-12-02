@@ -27,7 +27,7 @@ public sealed class NoteTools(ISaveNoteHandler save, ISearchNotesHandler search,
         CancellationToken ct = default) =>
         ToolErrors.Run(() => save.ExecuteAsync(ct, new SaveNoteRequest(UserId, id, title, content)));
 
-    [McpServerTool(Name = "note_search")]
+    [McpServerTool(Name = "note_search", ReadOnly = true)]
     [Description("Find the user's notes whose title or content contains the text, ignoring case. "
         + "Returns at most 20, newest first, with a preview of up to 500 characters; truncated=true means the preview is only the start.")]
     public Task<SearchNotesResponse> SearchAsync(

@@ -27,7 +27,7 @@ public sealed class ReminderTools(
         CancellationToken ct = default) =>
         ToolErrors.Run(() => create.ExecuteAsync(ct, new CreateReminderRequest(UserId, text, dueAt)));
 
-    [McpServerTool(Name = "reminder_list")]
+    [McpServerTool(Name = "reminder_list", ReadOnly = true)]
     [Description("List the user's pending (not completed) reminders, soonest first, with due times in UTC. "
         + "notifiedAt is set when the reminder was already sent to the chat.")]
     public Task<ListRemindersResponse> ListAsync(CancellationToken ct = default) =>

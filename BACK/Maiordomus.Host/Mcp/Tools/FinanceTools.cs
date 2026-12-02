@@ -40,7 +40,7 @@ public sealed class FinanceTools(
         CancellationToken ct = default) =>
         ToolErrors.Run(() => upsertAccount.ExecuteAsync(ct, new UpsertAccountRequest(UserId, id, name, type, currency)));
 
-    [McpServerTool(Name = "finance_account_list")]
+    [McpServerTool(Name = "finance_account_list", ReadOnly = true)]
     [Description("List the user's accounts with id, type, currency and balanceMinor: the sum of recorded transactions "
         + "in minor units (cents) of the account currency. Report only these numbers; never invent balances.")]
     public Task<ListAccountsResponse> ListAccountsAsync(CancellationToken ct = default) =>
@@ -60,7 +60,7 @@ public sealed class FinanceTools(
         ToolErrors.Run(() => addTransaction.ExecuteAsync(ct,
             new AddTransactionRequest(UserId, accountId, amountMinor, currency, category, description, occurredOn)));
 
-    [McpServerTool(Name = "finance_transaction_query")]
+    [McpServerTool(Name = "finance_transaction_query", ReadOnly = true)]
     [Description("Query the user's transactions, newest first, with server-computed totals per currency "
         + "(incomeMinor, expenseMinor, netMinor) and per category and currency (netMinor), all in minor units (cents). "
         + "Totals cover every match even when items are truncated. Mention the period you used.")]
@@ -83,7 +83,7 @@ public sealed class FinanceTools(
         CancellationToken ct = default) =>
         ToolErrors.Run(() => setBudget.ExecuteAsync(ct, new SetBudgetRequest(UserId, category, currency, limitMinor)));
 
-    [McpServerTool(Name = "finance_budget_status")]
+    [McpServerTool(Name = "finance_budget_status", ReadOnly = true)]
     [Description("Budget consumption for one calendar month: limitMinor, spentMinor (expenses only, as a positive number), "
         + "remainingMinor (negative when overspent) in minor units, and percentUsed. Warn the user above 80%.")]
     public Task<BudgetStatusResponse> BudgetStatusAsync(

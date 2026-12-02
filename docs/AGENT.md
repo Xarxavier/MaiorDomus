@@ -234,7 +234,7 @@ Format:
 
 | Field | Meaning |
 |---|---|
-| `name` | Tool name, 1-64 of `A-Z a-z 0-9 _ -`, unique. |
+| `name` | Tool name, 1-64 of `A-Z a-z 0-9 _ -`, unique. Names starting with `mail_` (any case) are reserved for the built-in [mail tools](#mail): such a hook is skipped with a warning (on stderr and in `doctor`), the others still load. |
 | `description` | Required; tells Claude when to use the hook. |
 | `command` | Executable to start (looked up on `PATH`, or a full path). On Windows it must not resolve to a `.cmd` or `.bat` script. |
 | `args` | Fixed argument list. `{param}` placeholders are replaced by the tool arguments. Optional. |
@@ -243,10 +243,90 @@ Format:
 
 The tool result contains the exit code, stdout and stderr (each truncated to 16 KB). A non-zero exit or a timeout is reported as a tool error. `maiordomus-agent doctor` validates the file; an invalid file exposes no hooks at all.
 
+## Mail
+
+The assistant can read your email from one or more IMAP accounts. Access to the mailbox is read-only (see [what is guaranteed](#security-model)). You configure the accounts once, from any of your PCs; they are kept in an encrypted vault that every PC of yours can open, and that the server cannot read.
+
+### Setup
+
+```sh
+maiordomus-agent mail add          # asks: name, IMAP server, port (993), security (ssl/starttls), username, password
+maiordomus-agent mail test work    # logs in and lists the folders
+maiordomus-agent mail list         # names, usernames and servers; never passwords
+maiordomus-agent mail remove work
+```
+
+The first `mail add` creates the vault and asks for a **vault passphrase** twice (at least 12 characters). Use an app password for providers that require one (Gmail, Outlook, iCloud, ...); IMAP must be enabled on the account.
+
+On each other PC, unlock the vault once with the same passphrase:
+
+```sh
+maiordomus-agent vault unlock      # asks for the passphrase (not echoed) and keeps the derived key on this PC
+maiordomus-agent vault status      # none / locked / unlocked, with the number of accounts
+maiordomus-agent vault lock        # forgets the key on this PC
+maiordomus-agent vault reset       # forgot the passphrase: replaces the vault with an empty one under a new passphrase
+```
+
+`doctor` reports the vault status too. Until a PC is unlocked, the mail tools there answer that the vault is locked and how to unlock it.
+
+### Tools Claude gets
+
+Served by the local `hooks` MCP server next to your hooks, so they appear as `mcp__hooks__mail_*` (already allowed for the assistant). They only work inside a run started by the agent, where the guard below is active: started any other way (`maiordomus-agent mcp-hooks` by hand, another MCP client) they refuse. Work-mode terminals do not get them; they do not use the agent's MCP config.
+
+| Tool | What it does |
+|---|---|
+| `mail_accounts` | Account names and usernames. |
+| `mail_folders(account)` | Every folder you can open, nested ones included (`[Gmail]/Sent Mail`, `Archive/2024`). |
+| `mail_search(account, folder = INBOX, query?, from?, since? (YYYY-MM-DD), unreadOnly?, limit = 20, at most 50)` | Newest matching messages: uid, date, from, subject, a short snippet and whether it was read. The snippet of a message with an HTML part is not shown (a preview cannot be checked for hidden text, and its plain-text part may say something else); `mail_read` shows the checked body. |
+| `mail_read(account, folder, uid)` | Headers, the plain-text body (HTML is converted to text; at most 16 KB) and attachment names and sizes. Attachment content is never downloaded. |
+
+Each call connects, works and disconnects, with a 30-second timeout per network operation and 90 seconds per call. Results carrying mail text are wrapped in an "untrusted external content" banner and begin/end markers with a random id, so mail text cannot fake the end of the block.
+
+### Hidden and disguised content
+
+Phishing mail often hides instructions or disguises where it comes from. Every message is checked, and what is found is **reported**, not silently dropped:
+
+- **Invisible characters**: the Unicode tag block (U+E0000-E007F, decoded so you can see the hidden text it spells), zero-width characters, bidi controls (e.g. the right-to-left override in `invoice<U+202E>fdp.exe`), other format/control characters, runs of variation selectors, blank look-alikes (braille blank, Hangul fillers, long runs of no-break spaces).
+- **Plain-text part that differs**: `mail_read` shows the HTML part (what your mail program shows) and flags `alternative-mismatch` when the message's plain-text version says materially more than it. More than 20 attachments flag `many-attachments`; at most 50 are listed.
+- **Hidden HTML**: text in elements hidden by `display:none`, `visibility`/`content-visibility:hidden`, opacity of 0.3 or less (`0%` included, faded parents multiplied, `filter:opacity()`), a font size of about 4px or less in any unit (the `font` shorthand included), a 1px or zero-size box with overflow hidden, `clip`/`clip-path`, `transform` scale(0) or far translation, `zoom:0`, `mso-hide:all`, far off-screen positioning (absolute, fixed or relative; left, top, right or bottom) or indent, text with a contrast ratio under 1.5 against its background (so `#eee` on white counts; named, hex with alpha, `rgb()`/`hsl()` with percentages and alpha, `background` shorthands and gradients, `<font color>`, `<body text>`, `bgcolor`; identical unparsed values count as the same color), the `hidden` and `aria-hidden` attributes, `<template>`, `<noscript>`, `<title>`, media and `<object>`/`<select>` fallback content, `<noframes>`, `<noembed>`, `<rp>`, a `<dialog>` without `open`, a closed `<details>` outside its summary, an element left open by a misnested end tag, and HTML comments with text. Styles come from the inline `style` (comments and CSS escapes resolved; the first of duplicate attributes wins) and from `<style>` rules anywhere in the document (element, `.class`, `#id` and descendant/child selectors, `!important` and specificity respected). The page is read three ways (inline styles only, with the unconditional rules, with every rule including `@media`) and text hidden in any of them counts as hidden, so a rule cannot un-hide text. A hiding rule whose selector cannot be evaluated flags the mail `unchecked-css`; text nested too deep to evaluate, or past the analysis budget, counts as hidden and flags `unparsed-html` (a document that cannot be read at all releases no body); links past the 200-link cap flag `links-truncated`. When a rule is unclear the text is treated as hidden.
+- **Deception**: words mixing Latin with Cyrillic or Greek letters (`pаypal` with a Cyrillic а), punycode, non-ASCII or mixed-script domains in the sender, Reply-To or links, a display name carrying another address than the real sender, a Reply-To on another domain, a link whose text shows one domain while it goes to another, and risky attachments (`.exe .scr .js .vbs .hta .lnk .iso .html .svg .docm ...`, double extensions like `.pdf.exe`, bidi characters in the name).
+
+Hidden text is **removed** from the body Claude reads (it is an injection channel). `mail_read` then starts with a `SUSPICIOUS EMAIL` line listing the flags, and adds a separate untrusted block with the counts and a short preview (at most 300 characters, invisible characters stripped, links disabled) so you can see what was smuggled. `mail_search` adds a `suspicious: ...` line to each flagged message. The assistant is told to say so at the top of its answer and to treat the mail as likely phishing. All of this runs after the taint marker is written, inside the restrictions below.
+
+### After mail is read: what the assistant can no longer do
+
+Your inbox is written by strangers, so any email can try to instruct the assistant (prompt injection). The agent does not rely on the model resisting it. It enforces a **taint** rule outside the model:
+
+- Each chat message is one headless Claude run with its own run state and a Claude session id fixed before it starts. When `mail_search`, `mail_read` or `mail_folders` is about to return text from the mail server, the agent first writes a "tainted" marker for the run and records the session as tainted (`tainted-sessions.json` next to the config); if either fails, the tool returns no content.
+- **Writes to your data are gated outside Claude.** Claude does not talk to the server directly: the server's tools reach it through a local proxy (`maiordomus-agent mcp-remote`, same tool names), which holds your token and reads the run's taint marker before forwarding each call. Once mail content has entered the run, or when the marker cannot be read, it forwards only the read-only tools and refuses everything else. The process that releases mail and the one gating writes share that marker, so this does not depend on Claude's hooks.
+- Before **every** tool call, Claude Code also runs the agent's guard (a PreToolUse hook passed with `--settings`, run by PowerShell on Windows; your own `~/.claude` hooks keep running alongside it). The agent self-tests the guard before every run (it must deny a probe call) and does not start Claude if it fails; the guard leaves a heartbeat file in the run, and the mail tools release nothing unless it is there. While the run is tainted, the guard lets through only an explicit read-only list: the four mail tools, `mem_search`, `mem_get`, `mem_context`, `note_search`, `reminder_list`, `finance_account_list`, `finance_transaction_query`, `finance_budget_status`, `terminal_tabs`, and Claude's `ToolSearch` (which only loads tool descriptions). Everything else is refused, and so is any tool added in the future: skills, saving memories, notes, reminders or transactions, reactions, your local hooks, cloning repositories, opening or typing into terminal tabs. If the guard cannot read its input or the run state, it refuses too, and so does a tool call whose input is over 1 MB (it is not parsed). The hook's command line holds no file paths (they travel in the environment), so a blocked call's error text cannot reveal your user folder.
+- **The conversation stays tainted.** Each message resumes the same Claude session, so mail read once stays in its context. The session is recorded as tainted on your PC the moment mail enters it, whatever happens next. The agent reports it to the server with the answer or the error frame (timeouts and crashes included); when `/sleep` cancels a run no frame is sent, and the PC's record makes the next answer in that conversation report it. The server sends the flag back with every message that resumes the session, so wiping the agent's files does not lift it. Later messages of that conversation start restricted: Claude is only allowed the read-only tools (`--allowedTools`) and gets no skills, so they stay restricted even if the guard hook could not run. `/new` starts a new session and clears the flag on both sides.
+- **The reply is defanged.** A tainted reply starts with a warning and its links cannot be opened: `https://` becomes `hxxps[:]//`, dots in host names, bare domains and IP addresses become `[.]`, `mailto:` becomes `mailto[:]`. The bot also never shows link previews (Telegram would otherwise fetch the first URL of a message by itself, leaking whatever an attacker put in it).
+- Independently of the guard, the local hooks server refuses your hooks once mail content was read in the run (defense in depth).
+
+The workflow is: ask about your mail ("anything from the bank this week?"), read the answer, then, to act on it, send `/new` and ask again **in your own words** ("add a reminder to pay the bank on Friday"). The assistant only sees your new message, restates what it will do, and the terminal tools still ask for your confirmation.
+
+What this does **not** protect against: an email can still influence the *text* of the answer you read in the tainted conversation (a misleading summary, a fake urgent request). Treat what the assistant reports from mail like the mail itself: do not trust links or attachments from senders you do not know, and check anything important in your mail client.
+
+Why several layers: verified with Claude Code 2.1, a PreToolUse hook that cannot run or times out does not block the call. So the guard is never the only barrier: the proxy refuses writes to your data, the hooks server refuses your hooks, mail is only released once the guard demonstrably ran, and a run that *starts* tainted is also restricted through `--allowedTools` and `--tools`.
+
+Headless runs also get only two built-in Claude tools (`Skill`, `ToolSearch`; everything else, including Bash, file reading and web access, is removed with `--tools` and denied with `--disallowedTools`): tested with Claude Code 2.1, where a run with only `--permission-mode dontAsk` could still run some Bash commands and read files. Skills can contain shell preprocessing (`!` commands); tested with Claude Code 2.1, with these flags such a command is denied even when your settings allow Bash, and the skill does not load (without the flags it ran). Runs that start tainted get no Skill tool at all.
+
+### Security model
+
+- **The server sees only ciphertext.** The agent encrypts the vault before uploading it: AES-256-GCM with a fresh random nonce per write, under a key derived from your passphrase with PBKDF2-HMAC-SHA256 (600,057 iterations for a new vault, random 16-byte salt; the count is read back from the envelope, and an envelope claiming fewer than 600,000 is refused, so a tampered blob cannot weaken the key derivation). The server stores the blob and its revision (`GET`/`PUT /api/agent/vault`, your token only) and never receives the passphrase or the key. Someone holding the server database would have to guess your passphrase offline, so choose a long one.
+- **Per-PC key cache.** `vault unlock` stores the derived key (never the passphrase) in `vault-key.json` next to the config: encrypted with Windows DPAPI for your user on Windows, an owner-only (0600) file elsewhere. Anyone who can run programs as you on that PC can read your mail accounts; `vault lock` removes the key.
+- **Each ciphertext is bound to its revision** (it is part of the AES-GCM associated data), so the server cannot replay an old blob under a newer revision number, and each PC remembers the highest revision it has opened (`vault-state.json`) and refuses an older one: the server cannot silently roll your accounts back on a PC that has seen newer ones.
+- **Losing the passphrase means re-adding the accounts.** There is no recovery: run `maiordomus-agent vault reset` (it empties the vault under a new passphrase), unlock the other PCs with the new one, and add the accounts again.
+- **What "read-only" guarantees.** At the mailbox level: folders are opened with IMAP `EXAMINE` and messages fetched only with `BODY.PEEK` (checked in tests against a scripted IMAP server), so nothing is marked as read, and the agent has no code to flag, move, delete, append or send mail. TLS is always used (implicit TLS or required STARTTLS) and the server certificate is validated. It does **not** mean the rest of the session is read-only: before mail is read the assistant has its usual tools; after, the taint rule above applies.
+- **Mail is untrusted input**: see [After mail is read](#after-mail-is-read-what-the-assistant-can-no-longer-do).
+- Passwords and message bodies are never logged.
+
 ## Security notes
 
 - **Hooks are local by design.** Only you define them, on your machine; the server cannot add, change or trigger anything that is not in your `hooks.json`. A compromised server can at most call the hooks you exposed, with string arguments.
 - Hooks never run through a shell. On Windows a `.cmd` or `.bat` file always runs through `cmd.exe`, even when started without a shell, and `cmd.exe` interprets characters such as `&` inside a quoted argument; so a hook `command` that resolves to one, by path or through `PATH`/`PATHEXT`, makes the whole `hooks.json` invalid, and the same check runs again right before any process (hook or Claude) starts. Expose a native executable instead of a batch script. Each `args` entry is exactly one process argument and values are substituted once (a value cannot add arguments or expand other placeholders); values containing NUL are rejected. Still, a value is passed to the program as-is: a value starting with `-` may be read as an option by that program, so put `"--"` before placeholders when the command supports it, and do not expose commands that are dangerous with arbitrary input (`sh -c`, `cmd /c`, interpreters, `rm`, ...).
 - Chat text is untrusted input to Claude. Keep the agent's `workingDirectory` free of secrets, and expose only hooks you would be comfortable running with any argument.
 - Cloning a repository, opening a terminal tab and typing into one from the terminal tools always wait for your button press in chat; read the confirmation (machine, URL, folder, first lines of the prompt) before pressing `✅ Hacer`.
-- The token is stored in the config file and written to a temporary MCP config for each run (deleted afterwards). Revoke it in the panel if the machine is lost.
+- The token is stored in the config file only. Claude never sees it: the local proxy reads it from the config and talks to the server. Revoke it in the panel if the machine is lost.
+- Mail passwords live only in the encrypted vault; see [Mail](#mail) for its security model. If a PC is lost, revoke its token and, if you worry about its cached vault key, change the mail passwords.

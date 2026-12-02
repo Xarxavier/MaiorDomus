@@ -20,4 +20,11 @@ public interface IMaiordomusDb
 
     /// <summary>Starts a transaction for operations that must apply together.</summary>
     Task<IDbContextTransaction> BeginTransactionAsync(CancellationToken ct);
+
+    /// <summary>
+    /// True when <paramref name="exception"/>, thrown by <see cref="SaveChangesAsync"/>, is a primary key or unique
+    /// constraint violation (Postgres SQLSTATE 23505), e.g. two requests inserting the same row at once. Provider details
+    /// stay in the adapter; anything else is a real failure the caller must let propagate.
+    /// </summary>
+    bool IsUniqueViolation(Exception exception);
 }

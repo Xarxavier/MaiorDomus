@@ -592,7 +592,7 @@ public sealed class AgentHub(
         {
             await using var scope = scopes.CreateAsyncScope();
             return await scope.ServiceProvider.GetRequiredService<IRecordAgentReplyHandler>()
-                .ExecuteAsync(ct, new RecordAgentReplyRequest(userId, reply.Id, reply.Text, reply.SessionId));
+                .ExecuteAsync(ct, new RecordAgentReplyRequest(userId, reply.Id, reply.Text, reply.SessionId, reply.Tainted));
         }, ct);
 
         if (recorded is null)
@@ -610,7 +610,7 @@ public sealed class AgentHub(
         {
             await using var scope = scopes.CreateAsyncScope();
             return await scope.ServiceProvider.GetRequiredService<IRecordAgentErrorHandler>()
-                .ExecuteAsync(ct, new RecordAgentErrorRequest(userId, error.Id));
+                .ExecuteAsync(ct, new RecordAgentErrorRequest(userId, error.Id, error.Tainted));
         }, ct);
 
         if (recorded is null)
@@ -726,7 +726,7 @@ public sealed class AgentHub(
             }
 
             // A failed send leaves the prompt in flight; the next connection sends it again.
-            await SendQuietlyAsync(userId, target.Socket, AgentProtocol.Prompt(prompt.Id, prompt.ConversationId, prompt.Text, prompt.SessionId), ct);
+            await SendQuietlyAsync(userId, target.Socket, AgentProtocol.Prompt(prompt.Id, prompt.ConversationId, prompt.Text, prompt.SessionId, prompt.SessionTainted), ct);
         }
         finally
         {

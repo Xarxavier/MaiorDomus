@@ -31,7 +31,17 @@ public sealed class RecordAgentErrorHandler(IMaiordomusDb db) : IRecordAgentErro
         }
 
         var conversation = await db.Set<Conversation>()
+            .AsTracking()
             .SingleAsync(c => c.Id == prompt.ConversationId && c.UserId == request.UserId, ct);
+
+        // A failed run may still have put email into the resumed session (it is saved by Claude as it goes).
+        var resetSinceSent = conversation.ResetAt is { } resetAt && resetAt >= prompt.DeliveredAt;
+        if (request.Tainted && !resetSinceSent && conversation.ClaudeSessionId is not null && !conversation.SessionTainted)
+        {
+            conversation.SessionTainted = true;
+            await db.SaveChangesAsync(ct);
+        }
+
         return new RecordAgentErrorResponse(conversation.Channel, conversation.ExternalChatId);
     }
 }

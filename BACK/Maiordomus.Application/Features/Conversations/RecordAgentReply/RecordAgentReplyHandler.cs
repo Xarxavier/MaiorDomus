@@ -43,9 +43,15 @@ public sealed class RecordAgentReplyHandler(IMaiordomusDb db, TimeProvider time)
 
         // A reset after the prompt left means the user asked for a fresh session; this reply must not undo it.
         var resetSinceSent = conversation.ResetAt is { } resetAt && resetAt >= prompt.DeliveredAt;
-        if (!resetSinceSent && !string.IsNullOrWhiteSpace(request.SessionId))
+        if (!resetSinceSent)
         {
-            conversation.ClaudeSessionId = request.SessionId;
+            // Taint only ever grows within a session: a clean reply never clears it, a new session starts from the reply.
+            var sameSession = string.IsNullOrWhiteSpace(request.SessionId) || request.SessionId == conversation.ClaudeSessionId;
+            conversation.SessionTainted = request.Tainted || (sameSession && conversation.SessionTainted);
+            if (!string.IsNullOrWhiteSpace(request.SessionId))
+            {
+                conversation.ClaudeSessionId = request.SessionId;
+            }
         }
 
         conversation.UpdatedAt = now;

@@ -5,6 +5,7 @@ using Maiordomus.Agent.Infrastructure.Config;
 using Maiordomus.Agent.Infrastructure.Connection;
 using Maiordomus.Agent.Infrastructure.Hooks;
 using Maiordomus.Agent.Infrastructure.Updates;
+using Maiordomus.Agent.Infrastructure.Vault;
 
 namespace Maiordomus.Agent.Cli;
 
@@ -58,8 +59,12 @@ internal static class DoctorCommand
 
         try
         {
-            var hooks = HooksFile.Load(store.HooksPath);
-            Report(true, File.Exists(store.HooksPath) ? $"hooks.json: {hooks.Count} hook(s)" : "hooks.json: none (optional)");
+            var loaded = HooksFile.LoadWithWarnings(store.HooksPath);
+            Report(true, File.Exists(store.HooksPath) ? $"hooks.json: {loaded.Hooks.Count} hook(s)" : "hooks.json: none (optional)");
+            foreach (var warning in loaded.Warnings)
+            {
+                Console.WriteLine($"[warn] {warning}");
+            }
         }
         catch (HooksFileException ex)
         {
@@ -75,6 +80,10 @@ internal static class DoctorCommand
             else
             {
                 Report(await IsReachableAsync(AgentEndpoints.HealthLive(serverUrl), ct), $"server {AgentEndpoints.HealthLive(serverUrl)}");
+                if (config.Token is not null)
+                {
+                    Console.WriteLine(await VaultLineAsync(store, ct));
+                }
 
                 using var http = AgentUpdateChecker.CreateHttpClient();
                 if (UpdateNotices.CheckerFor(store, http) is { } checker)
@@ -96,6 +105,26 @@ internal static class DoctorCommand
         { LatestVersion: null } => $"[ok] agent {update.CurrentVersion} (latest version unknown)",
         _ => $"[ok] agent {update.CurrentVersion} (up to date)",
     };
+
+    /// <summary>The mail vault: informational, never a failure (mail is optional). Prints no secret.</summary>
+    private static async Task<string> VaultLineAsync(AgentConfigStore store, CancellationToken ct)
+    {
+        using var http = HttpVaultRemote.CreateHttpClient();
+        if (VaultSetup.Repository(store, http, TextWriter.Null) is not { } vault)
+        {
+            return "[warn] vault: not checked (incomplete config)";
+        }
+
+        try
+        {
+            var status = await vault.StatusAsync(ct);
+            return $"[{(status.State is VaultState.None or VaultState.Unlocked ? "ok" : "warn")}] {VaultSetup.Describe(status)}";
+        }
+        catch (VaultException ex)
+        {
+            return $"[warn] vault: {ex.Message}";
+        }
+    }
 
     private static async Task<bool> IsReachableAsync(Uri uri, CancellationToken ct)
     {

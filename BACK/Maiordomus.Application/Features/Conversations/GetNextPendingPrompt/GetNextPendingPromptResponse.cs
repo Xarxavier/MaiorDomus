@@ -5,6 +5,7 @@ namespace Maiordomus.Application.Features.Conversations.GetNextPendingPrompt;
 public sealed record GetNextPendingPromptResponse(PendingPrompt? Prompt, IReadOnlyList<FailedPrompt> TimedOut);
 
 /// <param name="SessionId">Claude session to resume, or null to start a new one.</param>
-public sealed record PendingPrompt(Guid Id, Guid ConversationId, string Text, string? SessionId);
+/// <param name="SessionTainted">The session to resume has had email content: the agent must restrict the run.</param>
+public sealed record PendingPrompt(Guid Id, Guid ConversationId, string Text, string? SessionId, bool SessionTainted = false);
 
 public sealed record FailedPrompt(Guid Id, string Channel, string ExternalChatId);

@@ -20,6 +20,8 @@ From Assistant mode you can also ask Maiordomus to clone a repository on one of 
 
 Local tools can ping your chat with `maiordomus-agent notify "<text>"`.
 
+The assistant can also read your email (IMAP, read-only) once you add accounts with `maiordomus-agent mail add`. They are stored in a vault encrypted on your PC with a passphrase the server never sees; on each other PC run `maiordomus-agent vault unlock` once. Once mail has been read in a conversation, the assistant can only use read-only tools until you send `/new`, and links in its answers are disabled. See [docs/AGENT.md](docs/AGENT.md#mail).
+
 ## Quick start
 
 1. Sign in to your Maiordomus server's panel and create a personal access token.

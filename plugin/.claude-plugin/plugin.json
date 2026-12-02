@@ -1,7 +1,7 @@
 {
   "name": "maiordomus",
-  "version": "0.4.0",
-  "description": "Assistant behavior, memory protocol, finances, notes and reminders, local hooks and terminal tabs for Maiordomus.",
+  "version": "0.5.0",
+  "description": "Assistant behavior, memory protocol, finances, notes and reminders, local hooks, read-only mail and terminal tabs for Maiordomus.",
   "author": { "name": "Maiordomus contributors" },
   "license": "MIT",
   "keywords": ["assistant", "telegram", "memory", "finance"]

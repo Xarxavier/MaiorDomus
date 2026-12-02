@@ -42,6 +42,9 @@ internal static class AgentEndpoints
     /// <summary>Polled by a sleeping agent to learn when to reconnect.</summary>
     public static Uri State(string serverUrl) => Combine(serverUrl, "api/agent/state");
 
+    /// <summary>The user's client-side encrypted vault (mail accounts): an opaque blob with a revision.</summary>
+    public static Uri Vault(string serverUrl) => Combine(serverUrl, "api/agent/vault");
+
     public static Uri HealthLive(string serverUrl) => Combine(serverUrl, "health/live");
 
     /// <summary>The published agent build: <c>{ version, file, sha256, size, date }</c>. Anonymous.</summary>

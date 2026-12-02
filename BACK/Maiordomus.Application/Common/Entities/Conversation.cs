@@ -12,6 +12,12 @@ public class Conversation
     public string Channel { get; set; } = string.Empty;
     public string ExternalChatId { get; set; } = string.Empty;
     public string? ClaudeSessionId { get; set; }
+
+    /// <summary>
+    /// The session has had email content in its context (reported by the agent). Sent back with every prompt that
+    /// resumes it, so the agent restricts the run even if its own record was lost; cleared with the session (<c>/new</c>).
+    /// </summary>
+    public bool SessionTainted { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
 

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Maiordomus.Agent.Infrastructure.Mail;
 
 namespace Maiordomus.Agent.Infrastructure.Hooks;
 
@@ -20,13 +21,21 @@ internal static partial class HooksFile
 
     /// <summary>A missing file means the user exposes no hooks, which is a valid setup.</summary>
     public static IReadOnlyList<HookDefinition> Load(string path, CommandResolver? resolver = null) =>
-        File.Exists(path) ? Parse(File.ReadAllText(path), resolver) : [];
+        LoadWithWarnings(path, resolver).Hooks;
+
+    public static HooksLoadResult LoadWithWarnings(string path, CommandResolver? resolver = null) =>
+        File.Exists(path) ? ParseWithWarnings(File.ReadAllText(path), resolver) : new HooksLoadResult([], []);
+
+    public static IReadOnlyList<HookDefinition> Parse(string json, CommandResolver? resolver = null) =>
+        ParseWithWarnings(json, resolver).Hooks;
 
     /// <summary>
+    /// The valid hooks plus warnings for hooks that were skipped without invalidating the file (today: names that collide
+    /// with the built-in mail tools). Any other problem still makes the whole file invalid.
     /// <paramref name="resolver"/> decides which commands are Windows batch scripts; it defaults to
     /// this process's environment.
     /// </summary>
-    public static IReadOnlyList<HookDefinition> Parse(string json, CommandResolver? resolver = null)
+    public static HooksLoadResult ParseWithWarnings(string json, CommandResolver? resolver = null)
     {
         resolver ??= CommandResolver.Current();
         HooksDocument? document;
@@ -45,9 +54,18 @@ internal static partial class HooksFile
         }
 
         var hooks = new List<HookDefinition>();
+        var warnings = new List<string>();
         var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var entry in document.Hooks)
         {
+            // Built-in tools share the server: the mail tools own this prefix. Skipping only this hook keeps the user's other
+            // hooks working, and a hook can never shadow or impersonate a mail tool.
+            if (entry?.Name is { } reserved && MailToolCatalog.IsMailTool(reserved))
+            {
+                warnings.Add($"Hook '{reserved}' was skipped: names starting with '{MailToolCatalog.ReservedPrefix}' are reserved for the built-in mail tools. Rename it in hooks.json.");
+                continue;
+            }
+
             var hook = Validate(entry, resolver);
             if (!names.Add(hook.Name))
             {
@@ -57,7 +75,7 @@ internal static partial class HooksFile
             hooks.Add(hook);
         }
 
-        return hooks;
+        return new HooksLoadResult(hooks, warnings);
     }
 
     /// <summary>Placeholder names referenced by an argument template.</summary>
@@ -154,3 +172,5 @@ internal static partial class HooksFile
         public int? TimeoutSeconds { get; set; }
     }
 }
+
+internal sealed record HooksLoadResult(IReadOnlyList<HookDefinition> Hooks, IReadOnlyList<string> Warnings);

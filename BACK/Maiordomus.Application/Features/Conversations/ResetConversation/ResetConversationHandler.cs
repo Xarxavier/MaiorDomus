@@ -18,6 +18,7 @@ public sealed class ResetConversationHandler(IMaiordomusDb db, TimeProvider time
 
         var now = time.GetUtcNow();
         conversation.ClaudeSessionId = null;
+        conversation.SessionTainted = false;
         conversation.ResetAt = now;
         conversation.UpdatedAt = now;
         await db.SaveChangesAsync(ct);

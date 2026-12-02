@@ -71,4 +71,35 @@ public class HooksFileTests
 
         Assert.Contains(expectedFragment, error.Message, StringComparison.OrdinalIgnoreCase);
     }
+
+    [Theory]
+    [InlineData("mail_read")]
+    [InlineData("mail_send")]
+    [InlineData("MAIL_x")]
+    public void A_hook_with_the_built_in_mail_prefix_is_skipped_with_a_warning_and_the_others_still_load(string name)
+    {
+        var json = $$"""{"hooks":[{"name":"{{name}}","description":"d","command":"echo"},{"name":"uptime","description":"d","command":"uptime"}]}""";
+
+        var result = HooksFile.ParseWithWarnings(json);
+
+        Assert.Equal(["uptime"], result.Hooks.Select(h => h.Name));
+        var warning = Assert.Single(result.Warnings);
+        Assert.Contains(name, warning);
+        Assert.Contains("reserved", warning);
+    }
+
+    [Fact]
+    public void A_reserved_name_does_not_hide_other_errors_in_the_file()
+    {
+        Assert.Throws<HooksFileException>(() => HooksFile.Parse(
+            """{"hooks":[{"name":"mail_x","description":"d","command":"echo"},{"name":"bad name","description":"d","command":"echo"}]}"""));
+    }
+
+    [Fact]
+    public void Names_that_only_contain_mail_are_still_allowed()
+    {
+        var hooks = HooksFile.Parse("""{"hooks":[{"name":"send_mail","description":"d","command":"echo"},{"name":"mailbox","description":"d","command":"echo"}]}""");
+
+        Assert.Equal(2, hooks.Count);
+    }
 }

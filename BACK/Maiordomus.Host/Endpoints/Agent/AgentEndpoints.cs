@@ -6,6 +6,7 @@ public static class AgentEndpoints
     {
         api.MapAgentWebSocket();
         api.MapAgentState();
+        api.MapAgentVault();
         return api;
     }
 }

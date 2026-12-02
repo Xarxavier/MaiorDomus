@@ -30,6 +30,12 @@ public sealed class TelegramTerminalConfirmations(ITelegramApi telegram, IServic
             return false;
         }
 
+        // The text quotes what Claude asked for (a prompt, a URL, a folder), which may come from someone else's message:
+        // links in it are made inert, so a confirmation can never be a link to tap (previews are off for every message).
+        // Only link-like tokens change, so folder and file names read exactly as they will be used. Done before the length
+        // check, which therefore measures what is sent.
+        text = Maiordomus.Shared.LinkDefanger.DefangLinks(text);
+
         // Never cut: the user must see everything they confirm. TerminalActions builds messages that fit.
         if (text.Length > TelegramText.MaxLength)
         {

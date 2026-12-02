@@ -25,4 +25,9 @@
         <ProjectReference Include="..\Maiordomus.Infrastructure.Telegram\Maiordomus.Infrastructure.Telegram.csproj" />
     </ItemGroup>
 
+    <ItemGroup>
+        <!-- Shared source, see the header of each file. -->
+        <Compile Include="..\Shared\ReadOnlyMcpTools.cs" Link="Shared\ReadOnlyMcpTools.cs" />
+    </ItemGroup>
+
 </Project>

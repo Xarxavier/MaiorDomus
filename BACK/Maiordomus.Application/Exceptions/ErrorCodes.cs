@@ -97,4 +97,10 @@ public static class ErrorCodes
 
     // The agent WebSocket upgrade is refused (409) while the user's assistant is asleep.
     public const string AgentAsleep = "msnAgentAsleep";
+
+    // Agent vault (client-side encrypted blob): none stored yet, empty or oversized blob, or written over a newer revision (409).
+    public const string VaultNotFound = "msnVaultNotFound";
+    public const string VaultBlobRequired = "msnVaultBlobRequired";
+    public const string VaultBlobTooLarge = "msnVaultBlobTooLarge";
+    public const string VaultRevisionConflict = "msnVaultRevisionConflict";
 }

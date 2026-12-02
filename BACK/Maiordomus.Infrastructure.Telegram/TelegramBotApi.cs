@@ -18,20 +18,27 @@ public sealed class TelegramBotApi(ITelegramBotClient client, TimeProvider time,
     private string? _username;
     private (bool Enabled, DateTimeOffset ReadAt)? _topics;
 
+    /// <summary>
+    /// Every message and edit goes out without a link preview. A preview makes Telegram's servers fetch the first URL in the
+    /// text by themselves, so a reply that quotes an attacker's link (e.g. from an email) would leak whatever the URL carries
+    /// without anyone tapping it. Bot messages are chat replies and notices; they lose nothing worth that risk.
+    /// </summary>
+    public static readonly LinkPreviewOptions NoPreview = new() { IsDisabled = true };
+
     public bool Enabled => true;
 
     public Task SendMessageAsync(long chatId, string text, CancellationToken ct) =>
         // No parse mode: agent text is shown as typed and can never break Markdown/HTML parsing.
-        client.SendMessage(chatId, text, cancellationToken: ct);
+        client.SendMessage(chatId, text, linkPreviewOptions: NoPreview, cancellationToken: ct);
 
     public async Task<int> SendMessageAsync(long chatId, string text, TelegramKeyboard keyboard, CancellationToken ct) =>
-        (await client.SendMessage(chatId, text, replyMarkup: Markup(keyboard), cancellationToken: ct)).Id;
+        (await client.SendMessage(chatId, text, replyMarkup: Markup(keyboard), linkPreviewOptions: NoPreview, cancellationToken: ct)).Id;
 
     public async Task<TelegramEditResult> EditMessageAsync(long chatId, int messageId, string text, TelegramKeyboard keyboard, CancellationToken ct)
     {
         try
         {
-            await client.EditMessageText(chatId, messageId, text, replyMarkup: Markup(keyboard), cancellationToken: ct);
+            await client.EditMessageText(chatId, messageId, text, replyMarkup: Markup(keyboard), linkPreviewOptions: NoPreview, cancellationToken: ct);
             return TelegramEditResult.Edited;
         }
         catch (ApiRequestException ex) when (ex.Message.Contains("message is not modified", StringComparison.OrdinalIgnoreCase))
@@ -57,7 +64,7 @@ public sealed class TelegramBotApi(ITelegramBotClient client, TimeProvider time,
         try
         {
             return (await client.SendMessage(chatId, text, replyMarkup: keyboard is null ? null : Markup(keyboard), messageThreadId: threadId,
-                cancellationToken: ct)).Id;
+                linkPreviewOptions: NoPreview, cancellationToken: ct)).Id;
         }
         catch (ApiRequestException ex) when (threadId is not null && ex.ErrorCode == 400
             && ex.Message.Contains("thread not found", StringComparison.OrdinalIgnoreCase))

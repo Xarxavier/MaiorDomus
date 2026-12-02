@@ -199,7 +199,9 @@ public class TerminalToolsTests
         var resolve = Assert.Single(_relay.Requests);
         Assert.Equal(BridgeCommand.ResolveClone(Url), resolve.Command);
         var text = Assert.Single(_telegram.WithKeyboard).Text;
-        Assert.Contains($"Repository: {Url}", text);
+        // Links in a confirmation are inert: it quotes what Claude asked for, which may come from someone else's text.
+        Assert.Contains("Repository: hxxps[:]//github[.]com/acme/rocket", text);
+        Assert.DoesNotContain(Url, text);
         Assert.Contains($"Into: {ClonePath}", text);
         Assert.Contains("│ We are building a rocket launcher.", text);
 

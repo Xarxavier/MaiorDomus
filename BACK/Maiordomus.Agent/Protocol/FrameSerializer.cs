@@ -48,19 +48,19 @@ internal static class FrameSerializer
                 ["options"] = new JsonArray([.. needs.Options.Select(o => (JsonNode)new JsonObject { ["choice"] = o.Choice, ["label"] = o.Label })]),
             },
             BridgeResultFrame result => Result(result),
-            ReplyFrame reply => new JsonObject
+            ReplyFrame reply => WithTaint(new JsonObject
             {
                 ["type"] = "reply",
                 ["id"] = reply.Id,
                 ["text"] = reply.Text,
                 ["sessionId"] = reply.SessionId,
-            },
-            ErrorFrame error => new JsonObject
+            }, reply.Tainted),
+            ErrorFrame error => WithTaint(new JsonObject
             {
                 ["type"] = "error",
                 ["id"] = error.Id,
                 ["message"] = error.Message,
-            },
+            }, error.Tainted),
             PongFrame => new JsonObject { ["type"] = "pong" },
             _ => throw new ArgumentOutOfRangeException(nameof(frame), frame.GetType().Name, "Unsupported frame."),
         };
@@ -210,7 +210,19 @@ internal static class FrameSerializer
         }
 
         var sessionId = ReadString(root, "sessionId");
-        return new PromptFrame(id, conversationId, text, string.IsNullOrWhiteSpace(sessionId) ? null : sessionId);
+        var tainted = root["sessionTainted"] is JsonValue value && value.TryGetValue<bool>(out var flag) && flag;
+        return new PromptFrame(id, conversationId, text, string.IsNullOrWhiteSpace(sessionId) ? null : sessionId, tainted);
+    }
+
+    /// <summary>Adds <c>"tainted": true</c> only when set, so frames of clean runs stay byte-identical to older agents'.</summary>
+    private static JsonObject WithTaint(JsonObject frame, bool tainted)
+    {
+        if (tainted)
+        {
+            frame["tainted"] = true;
+        }
+
+        return frame;
     }
 
     private static string? ReadString(JsonObject root, string name) =>

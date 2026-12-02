@@ -71,7 +71,8 @@ public sealed class GetNextPendingPromptHandler(IMaiordomusDb db, TimeProvider t
 
         var prompt = next is null
             ? null
-            : new PendingPrompt(next.Id, next.ConversationId, next.Text, conversations[next.ConversationId].ClaudeSessionId);
+            : new PendingPrompt(next.Id, next.ConversationId, next.Text, conversations[next.ConversationId].ClaudeSessionId,
+                conversations[next.ConversationId] is { ClaudeSessionId: not null, SessionTainted: true });
         var failed = timedOut
             .Select(m => new FailedPrompt(m.Id, conversations[m.ConversationId].Channel, conversations[m.ConversationId].ExternalChatId))
             .ToList();
