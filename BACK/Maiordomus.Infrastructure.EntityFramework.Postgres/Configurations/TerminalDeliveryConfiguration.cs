@@ -18,6 +18,7 @@ public sealed class TerminalDeliveryConfiguration : IEntityTypeConfiguration<Ter
         builder.Property(d => d.Text).HasColumnName("text").IsRequired();
         builder.Property(d => d.Status).HasColumnName("status").IsRequired().IsConcurrencyToken();
         builder.Property(d => d.Attempts).HasColumnName("attempts");
+        builder.Property(d => d.Uncertain).HasColumnName("uncertain");
         builder.Property(d => d.LastError).HasColumnName("last_error");
         builder.Property(d => d.NextAttemptAt).HasColumnName("next_attempt_at");
         builder.Property(d => d.CreatedAt).HasColumnName("created_at");

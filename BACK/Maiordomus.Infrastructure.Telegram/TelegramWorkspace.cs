@@ -225,8 +225,14 @@ public sealed class TelegramWorkspace(
         return TelegramDeliveryTexts.List(waiting, d => TabTitle(machines, d.Machine, d.TabId));
     }
 
-    public async Task<string> CancelDeliveryAsync(Guid userId, Guid deliveryId, CancellationToken ct) =>
-        await Outbox.CancelAsync(userId, deliveryId, ct) ? "Cancelled: it will not be sent." : TelegramBotTexts.DeliveryNotWaiting;
+    /// <summary>Answers at once: the outbox never waits for a send in progress, and tells the chat in the background.</summary>
+    public async Task<string> CancelDeliveryAsync(Guid userId, Guid deliveryId, CancellationToken ct) => await Outbox.CancelAsync(userId, deliveryId, ct) switch
+    {
+        TerminalCancelOutcome.Cancelled => "Cancelled: it will not be sent.",
+        TerminalCancelOutcome.CancelledMayBeTyped => "Cancelled: it will not be sent again, but it may already have been typed into the tab.",
+        TerminalCancelOutcome.BeingSent => "It is being typed right now: too late to cancel.",
+        _ => TelegramBotTexts.DeliveryNotWaiting,
+    };
 
     public async Task<string> ResendDeliveryAsync(Guid userId, Guid deliveryId, CancellationToken ct) =>
         await Outbox.ResendAsync(userId, deliveryId, ct) ? "Sending it again." : TelegramBotTexts.DeliveryNotWaiting;

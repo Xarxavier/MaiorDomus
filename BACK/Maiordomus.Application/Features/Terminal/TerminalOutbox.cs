@@ -9,6 +9,20 @@ using Microsoft.Extensions.Logging;
 
 namespace Maiordomus.Application.Features.Terminal;
 
+public enum TerminalCancelOutcome
+{
+    Cancelled,
+
+    /// <summary>Cancelled, but an earlier attempt may already have typed it into the tab (a timeout, or typed without Enter).</summary>
+    CancelledMayBeTyped,
+
+    /// <summary>It is being typed right now: too late to cancel.</summary>
+    BeingSent,
+
+    /// <summary>Not the user's, or not waiting any more.</summary>
+    NotWaiting,
+}
+
 /// <summary>
 /// The delivery outbox for chat text going into the user's terminal tabs. Every send is stored first
 /// (<see cref="TerminalDelivery"/>) and typed in by the outbox, so it reaches Claude eventually: when the machine is
@@ -19,10 +33,14 @@ namespace Maiordomus.Application.Features.Terminal;
 /// </summary>
 /// <remarks>
 /// <para>At most once: the delivery id goes with <c>send_text</c>. A terminal that advertises delivery ids types a
-/// repeated id only once, so a <c>timeout</c> (the text may or may not have been typed) is retried with the same id;
-/// with any other terminal a timeout is never retried on its own: the user decides (<see cref="ResendAsync"/>).</para>
+/// repeated id only once, so a <c>timeout</c> (the text may or may not have been typed) is retried with the same id, on
+/// the same tab only (a restarted terminal does not remember the ids of the old one); with any other terminal, or on
+/// another tab, a text that may have been typed is never sent again on its own: the user decides (<see cref="ResendAsync"/>).</para>
+/// <para>Retention: a text is deleted <see cref="Retention"/> after it was delivered, cancelled, expired or failed (long
+/// enough to attribute a late <c>send_dropped</c>); rows also go with their user (<c>ON DELETE CASCADE</c>).</para>
 /// <para>A singleton. Rows are always read and written with the user's id, so one user's events, sweeps or buttons never
-/// reach another user's texts. Sends to one tab are serialized in this process; the deployment runs one server.</para>
+/// reach another user's texts. Sends to one tab are serialized in this process, and status changes are conditional on the
+/// status read (a concurrency token), so two pumps never send one text twice.</para>
 /// </remarks>
 public sealed class TerminalOutbox(IAgentRelay relay, IServiceScopeFactory scopes, TimeProvider time, ILogger<TerminalOutbox> logger)
 {
@@ -44,17 +62,34 @@ public sealed class TerminalOutbox(IAgentRelay relay, IServiceScopeFactory scope
     /// <summary>How long after a delivery a <c>send_dropped</c> without delivery id is attributed to it.</summary>
     public static readonly TimeSpan DroppedWindow = TimeSpan.FromMinutes(2);
 
+    /// <summary>How long a finished text (delivered, cancelled, expired, failed) is kept before it is deleted.</summary>
+    public static readonly TimeSpan Retention = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// After a text is typed, the next one for that tab waits this long (or for the next tab list), so it is not typed into
+    /// a prompt the previous one just opened.
+    /// </summary>
+    public static readonly TimeSpan SettleDelay = TimeSpan.FromMilliseconds(1500);
+
     private readonly ConcurrentDictionary<(Guid UserId, string Machine, string TabId), SemaphoreSlim> _locks = new();
+    private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _userLocks = new();
 
     /// <summary>Per tab with waiting text, what made it ready last time, so a tab list only triggers a send when that changed.</summary>
     private readonly ConcurrentDictionary<(Guid UserId, string Machine, string TabId), string> _seen = new();
 
+    /// <summary>Per tab, until when the next text waits after a delivery (<see cref="SettleDelay"/>).</summary>
+    private readonly ConcurrentDictionary<(Guid UserId, string Machine, string TabId), DateTimeOffset> _settle = new();
+
+    private readonly ConcurrentDictionary<(Guid UserId, string Machine, string TabId), ITimer> _timers = new();
+
     private readonly Lock _workGate = new();
     private readonly List<Task> _work = [];
-    private DateTimeOffset _lastCreated;
 
     /// <summary>Set by a chat adapter that builds the outbox itself (tests); otherwise resolved per use from the container.</summary>
     public ITerminalDeliveryNotices? Notices { get; set; }
+
+    /// <summary>True when an attempt may already have typed the text (no answer, or typed without Enter): it is never sent again on its own elsewhere.</summary>
+    public static bool MayHaveBeenTyped(TerminalDelivery delivery) => delivery.Status == TerminalDeliveryStatus.Sending || delivery.Uncertain;
 
     /// <summary>
     /// Stores <paramref name="text"/> (already normalized and checked by the caller) for a tab and starts delivering it in
@@ -97,34 +132,43 @@ public sealed class TerminalOutbox(IAgentRelay relay, IServiceScopeFactory scope
     }
 
     /// <summary>
-    /// The user cancels one of their own waiting texts (never one being sent right now). Returns false when it is not
-    /// theirs, not waiting any more, or being sent. The next text of that tab may then go.
+    /// The user cancels one of their own waiting texts. Never waits for a send in progress: the status change is
+    /// conditional, so it loses cleanly to a send that claimed the text first (<see cref="TerminalCancelOutcome.BeingSent"/>).
+    /// The user is told, and the tab's next text goes, in the background.
     /// </summary>
-    public async Task<bool> CancelAsync(Guid userId, Guid deliveryId, CancellationToken ct)
+    public async Task<TerminalCancelOutcome> CancelAsync(Guid userId, Guid deliveryId, CancellationToken ct)
     {
-        var cancelled = await ChangeAsync(userId, deliveryId, [TerminalDeliveryStatus.Pending, TerminalDeliveryStatus.Attention], d =>
+        var cancelled = await ChangeUnlockedAsync(userId, deliveryId, [TerminalDeliveryStatus.Pending, TerminalDeliveryStatus.Attention],
+            d => d.Status = TerminalDeliveryStatus.Cancelled, ct);
+        if (cancelled is null)
         {
-            d.Status = TerminalDeliveryStatus.Cancelled;
-        }, TerminalDeliveryNotice.Cancelled, ct);
-        if (cancelled is not null)
-        {
-            Run(() => PumpAsync(userId, cancelled.Machine, cancelled.TabId, force: true));
+            await using var scope = scopes.CreateAsyncScope();
+            var row = await Db(scope).Set<TerminalDelivery>().AsNoTracking().FirstOrDefaultAsync(d => d.Id == deliveryId && d.UserId == userId, ct);
+            return row?.Status == TerminalDeliveryStatus.Sending ? TerminalCancelOutcome.BeingSent : TerminalCancelOutcome.NotWaiting;
         }
 
-        return cancelled is not null;
+        Run(async () =>
+        {
+            await ShowAsync(cancelled, TerminalDeliveryNotice.Cancelled, CancellationToken.None);
+            await PumpAsync(userId, cancelled.Machine, cancelled.TabId, force: true);
+        });
+        return MayHaveBeenTyped(cancelled) ? TerminalCancelOutcome.CancelledMayBeTyped : TerminalCancelOutcome.Cancelled;
     }
 
     /// <summary>
     /// The user asks to send again a text that needs them (typed but not submitted, or an unconfirmed timeout). It keeps
-    /// its delivery id, so a terminal with delivery ids does not type it twice. False when it is not theirs or not waiting for them.
+    /// its delivery id, so a terminal with delivery ids does not type it twice; the user's decision clears the doubt, so it
+    /// may then also go to a tab that replaced the old one. False when it is not theirs or not waiting for them.
     /// </summary>
     public async Task<bool> ResendAsync(Guid userId, Guid deliveryId, CancellationToken ct)
     {
-        var resent = await ChangeAsync(userId, deliveryId, [TerminalDeliveryStatus.Attention], d =>
+        var resent = await ChangeUnlockedAsync(userId, deliveryId, [TerminalDeliveryStatus.Attention], d =>
         {
             d.Status = TerminalDeliveryStatus.Pending;
+            d.LastError = null;
+            d.Uncertain = false;
             d.NextAttemptAt = time.GetUtcNow();
-        }, null, ct);
+        }, ct);
         if (resent is not null)
         {
             Run(() => PumpAsync(userId, resent.Machine, resent.TabId, force: true));
@@ -150,33 +194,32 @@ public sealed class TerminalOutbox(IAgentRelay relay, IServiceScopeFactory scope
     /// <summary>
     /// The terminal typed a text but skipped its Enter because a prompt opened. The delivery (by its id, else the one
     /// delivered to that tab within <see cref="DroppedWindow"/>) now needs the user: it blocks the tab's queue until they
-    /// resend or cancel it. Nothing is typed again on its own.
+    /// resend or cancel it. Nothing is typed again on its own. Taken under the tab's lock, so no next text is sent meanwhile.
     /// </summary>
     public async Task SendDroppedAsync(Guid userId, BridgeSendDropped dropped, CancellationToken ct)
     {
-        TerminalDelivery? delivery;
-        await using (var scope = scopes.CreateAsyncScope())
+        TerminalDelivery? delivery = null;
+        await WithTabLockAsync(userId, dropped.Machine, dropped.TabId, async () =>
         {
+            await using var scope = scopes.CreateAsyncScope();
             var db = Db(scope);
             var now = time.GetUtcNow();
             var mine = db.Set<TerminalDelivery>().AsTracking().Where(d => d.UserId == userId && d.Machine == dropped.Machine && d.TabId == dropped.TabId);
-            delivery = Guid.TryParse(dropped.DeliveryId, out var id)
+            var row = Guid.TryParse(dropped.DeliveryId, out var id)
                 ? await mine.FirstOrDefaultAsync(d => d.Id == id, ct)
                 : await mine.Where(d => d.Status == TerminalDeliveryStatus.Delivered && d.DeliveredAt >= now - DroppedWindow)
                     .OrderByDescending(d => d.DeliveredAt).FirstOrDefaultAsync(ct);
-            if (delivery is not null && delivery.Status is TerminalDeliveryStatus.Delivered or TerminalDeliveryStatus.Sending)
+            if (row is not null && row.Status is TerminalDeliveryStatus.Delivered or TerminalDeliveryStatus.Sending)
             {
-                delivery.Status = TerminalDeliveryStatus.Attention;
-                delivery.LastError = TerminalDeliveryReason.Dropped;
-                delivery.DeliveredAt = null;
-                delivery.UpdatedAt = now;
+                row.Status = TerminalDeliveryStatus.Attention;
+                row.LastError = TerminalDeliveryReason.Dropped;
+                row.Uncertain = true;
+                row.DeliveredAt = null;
+                row.UpdatedAt = now;
                 await db.SaveChangesAsync(ct);
+                delivery = row;
             }
-            else
-            {
-                delivery = null;
-            }
-        }
+        });
 
         if (delivery is null)
         {
@@ -193,8 +236,8 @@ public sealed class TerminalOutbox(IAgentRelay relay, IServiceScopeFactory scope
     }
 
     /// <summary>
-    /// Periodic work for every user: expires texts older than <see cref="Ttl"/> (telling the user) and retries texts whose
-    /// backoff is over, or whose send lost its answer.
+    /// Periodic work for every user: expires texts older than <see cref="Ttl"/> (telling the user), retries texts whose
+    /// backoff is over or whose send lost its answer, and deletes finished texts after <see cref="Retention"/>.
     /// </summary>
     public async Task SweepAsync(CancellationToken ct)
     {
@@ -203,25 +246,39 @@ public sealed class TerminalOutbox(IAgentRelay relay, IServiceScopeFactory scope
         List<(Guid UserId, string Machine, string TabId)> due;
         await using (var scope = scopes.CreateAsyncScope())
         {
-            var set = Db(scope).Set<TerminalDelivery>().AsNoTracking();
+            var db = Db(scope);
+            var set = db.Set<TerminalDelivery>().AsNoTracking();
             expired = await set.Where(d => TerminalDeliveryStatus.Active.Contains(d.Status) && d.Status != TerminalDeliveryStatus.Sending && d.CreatedAt <= now - Ttl)
                 .ToListAsync(ct);
             due = (await set.Where(d => (d.Status == TerminalDeliveryStatus.Pending && d.NextAttemptAt <= now)
                     || (d.Status == TerminalDeliveryStatus.Sending && d.UpdatedAt <= now - StaleSending))
                 .Select(d => new { d.UserId, d.Machine, d.TabId }).Distinct().ToListAsync(ct))
                 .Select(k => (k.UserId, k.Machine, k.TabId)).ToList();
+
+            var finished = await db.Set<TerminalDelivery>().AsTracking()
+                .Where(d => !TerminalDeliveryStatus.Active.Contains(d.Status) && d.UpdatedAt <= now - Retention)
+                .ToListAsync(ct);
+            if (finished.Count > 0)
+            {
+                db.Set<TerminalDelivery>().RemoveRange(finished);
+                try
+                {
+                    await db.SaveChangesAsync(ct);
+                }
+                catch (DbUpdateConcurrencyException)
+                {
+                    // A row changed meanwhile (a late send_dropped): the next sweep looks again.
+                }
+            }
         }
 
         foreach (var row in expired)
         {
-            await WithTabLockAsync(row.UserId, row.Machine, row.TabId, async () =>
+            if (await ChangeUnlockedAsync(row.UserId, row.Id, [TerminalDeliveryStatus.Pending, TerminalDeliveryStatus.Attention],
+                    d => d.Status = TerminalDeliveryStatus.Expired, ct) is { } changed)
             {
-                if (await ChangeUnlockedAsync(row.UserId, row.Id, [TerminalDeliveryStatus.Pending, TerminalDeliveryStatus.Attention],
-                        d => d.Status = TerminalDeliveryStatus.Expired, ct) is { } changed)
-                {
-                    await ShowAsync(changed, TerminalDeliveryNotice.Expired, ct);
-                }
-            });
+                await ShowAsync(changed, TerminalDeliveryNotice.Expired, ct);
+            }
         }
 
         foreach (var (userId, machine, tabId) in due.Concat(expired.Select(e => (e.UserId, e.Machine, e.TabId))).Distinct())
@@ -230,7 +287,10 @@ public sealed class TerminalOutbox(IAgentRelay relay, IServiceScopeFactory scope
         }
     }
 
-    /// <summary>Completes once no background delivery is running, including those started meanwhile (for tests and shutdown).</summary>
+    /// <summary>
+    /// Completes once no background delivery is running, including those started meanwhile (for tests and shutdown). A
+    /// text waiting for <see cref="SettleDelay"/> is not running.
+    /// </summary>
     public async Task WhenIdleAsync()
     {
         while (true)
@@ -253,49 +313,51 @@ public sealed class TerminalOutbox(IAgentRelay relay, IServiceScopeFactory scope
     public static TimeSpan Backoff(int attempts)
     {
         var factor = Math.Pow(2, Math.Clamp(attempts - 1, 0, 16));
-        var wait = TimeSpan.FromTicks((long)Math.Min(FirstRetry.Ticks * factor, MaxRetry.Ticks));
-        return wait;
-    }
-
-    private async Task<TerminalDelivery?> StoreAsync(Guid userId, string machine, string tabId, string? projectKey, string text, CancellationToken ct)
-    {
-        await using var scope = scopes.CreateAsyncScope();
-        var db = Db(scope);
-        if (await db.Set<TerminalDelivery>().CountAsync(d => d.UserId == userId && TerminalDeliveryStatus.Active.Contains(d.Status), ct) >= MaxActivePerUser)
-        {
-            return null;
-        }
-
-        var now = time.GetUtcNow();
-        var created = NextCreatedAt(now);
-        var delivery = new TerminalDelivery
-        {
-            Id = Guid.CreateVersion7(now),
-            UserId = userId,
-            Machine = machine,
-            TabId = tabId,
-            ProjectKey = projectKey,
-            Text = text,
-            Status = TerminalDeliveryStatus.Pending,
-            NextAttemptAt = now,
-            CreatedAt = created,
-            UpdatedAt = now,
-        };
-        db.Set<TerminalDelivery>().Add(delivery);
-        await db.SaveChangesAsync(ct);
-        return delivery;
+        return TimeSpan.FromTicks((long)Math.Min(FirstRetry.Ticks * factor, MaxRetry.Ticks));
     }
 
     /// <summary>
-    /// Creation times strictly increase in this process (by at least a microsecond, the database's precision), so two
-    /// texts sent in the same instant still keep the order they were sent in.
+    /// Stores a text under the user's lock, so the limit check and the insert are one step. Its creation time is after
+    /// every earlier text of the user as stored (at least a microsecond, the database's precision), so the order texts
+    /// were sent in never depends on the clock's resolution or on this process's memory.
     /// </summary>
-    private DateTimeOffset NextCreatedAt(DateTimeOffset now)
+    private async Task<TerminalDelivery?> StoreAsync(Guid userId, string machine, string tabId, string? projectKey, string text, CancellationToken ct)
     {
-        lock (_workGate)
+        var gate = _userLocks.GetOrAdd(userId, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
         {
-            _lastCreated = now > _lastCreated ? now : _lastCreated.AddTicks(TimeSpan.TicksPerMicrosecond);
-            return _lastCreated;
+            await using var scope = scopes.CreateAsyncScope();
+            var db = Db(scope);
+            var mine = db.Set<TerminalDelivery>().Where(d => d.UserId == userId);
+            if (await mine.CountAsync(d => TerminalDeliveryStatus.Active.Contains(d.Status), ct) >= MaxActivePerUser)
+            {
+                return null;
+            }
+
+            var now = time.GetUtcNow();
+            var latest = await mine.MaxAsync(d => (DateTimeOffset?)d.CreatedAt, ct);
+            var created = latest is { } last && last >= now ? last.AddTicks(TimeSpan.TicksPerMicrosecond) : now;
+            var delivery = new TerminalDelivery
+            {
+                Id = Guid.CreateVersion7(now),
+                UserId = userId,
+                Machine = machine,
+                TabId = tabId,
+                ProjectKey = projectKey,
+                Text = text,
+                Status = TerminalDeliveryStatus.Pending,
+                NextAttemptAt = now,
+                CreatedAt = created,
+                UpdatedAt = now,
+            };
+            db.Set<TerminalDelivery>().Add(delivery);
+            await db.SaveChangesAsync(ct);
+            return delivery;
+        }
+        finally
+        {
+            gate.Release();
         }
     }
 
@@ -318,11 +380,14 @@ public sealed class TerminalOutbox(IAgentRelay relay, IServiceScopeFactory scope
 
         foreach (var (machine, tabId) in tabs)
         {
+            var key = (userId, machine, tabId);
             var signal = Signal(machines, machine, tabId);
-            var previous = _seen.GetValueOrDefault((userId, machine, tabId));
-            _seen[(userId, machine, tabId)] = signal ?? string.Empty;
+            var previous = _seen.GetValueOrDefault(key);
+            _seen[key] = signal ?? string.Empty;
             if (signal is not null && signal != previous)
             {
+                // A fresh tab list shows how the tab stands after the last text: no need to wait any longer.
+                _settle.TryRemove(key, out _);
                 await PumpAsync(userId, machine, tabId, force: true);
             }
         }
@@ -347,16 +412,30 @@ public sealed class TerminalOutbox(IAgentRelay relay, IServiceScopeFactory scope
         return tab is { Remote: true, State: BridgeTabState.Idle or BridgeTabState.Working } ? $"tab:{tab.State}" : null;
     }
 
+    private enum Attempt
+    {
+        Delivered,
+        Waiting,
+
+        /// <summary>The head is out of the queue without a delivery (failed, cancelled): the next text may go at once.</summary>
+        Next,
+
+        /// <summary>The tab was replaced by a new one of the same project; the queue moved there.</summary>
+        Moved,
+    }
+
     /// <summary>
     /// Sends the tab's texts in order until one has to wait. <paramref name="force"/> ignores the head's backoff (an event
-    /// said the tab may be ready); the sweep does not force.
+    /// said the tab may be ready); the sweep does not force. After a delivery the next text waits <see cref="SettleDelay"/>.
     /// </summary>
     private Task PumpAsync(Guid userId, string machine, string tabId, bool force) =>
         WithTabLockAsync(userId, machine, tabId, async () =>
         {
+            var key = (userId, machine, tabId);
             try
             {
-                while (true)
+                // Each round takes one text out of the queue or stops, so this bound is never reached in practice.
+                for (var round = 0; round <= MaxActivePerUser; round++)
                 {
                     List<TerminalDelivery> queue;
                     await using (var scope = scopes.CreateAsyncScope())
@@ -375,21 +454,28 @@ public sealed class TerminalOutbox(IAgentRelay relay, IServiceScopeFactory scope
                     var head = queue[0];
                     var now = time.GetUtcNow();
                     var stale = head.Status == TerminalDeliveryStatus.Sending && head.UpdatedAt <= now - StaleSending;
+                    if (!stale && head.Status == TerminalDeliveryStatus.Pending && _settle.TryGetValue(key, out var until) && until > now)
+                    {
+                        PumpLater(key, until - now);
+                        return;
+                    }
+
                     var waits = head.Status == TerminalDeliveryStatus.Attention
                         || (head.Status == TerminalDeliveryStatus.Sending && !stale)
                         || (!force && !stale && head.NextAttemptAt > now);
                     var attempt = waits ? Attempt.Waiting : await AttemptAsync(head, stale);
-                    if (attempt == Attempt.Moved)
+                    switch (attempt)
                     {
-                        // The queue now belongs to the tab that replaced this one.
-                        Run(() => PumpAsync(userId, machine, head.TabId, force: true));
-                        return;
-                    }
-
-                    if (attempt == Attempt.Waiting)
-                    {
-                        await ShowBehindAsync(queue.Skip(1));
-                        return;
+                        case Attempt.Moved:
+                            // The queue now belongs to the tab that replaced this one.
+                            Run(() => PumpAsync(userId, machine, head.TabId, force: true));
+                            return;
+                        case Attempt.Waiting:
+                            await ShowBehindAsync(queue.Skip(1));
+                            return;
+                        case Attempt.Delivered:
+                            _settle[key] = time.GetUtcNow() + SettleDelay;
+                            break;
                     }
 
                     force = true;
@@ -402,13 +488,27 @@ public sealed class TerminalOutbox(IAgentRelay relay, IServiceScopeFactory scope
             }
         });
 
-    private enum Attempt
+    /// <summary>Pumps the tab again after <paramref name="delay"/> (one timer per tab).</summary>
+    private void PumpLater((Guid UserId, string Machine, string TabId) key, TimeSpan delay)
     {
-        Delivered,
-        Waiting,
+        ITimer? timer = null;
+        timer = time.CreateTimer(_ =>
+        {
+            if (_timers.TryRemove(new KeyValuePair<(Guid, string, string), ITimer>(key, timer!)))
+            {
+                timer!.Dispose();
+            }
 
-        /// <summary>The tab was replaced by a new one of the same project; the queue moved there.</summary>
-        Moved,
+            Run(() => PumpAsync(key.UserId, key.Machine, key.TabId, force: true));
+        }, null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        if (_timers.TryGetValue(key, out _) || !_timers.TryAdd(key, timer))
+        {
+            // One is already set for this tab.
+            timer.Dispose();
+            return;
+        }
+
+        timer.Change(delay, Timeout.InfiniteTimeSpan);
     }
 
     /// <summary>One attempt for the head of a tab's queue.</summary>
@@ -433,6 +533,14 @@ public sealed class TerminalOutbox(IAgentRelay relay, IServiceScopeFactory scope
         };
         if (hold is null && tab is null && Retarget(head, presence!) is { } moved)
         {
+            if (MayHaveBeenTyped(head))
+            {
+                // The new tab's terminal does not know this delivery id: sending it there could type it twice.
+                await FinishAsync(head, TerminalDeliveryStatus.Attention,
+                    head.LastError == TerminalDeliveryReason.Dropped ? TerminalDeliveryReason.Dropped : TerminalDeliveryReason.Timeout, TerminalDeliveryNotice.NeedsAttention);
+                return Attempt.Waiting;
+            }
+
             await MoveQueueAsync(head, moved.TabId);
             return Attempt.Moved;
         }
@@ -457,8 +565,8 @@ public sealed class TerminalOutbox(IAgentRelay relay, IServiceScopeFactory scope
                 d.Attempts++;
             }, CancellationToken.None) is not { } sending)
         {
-            // Cancelled meanwhile.
-            return Attempt.Waiting;
+            // Cancelled meanwhile (or claimed elsewhere): look at the queue again.
+            return Attempt.Next;
         }
 
         var result = await relay.RequestAsync(head.UserId, head.Machine, BridgeCommand.SendText(tab!.TabId, head.Text, head.Id.ToString()), SendTimeout, CancellationToken.None);
@@ -478,7 +586,7 @@ public sealed class TerminalOutbox(IAgentRelay relay, IServiceScopeFactory scope
                 return Attempt.Waiting;
             case { Outcome: BridgeCommandOutcome.Invalid }:
                 await FinishAsync(sending, TerminalDeliveryStatus.Failed, TerminalDeliveryReason.Invalid, TerminalDeliveryNotice.Failed);
-                return Attempt.Waiting;
+                return Attempt.Next;
         }
 
         switch (result.Error)
@@ -487,7 +595,7 @@ public sealed class TerminalOutbox(IAgentRelay relay, IServiceScopeFactory scope
                 return await AmbiguousAsync(sending, tab, result.Error);
             case "invalid":
                 await FinishAsync(sending, TerminalDeliveryStatus.Failed, TerminalDeliveryReason.Invalid, TerminalDeliveryNotice.Failed);
-                return Attempt.Waiting;
+                return Attempt.Next;
             default:
                 await HoldAsync(sending, result.Error switch
                 {
@@ -503,17 +611,17 @@ public sealed class TerminalOutbox(IAgentRelay relay, IServiceScopeFactory scope
 
     /// <summary>
     /// No answer, so the text may have been typed. A terminal with delivery ids types an id once: retrying with the same id
-    /// is safe. With any other terminal a retry could type it twice, so the user decides.
+    /// on the same tab is safe. With any other terminal a retry could type it twice, so the user decides.
     /// </summary>
     private async Task<Attempt> AmbiguousAsync(TerminalDelivery delivery, BridgeTab? tab, string reason)
     {
         if (tab is { DeliveryIds: true })
         {
-            await HoldAsync(delivery, reason);
+            await HoldAsync(delivery, reason, uncertain: true);
         }
         else
         {
-            await FinishAsync(delivery, TerminalDeliveryStatus.Attention, reason, TerminalDeliveryNotice.NeedsAttention);
+            await FinishAsync(delivery, TerminalDeliveryStatus.Attention, reason, TerminalDeliveryNotice.NeedsAttention, uncertain: true);
         }
 
         return Attempt.Waiting;
@@ -531,26 +639,40 @@ public sealed class TerminalOutbox(IAgentRelay relay, IServiceScopeFactory scope
         return candidates.Count == 1 ? candidates[0] : null;
     }
 
-    /// <summary>Moves every waiting text of the old tab to its replacement, keeping their order.</summary>
+    /// <summary>
+    /// Moves the old tab's waiting texts to its replacement, keeping their order. Only the head was ever sent, and the caller
+    /// checked it cannot have been typed; any other text that could have been (never expected) goes to the user instead.
+    /// </summary>
     private async Task MoveQueueAsync(TerminalDelivery head, string tabId)
     {
-        await using var scope = scopes.CreateAsyncScope();
-        var db = Db(scope);
-        var rows = await db.Set<TerminalDelivery>().AsTracking()
-            .Where(d => d.UserId == head.UserId && d.Machine == head.Machine && d.TabId == head.TabId && TerminalDeliveryStatus.Active.Contains(d.Status))
-            .ToListAsync(CancellationToken.None);
-        foreach (var row in rows)
+        List<TerminalDelivery> doubtful;
+        await using (var scope = scopes.CreateAsyncScope())
         {
-            row.TabId = tabId;
-            row.UpdatedAt = time.GetUtcNow();
+            var db = Db(scope);
+            var rows = await db.Set<TerminalDelivery>().AsTracking()
+                .Where(d => d.UserId == head.UserId && d.Machine == head.Machine && d.TabId == head.TabId && TerminalDeliveryStatus.Active.Contains(d.Status))
+                .ToListAsync(CancellationToken.None);
+            doubtful = [.. rows.Where(MayHaveBeenTyped)];
+            foreach (var row in rows.Except(doubtful))
+            {
+                row.TabId = tabId;
+                row.UpdatedAt = time.GetUtcNow();
+            }
+
+            await db.SaveChangesAsync(CancellationToken.None);
+            logger.LogInformation("Moved {Count} waiting terminal text(s) of user {UserId} to a new tab of the same project.", rows.Count - doubtful.Count, head.UserId);
         }
 
-        await db.SaveChangesAsync(CancellationToken.None);
-        logger.LogInformation("Moved {Count} waiting terminal text(s) of user {UserId} to a new tab of the same project.", rows.Count, head.UserId);
+        foreach (var row in doubtful.Where(d => d.Status != TerminalDeliveryStatus.Attention))
+        {
+            await FinishAsync(row, TerminalDeliveryStatus.Attention, TerminalDeliveryReason.Timeout, TerminalDeliveryNotice.NeedsAttention);
+        }
+
         head.TabId = tabId;
     }
 
-    private async Task HoldAsync(TerminalDelivery delivery, string reason)
+    /// <param name="uncertain">The attempt may have typed it: marked so for good (only the user's resend clears it).</param>
+    private async Task HoldAsync(TerminalDelivery delivery, string reason, bool uncertain = false)
     {
         var previous = delivery.LastError;
         var hadNotice = delivery.NoticeRef is not null;
@@ -558,13 +680,13 @@ public sealed class TerminalOutbox(IAgentRelay relay, IServiceScopeFactory scope
         {
             d.Status = TerminalDeliveryStatus.Pending;
             d.LastError = reason;
+            d.Uncertain |= uncertain;
             d.NextAttemptAt = time.GetUtcNow() + Backoff(Math.Max(d.Attempts, 1));
         }, CancellationToken.None);
         if (held is not null && (!hadNotice || previous != reason))
         {
             await ShowAsync(held, TerminalDeliveryNotice.Queued, CancellationToken.None);
         }
-
     }
 
     private async Task<bool> DeliveredAsync(TerminalDelivery delivery)
@@ -583,12 +705,13 @@ public sealed class TerminalOutbox(IAgentRelay relay, IServiceScopeFactory scope
         return done is not null;
     }
 
-    private async Task FinishAsync(TerminalDelivery delivery, string status, string reason, TerminalDeliveryNotice notice)
+    private async Task FinishAsync(TerminalDelivery delivery, string status, string reason, TerminalDeliveryNotice notice, bool uncertain = false)
     {
         if (await ChangeUnlockedAsync(delivery.UserId, delivery.Id, [TerminalDeliveryStatus.Sending, TerminalDeliveryStatus.Pending], d =>
             {
                 d.Status = status;
                 d.LastError = reason;
+                d.Uncertain |= uncertain;
             }, CancellationToken.None) is { } changed)
         {
             await ShowAsync(changed, notice, CancellationToken.None);
@@ -608,34 +731,10 @@ public sealed class TerminalOutbox(IAgentRelay relay, IServiceScopeFactory scope
         }
     }
 
-    /// <summary>A user action on one of their own deliveries, under the tab's lock so it never races a send.</summary>
-    private async Task<TerminalDelivery?> ChangeAsync(
-        Guid userId, Guid deliveryId, IReadOnlyList<string> from, Action<TerminalDelivery> change, TerminalDeliveryNotice? notice, CancellationToken ct)
-    {
-        TerminalDelivery? row;
-        await using (var scope = scopes.CreateAsyncScope())
-        {
-            row = await Db(scope).Set<TerminalDelivery>().AsNoTracking().FirstOrDefaultAsync(d => d.Id == deliveryId && d.UserId == userId, ct);
-        }
-
-        if (row is null)
-        {
-            return null;
-        }
-
-        TerminalDelivery? changed = null;
-        await WithTabLockAsync(userId, row.Machine, row.TabId, async () =>
-        {
-            changed = await ChangeUnlockedAsync(userId, deliveryId, from, change, ct);
-            if (changed is not null && notice is { } shown)
-            {
-                await ShowAsync(changed, shown, ct);
-            }
-        });
-        return changed;
-    }
-
-    /// <summary>Applies <paramref name="change"/> when the row is the user's and in one of <paramref name="from"/>; returns it as saved, or null.</summary>
+    /// <summary>
+    /// Applies <paramref name="change"/> when the row is the user's and in one of <paramref name="from"/>; returns it as saved,
+    /// or null. The save is conditional on the status read, so of two racing changes only the first wins.
+    /// </summary>
     private async Task<TerminalDelivery?> ChangeUnlockedAsync(Guid userId, Guid deliveryId, IReadOnlyList<string> from, Action<TerminalDelivery> change, CancellationToken ct)
     {
         await using var scope = scopes.CreateAsyncScope();

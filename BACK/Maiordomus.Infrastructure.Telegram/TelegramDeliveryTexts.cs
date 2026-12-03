@@ -31,6 +31,8 @@ public static class TelegramDeliveryTexts
             TerminalDeliveryNotice.Delivered => $"✅ Delivered to {where}: {quote}",
             TerminalDeliveryNotice.Expired => $"⌛ Not delivered to {where} within 24 hours, so it was dropped: {quote}",
             TerminalDeliveryNotice.Failed => $"❌ {where} refused this text as invalid: {quote}",
+            TerminalDeliveryNotice.Cancelled when delivery.Uncertain =>
+                $"✖ Cancelled: not sent to {where} again, but an earlier attempt may already have typed it: {quote}",
             TerminalDeliveryNotice.Cancelled => $"✖ Cancelled, not sent to {where}: {quote}",
             TerminalDeliveryNotice.NeedsAttention when delivery.LastError == TerminalDeliveryReason.Dropped =>
                 $"⚠️ Typed into {where} but not sent: a prompt opened before Enter.{PromptLine(prompt)}\n{quote}\n" +

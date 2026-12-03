@@ -4,7 +4,9 @@
 
 -- id is the delivery id sent to the terminal with send_text (deduplication); rows are FIFO per user, machine and tab
 -- (created_at, then id: ids are time-ordered UUIDv7). notice_ref is the chat adapter's opaque reference to the
--- message that shows the delivery's state, so it can be edited when the state changes.
+-- message that shows the delivery's state, so it can be edited when the state changes. uncertain marks a text an
+-- attempt may already have typed (no answer, or typed without Enter): it is never sent again on its own to another tab.
+-- Finished rows (delivered, failed, expired, cancelled) are deleted by the server 10 minutes after they finished.
 CREATE TABLE IF NOT EXISTS maiordomus.terminal_deliveries (
     id              uuid        PRIMARY KEY,
     user_id         uuid        NOT NULL REFERENCES maiordomus.users (id) ON DELETE CASCADE,
@@ -14,6 +16,7 @@ CREATE TABLE IF NOT EXISTS maiordomus.terminal_deliveries (
     text            text        NOT NULL,
     status          text        NOT NULL,
     attempts        integer     NOT NULL DEFAULT 0,
+    uncertain       boolean     NOT NULL DEFAULT false,
     last_error      text        NULL,
     next_attempt_at timestamptz NOT NULL,
     created_at      timestamptz NOT NULL,

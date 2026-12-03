@@ -24,6 +24,12 @@ public class TerminalDelivery
     /// <summary>How many times it was sent to the terminal.</summary>
     public int Attempts { get; set; }
 
+    /// <summary>
+    /// An attempt may already have typed it (no answer came, or it was typed without Enter). Only the same tab's terminal can
+    /// tell a repeat by its delivery id, so it is never sent again on its own to another tab; the user's resend clears it.
+    /// </summary>
+    public bool Uncertain { get; set; }
+
     /// <summary>Why it is still waiting or failed: one of <see cref="TerminalDeliveryReason"/>.</summary>
     public string? LastError { get; set; }
 
