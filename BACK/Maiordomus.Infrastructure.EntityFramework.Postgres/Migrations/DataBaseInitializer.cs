@@ -1,18 +1,35 @@
+using System.Buffers.Binary;
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
 using DbUp;
 using DbUp.Engine;
 using Microsoft.Extensions.Logging;
+using Npgsql;
 
 namespace Maiordomus.Infrastructure.EntityFramework.Postgres.Migrations;
 
 /// <summary>
 /// Applies the embedded <c>Migrations/*.sql</c> scripts. DbUp journals each applied script in
 /// <c>public.schemaversions</c>, so running this on every startup is a no-op once the database is
-/// current. Scripts are frozen once deployed: change the schema with a new script.
+/// current. Scripts are frozen once deployed: change the schema with a new script. Runs are serialized across
+/// processes with a Postgres advisory lock, so instances (or test classes) starting together never migrate at once.
 /// </summary>
 public class DataBaseInitializer(string connectionString, ILogger<DataBaseInitializer> logger)
 {
     // A migration that needs longer than this should be run by hand.
     private static readonly TimeSpan ScriptTimeout = TimeSpan.FromMinutes(20);
+
+    // How long a run waits for another run to finish before failing startup, and how often it asks again.
+    private static readonly TimeSpan LockTimeout = TimeSpan.FromMinutes(30);
+    private static readonly TimeSpan LockPollInterval = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>
+    /// Session-level advisory lock key shared by every migration run on a database: the first 8 bytes of a SHA-256 of a
+    /// fixed name, so it is stable across builds and processes.
+    /// </summary>
+    internal static long MigrationLockKey { get; } =
+        BinaryPrimitives.ReadInt64BigEndian(SHA256.HashData(Encoding.UTF8.GetBytes("maiordomus.dbup.migrations")));
 
     /// <summary>
     /// DbUp orders scripts by name, which would run <c>0.0.10.sql</c> before <c>0.0.2.sql</c>. This orders
@@ -24,6 +41,64 @@ public class DataBaseInitializer(string connectionString, ILogger<DataBaseInitia
 
     // Virtual only so host tests can swap in a no-op.
     public virtual void Initialize()
+    {
+        // A dedicated connection holds the lock for the whole run; DbUp uses its own connections.
+        using var lockConnection = new NpgsqlConnection(connectionString);
+        lockConnection.Open();
+        AcquireMigrationLock(lockConnection);
+        try
+        {
+            Upgrade();
+        }
+        finally
+        {
+            ReleaseMigrationLock(lockConnection);
+        }
+    }
+
+    private void AcquireMigrationLock(NpgsqlConnection connection)
+    {
+        var waited = Stopwatch.StartNew();
+        for (var attempt = 0; ; attempt++)
+        {
+            using var tryLock = new NpgsqlCommand("SELECT pg_try_advisory_lock(@key)", connection);
+            tryLock.Parameters.AddWithValue("key", MigrationLockKey);
+            if ((bool)tryLock.ExecuteScalar()!)
+            {
+                return;
+            }
+
+            if (waited.Elapsed >= LockTimeout)
+            {
+                throw new TimeoutException(
+                    $"Another database migration run still holds the migration lock after {LockTimeout.TotalMinutes:0} minutes.");
+            }
+
+            if (attempt == 0)
+            {
+                logger.LogInformation("Waiting for another database migration run to finish.");
+            }
+
+            Thread.Sleep(LockPollInterval);
+        }
+    }
+
+    private void ReleaseMigrationLock(NpgsqlConnection connection)
+    {
+        try
+        {
+            using var unlock = new NpgsqlCommand("SELECT pg_advisory_unlock(@key)", connection);
+            unlock.Parameters.AddWithValue("key", MigrationLockKey);
+            unlock.ExecuteScalar();
+        }
+        catch (Exception ex) when (ex is NpgsqlException or InvalidOperationException)
+        {
+            // The lock is session-level: if the connection is gone, Postgres has already released it.
+            logger.LogWarning(ex, "Could not release the database migration lock explicitly.");
+        }
+    }
+
+    private void Upgrade()
     {
         // The database itself must already exist. Variables are disabled because DbUp would
         // otherwise read $name$ as a placeholder, which collides with Postgres dollar quoting.
