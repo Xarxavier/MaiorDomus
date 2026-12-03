@@ -57,6 +57,30 @@ public class BridgeFrameSerializerTests
         Assert.Equal("""{"type":"bridge_result","id":"c-1","ok":true}""", FrameSerializer.Serialize(new BridgeResultFrame("c-1", true, null)));
     }
 
+    [Fact]
+    public void Send_dropped_and_a_delivery_id_tab_serialize_as_the_contract()
+    {
+        Assert.Equal(
+            """{"type":"bridge_send_dropped","machine":"desk","tabId":"1-1","title":"api","deliveryId":"d-1"}""",
+            FrameSerializer.Serialize(new BridgeSendDroppedFrame("desk", "1-1", "api", "d-1")));
+        Assert.Equal(
+            """{"type":"bridge_send_dropped","machine":"desk","tabId":"1-1","title":"api"}""",
+            FrameSerializer.Serialize(new BridgeSendDroppedFrame("desk", "1-1", "api", null)));
+        Assert.Equal(
+            """{"type":"bridge_tabs","machine":"desk","bridges":1,"tabs":[{"tabId":"1-1","title":"api","focused":false,"remote":true,"claude":{"state":"idle"},"deliveryIds":true}]}""",
+            FrameSerializer.Serialize(new BridgeTabsFrame("desk", 1, [new TerminalTab("1-1", "api", "idle", false, true, null, DeliveryIds: true)])));
+    }
+
+    [Fact]
+    public void Bridge_send_text_reads_its_optional_delivery_id()
+    {
+        var with = Assert.IsType<BridgeCommandFrame>(FrameSerializer.Deserialize("""{"type":"bridge_send_text","id":"c-1","tabId":"1-1","text":"hi","deliveryId":"d-1"}"""));
+        var without = Assert.IsType<BridgeCommandFrame>(FrameSerializer.Deserialize("""{"type":"bridge_send_text","id":"c-1","tabId":"1-1","text":"hi"}"""));
+
+        Assert.Equal("d-1", with.DeliveryId);
+        Assert.Null(without.DeliveryId);
+    }
+
     [Theory]
     [InlineData("""{"type":"bridge_send_text","id":"c-1","tabId":"1-1","text":"hi"}""", nameof(BridgeCommandKind.SendText), "hi", null)]
     [InlineData("""{"type":"bridge_clear","id":"c-1","tabId":"1-1"}""", nameof(BridgeCommandKind.Clear), null, null)]

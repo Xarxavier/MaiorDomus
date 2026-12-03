@@ -26,6 +26,9 @@ public sealed record AgentBridgeTurnFinishedFrame(string TabId, string Title, lo
 
 public sealed record AgentBridgeNeedsYouFrame(string TabId, string Title, string Reason, IReadOnlyList<BridgeOption> Options) : AgentFrame;
 
+/// <summary>The terminal typed text into a tab but skipped its Enter because a prompt opened (<c>bridge_send_dropped</c>).</summary>
+public sealed record AgentBridgeSendDroppedFrame(string TabId, string Title, string? DeliveryId = null) : AgentFrame;
+
 /// <param name="Error">Already reduced to a known code by <see cref="BridgeRules.ErrorCodeOf"/>; null when <paramref name="Ok"/>.</param>
 /// <param name="Path">A clone's folder (<c>result.path</c>), cleaned; also sent with <c>repo_exists</c>.</param>
 /// <param name="TabId">A new tab's id (<c>result.tabId</c>), when valid.</param>
@@ -130,6 +133,10 @@ public static class AgentProtocol
         if (command.Kind == BridgeCommandKind.SendText)
         {
             node["text"] = command.Text;
+            if (command.DeliveryId is not null)
+            {
+                node["deliveryId"] = command.DeliveryId;
+            }
         }
         else if (command.Kind == BridgeCommandKind.Answer)
         {
@@ -175,6 +182,12 @@ public static class AgentProtocol
                 : null,
             "bridge_turn_finished" => ReadTurnFinished(root),
             "bridge_needs_you" => ReadNeedsYou(root),
+            "bridge_send_dropped" => ReadString(root, "tabId") is { } droppedTab && BridgeRules.IsValidTabId(droppedTab)
+                ? new AgentBridgeSendDroppedFrame(
+                    droppedTab,
+                    BridgeRules.Clean(ReadString(root, "title"), BridgeRules.MaxTitleLength),
+                    ReadString(root, "deliveryId") is { } deliveryId && BridgeRules.IsValidTabId(deliveryId) ? deliveryId : null)
+                : null,
             "bridge_result" => ReadResult(root),
             _ => null,
         };
@@ -218,7 +231,8 @@ public static class AgentProtocol
                 ReadBool(tab, "remote"),
                 string.IsNullOrEmpty(reason) ? null : reason,
                 cwd.Length == 0 ? null : cwd,
-                BridgeRules.IsValidProject(project) ? project : null));
+                BridgeRules.IsValidProject(project) ? project : null,
+                ReadBool(tab, "deliveryIds")));
         }
 
         return result;

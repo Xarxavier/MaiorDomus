@@ -27,7 +27,8 @@ Each running terminal window that implements the bridge:
 ## Framing and authentication
 
 - One JSON object per line (UTF-8, `\n`). Maximum line length 1 MiB; longer lines close the connection.
-- The first line from the client must be `{"type":"hello","token":"<token>","client":"maiordomus-agent","protocol":1}`. A wrong token closes the connection without a reply. The server answers `{"type":"hello","app":"<name>","version":"<x.y.z>","protocol":1,"machine":"<host name>"}`.
+- The first line from the client must be `{"type":"hello","token":"<token>","client":"maiordomus-agent","protocol":1}`. A wrong token closes the connection without a reply. The server answers `{"type":"hello","app":"<name>","version":"<x.y.z>","protocol":1,"machine":"<host name>","features":["delivery_id"]}`. `features` is optional and lists the optional behaviors the terminal implements; today only `delivery_id` (see "Delivery ids"). Both sides ignore fields, features and event types they do not know.
+- Terminals must process bridge requests and send events whether or not the window is focused, visible, minimized or repainting: the user is usually away from the computer when Maiordomus drives it.
 - After hello, requests carry an `id` (integer) and get exactly one response with the same `id`: `{"id":7,"ok":true,"result":{...}}` or `{"id":7,"ok":false,"error":"<code>"}`. Events have no `id` and may arrive at any time.
 
 ## Tab model
@@ -44,7 +45,8 @@ Each running terminal window that implements the bridge:
 ```
 
 - `tabId` is stable for the tab's lifetime and matches `[A-Za-z0-9-]{1,64}`.
-- `claude.state`: `none` (no Claude in the tab), `idle`, `working`, `waiting` (Claude needs the user: permission or question; `reason` explains).
+- `claude.state`: `none` (no Claude in the tab), `idle`, `working`, `waiting`.
+- `waiting` means exactly one thing: **a permission or selection prompt is open** in the tab, so typed text would answer it instead of reaching Claude (`reason` says which prompt). Nothing else may set it. In particular Claude Code's idle reminders (the `Notification` hook with `notification_type` `idle_prompt`, "Claude is waiting for your input") mean the tab is `idle`, never `waiting`: reporting them as `waiting` makes every send to an idle tab fail with `busy`.
 - `remote`: whether this tab accepts remote input. Terminals should enable it by default for Claude tabs, show a visible indicator while enabled, and let the user turn it off per tab and per window. Requests that write to a tab with `remote:false` fail with `remote_disabled`.
 
 ## Requests (client → terminal)
@@ -52,7 +54,7 @@ Each running terminal window that implements the bridge:
 | `type` | Fields | Result |
 |---|---|---|
 | `list` | — | `{ "tabs": [Tab] }` |
-| `send_text` | `tabId`, `text` (≤ 16 000 chars, no control characters except `\n`, no line whose first non-blank character is `!`) | `{}` — typed into the tab as a paste followed by Enter, exactly as if the user typed it |
+| `send_text` | `tabId`, `text` (≤ 16 000 chars, no control characters except `\n`, no line whose first non-blank character is `!`), `deliveryId` (optional, `[A-Za-z0-9-]{1,64}`, see "Delivery ids") | `{}` — typed into the tab as a paste followed by Enter, exactly as if the user typed it |
 | `clear` | `tabId` | `{}` — sends `/clear` + Enter to the tab's Claude |
 | `answer` | `tabId`, `choice`: `"1"`–`"9"` or `"escape"` | `{}` — answers the visible permission/selection prompt |
 | `focus` | `tabId` | `{}` — brings the tab to front (optional; may be a no-op) |
@@ -60,6 +62,16 @@ Each running terminal window that implements the bridge:
 | `open_tab` | `cwd` (absolute path of an existing directory), `title` (optional, ≤ 64 chars), `claude` (bool: start Claude Code in the tab), `prompt` (optional, same rules as `send_text` text; only with `claude:true`) | `{ "tabId": "<new tab id>" }` — opens and focuses a new tab in `cwd`; with `claude:true` starts Claude Code there and, only once Claude is confirmed `idle` (never while a dialog such as the workspace-trust question is shown), types `prompt` followed by Enter (the prompt may be a slash command such as `/init` followed by context on the next lines) |
 
 Error codes: `unknown_tab`, `remote_disabled`, `no_claude`, `busy` (a permission or selection prompt is open, or the terminal refuses text while Claude is `working`; terminals should accept `send_text` while `working`, since Claude Code queues typed text for its next turn, and re-check that no prompt opened before pressing the delayed Enter), `invalid`, `not_found` (`open_tab` directory does not exist), `internal`.
+
+### Delivery ids
+
+Additive to protocol 1, for terminals whose hello lists `delivery_id` in `features` (the agent sends `deliveryId` only to them). Such a terminal remembers the delivery ids it handled (at least the last 200, for at least 24 hours) and:
+
+- answers a repeated `send_text` whose id it already typed **and submitted** with `{}` (ok) without typing anything, so the server can retry safely after a `timeout`;
+- treats a repeated id whose Enter it skipped (`send_dropped`, below) as the user asking to submit it after all: when the text is still unchanged in the input box it presses Enter, otherwise it types the text again followed by Enter;
+- handles a `send_text` without `deliveryId` as before.
+
+A terminal without the feature may simply ignore the field: the server then never retries a timed-out send on its own (the text may have been typed) and asks the user instead.
 
 `open_tab` is refused with `remote_disabled` when remote control is off for the whole window. The new tab follows the terminal's default `remote` setting.
 
@@ -69,7 +81,10 @@ Error codes: `unknown_tab`, `remote_disabled`, `no_claude`, `busy` (a permission
 |---|---|---|
 | `tabs` | `tabs`: [Tab] | Any change to the tab list or a tab's `title`, `focused`, `claude`, `remote` (coalesced, at most every 250 ms) |
 | `turn_finished` | `tabId`, `title`, `durationMs`, `text` (last assistant text, ≤ 16 000 chars) | A Claude turn ends (`working` → `idle`), for every tab, focused or not |
-| `needs_you` | `tabId`, `title`, `reason`, `options` (optional list of `{ "choice":"1", "label":"Yes" }`) | Claude starts waiting for the user |
+| `needs_you` | `tabId`, `title`, `reason`, `options` (optional list of `{ "choice":"1", "label":"Yes" }`) | A permission or selection prompt opens (the tab turns `waiting`) |
+| `send_dropped` | `tabId`, `title`, `deliveryId` (when the `send_text` carried one) | Optional. The terminal typed a `send_text` but did not press its delayed Enter because a prompt opened meanwhile (pressing it would have answered the prompt): the text sits unsubmitted in the input box |
+
+Clients ignore events whose `type` they do not know.
 
 ## Agent behavior
 
@@ -79,6 +94,8 @@ Error codes: `unknown_tab`, `remote_disabled`, `no_claude`, `busy` (a permission
 - `last_reply` is asked when the user switches to a tab from chat, to show where its conversation stands; a terminal that does not implement it answers an error (or nothing) and the chat simply shows nothing more.
 - When the user turns Work off (or puts the assistant to sleep) the agent closes every bridge connection and stops scanning the bridges directory until Work is turned back on; terminals need not do anything (they keep their discovery file and accept the agent again later).
 - `turn_finished` already reaches the user's chat; a terminal should not also call `maiordomus-agent notify` for the same turn.
+- It forwards `deliveryIds: true` on each tab whose terminal advertised `delivery_id`, passes the server's `deliveryId` with `send_text` only to such terminals, and forwards `send_dropped` (with its `deliveryId` when valid). Other unknown events are ignored.
+- Chat text for a tab is never lost on the way: the server keeps it in a delivery outbox until the tab takes it (docs/ARCHITECTURE.md, "Terminal delivery outbox"), so a closed or restarting terminal, an offline agent or an open prompt only delays it.
 
 ## Security
 

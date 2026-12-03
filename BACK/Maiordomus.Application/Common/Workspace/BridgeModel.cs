@@ -17,9 +17,11 @@ public enum BridgeTabState
 /// user's machine (cut to <see cref="BridgeRules.MaxPathLength"/>): it is never shown on the dashboard,
 /// only returned to the user's own Claude by the <c>terminal_tabs</c> tool. Null from agents that do not report it.
 /// <see cref="Project"/> is the normalized git remote of that folder (<c>host/path</c>, see <see cref="BridgeRules.IsValidProject"/>):
-/// the same repository open on several machines is one project. Null when unknown.
+/// the same repository open on several machines is one project. Null when unknown. <see cref="DeliveryIds"/> is true when
+/// the tab's terminal types a <c>send_text</c> with a known delivery id at most once, so a timed-out send may be retried.
 /// </summary>
-public sealed record BridgeTab(string TabId, string Title, BridgeTabState State, bool Focused, bool Remote, string? Reason, string? Cwd = null, string? Project = null);
+public sealed record BridgeTab(
+    string TabId, string Title, BridgeTabState State, bool Focused, bool Remote, string? Reason, string? Cwd = null, string? Project = null, bool DeliveryIds = false);
 
 /// <summary>
 /// One of the user's machines as the relay sees it. <see cref="BridgeAvailable"/> is true once the
@@ -65,9 +67,12 @@ public sealed record BridgeCommand(
     string? Choice = null,
     string? Cwd = null,
     string? Title = null,
-    string? Url = null)
+    string? Url = null,
+    string? DeliveryId = null)
 {
-    public static BridgeCommand SendText(string tabId, string text) => new(BridgeCommandKind.SendText, tabId, Text: text);
+    /// <param name="deliveryId">The outbox delivery id, so a terminal that supports it types the text at most once.</param>
+    public static BridgeCommand SendText(string tabId, string text, string? deliveryId = null) =>
+        new(BridgeCommandKind.SendText, tabId, Text: text, DeliveryId: deliveryId);
 
     public static BridgeCommand Clear(string tabId) => new(BridgeCommandKind.Clear, tabId);
 
@@ -136,3 +141,10 @@ public sealed record BridgeNeedsYou(string Machine, string TabId, string Title, 
 
 /// <summary>The terminal (or the agent) refused a command; <see cref="Error"/> is one of <see cref="BridgeRules.ErrorCodes"/>.</summary>
 public sealed record BridgeCommandFailed(string Machine, string TabId, BridgeCommandKind Kind, string Error);
+
+/// <summary>
+/// The terminal typed text into a tab but did not press its delayed Enter, because a prompt opened meanwhile
+/// (bridge event <c>send_dropped</c>): the text sits unsent in Claude's input box. <see cref="DeliveryId"/> names the
+/// outbox delivery when the terminal reported it.
+/// </summary>
+public sealed record BridgeSendDropped(string Machine, string TabId, string Title, string? DeliveryId = null);

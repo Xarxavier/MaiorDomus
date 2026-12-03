@@ -61,7 +61,12 @@ public class TelegramWorkModeTests
             new TelegramLink { UserId = Bob, ChatId = BobChat, LinkedAt = TestClock.DefaultStart });
     }
 
-    private Task Send(string text, long chat = AnaChat) => Handler().HandleAsync(new TelegramIncomingMessage(chat, 5, text, IsPrivateChat: true), Ct);
+    /// <summary>Handles the message, then waits for the delivery outbox to type whatever it accepted.</summary>
+    private async Task Send(string text, long chat = AnaChat)
+    {
+        await Handler().HandleAsync(new TelegramIncomingMessage(chat, 5, text, IsPrivateChat: true), Ct);
+        await _workspace.Outbox.WhenIdleAsync();
+    }
 
     private Task Press(string data, long chat = AnaChat, bool isPrivate = true) =>
         Handler().HandleCallbackAsync(new TelegramIncomingCallback("cb-1", chat, data, isPrivate), Ct);
@@ -157,15 +162,18 @@ public class TelegramWorkModeTests
     }
 
     [Fact]
-    public async Task In_work_mode_an_offline_machine_is_reported_and_nothing_is_queued()
+    public async Task In_work_mode_text_for_a_tab_of_an_offline_pc_is_kept_and_the_user_told_why()
     {
         await LinkAsync();
-        await SelectAsync(WorkspaceMode.Work, "laptop", null);
+        await SelectAsync(WorkspaceMode.Work, "laptop", "40-1");
 
         await Send("hello");
 
-        Assert.Equal("laptop is offline. /home switches back to the assistant.", LastReply);
+        Assert.Empty(_relay.Commands);
         Assert.Empty(_relay.Queued);
+        var notice = Assert.Single(_telegram.WithKeyboard);
+        Assert.StartsWith("📥 laptop is offline (no connection). Queued", notice.Text);
+        Assert.Equal(TerminalDeliveryStatus.Pending, Assert.Single(await _db.AllAsync<TerminalDelivery>()).Status);
     }
 
     [Fact]

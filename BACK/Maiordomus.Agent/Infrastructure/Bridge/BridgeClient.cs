@@ -46,6 +46,9 @@ internal sealed class BridgeClient : IAsyncDisposable
 
     public IReadOnlyList<TerminalTab> Tabs { get; set; } = [];
 
+    /// <summary>The terminal's hello listed <c>delivery_id</c> in <c>features</c>: it never types the same delivery twice.</summary>
+    public bool SupportsDeliveryIds { get; private set; }
+
     /// <summary>Completes when the bridge closes the connection or sends something that breaks the protocol.</summary>
     public Task Completion => _reader;
 
@@ -68,6 +71,8 @@ internal sealed class BridgeClient : IAsyncDisposable
                 throw new IOException("The terminal refused the bridge hello.");
             }
 
+            client.SupportsDeliveryIds = hello["features"] is JsonArray features
+                && features.Any(f => f is JsonValue value && value.TryGetValue<string>(out var name) && name == "delivery_id");
             client._reader = client.ReadLoopAsync();
             var list = await client.RequestAsync(new JsonObject { ["type"] = "list" }, HelloTimeout, ct);
             client.Tabs = list["ok"]?.GetValue<bool>() == true && list["result"]?["tabs"] is JsonArray tabs ? ParseTabs(tabs) : [];

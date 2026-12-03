@@ -26,6 +26,10 @@ public static class TelegramBotTexts
 
     public const string TextTooLongForTerminal = "That message is too long for a terminal (16 000 characters at most).";
 
+    public const string TooManyQueued = "Too many texts are already waiting for your terminals. /queue lists them; cancel some or wait until they go out.";
+
+    public const string DeliveryNotWaiting = "That text is no longer waiting. /queue lists the ones that are.";
+
     public const string ShellModeNotAllowed = "Lines starting with ! run shell commands in the terminal, so they cannot be sent from chat. Rephrase that line or type it at the computer.";
 
     public const string UnknownPc = "I don't know that PC. /pcs lists yours.";
@@ -65,6 +69,7 @@ public static class TelegramBotTexts
         "/workoff - turn Work off on all your PCs (only the assistant runs), /workon - turn it back on\n" +
         "/sleep - put the assistant to sleep (your PCs disconnect), /wake - wake it up\n" +
         "/status - are your agents online?\n" +
+        "/queue - texts waiting for your terminals (offline PC, open prompt...), with buttons to cancel them\n" +
         "/topics_reset - delete the topics the bot made in this chat and start them from zero\n" +
         "/help - this message";
 
@@ -80,6 +85,7 @@ public static class TelegramBotTexts
         "/workoff - turn Work off on all your PCs (only the assistant runs), /workon - turn it back on\n" +
         "/sleep - put the assistant to sleep (your PCs disconnect), /wake - wake it up\n" +
         "/status - are your agents online?\n" +
+        "/queue - texts waiting for your terminals (offline PC, open prompt...), with buttons to cancel them\n" +
         "/topics_reset - delete every topic I made here (with its messages) and start again from 🏠 Asistente\n" +
         "/help - this message";
 

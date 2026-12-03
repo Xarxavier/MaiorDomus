@@ -36,13 +36,21 @@ public enum TelegramCallbackAction
 
     /// <summary>Cancel <c>/topics_reset</c>.</summary>
     CancelResetTopics,
+
+    /// <summary>Cancel a text waiting in the delivery outbox (its id in <see cref="TelegramCallbackData.DeliveryId"/>).</summary>
+    CancelDelivery,
+
+    /// <summary>Send again a text that needs the user (typed but not submitted, or unconfirmed).</summary>
+    ResendDelivery,
 }
 
 /// <param name="MachineKey">Short key of a machine name (<see cref="TelegramCallbacks.Key"/>), never the name itself.</param>
 /// <param name="ActionKey">Key of a pending terminal action (12 lowercase hex characters), resolved among the pressing user's own.</param>
 /// <param name="ProjectKey">Short key of a project key, resolved among the pressing user's own tabs and topics.</param>
+/// <param name="DeliveryId">A delivery of the outbox, resolved among the pressing user's own.</param>
 public sealed record TelegramCallbackData(
-    TelegramCallbackAction Action, string? MachineKey = null, string? TabKey = null, string? Choice = null, string? ActionKey = null, string? ProjectKey = null);
+    TelegramCallbackAction Action, string? MachineKey = null, string? TabKey = null, string? Choice = null, string? ActionKey = null, string? ProjectKey = null,
+    Guid? DeliveryId = null);
 
 /// <summary>
 /// Callback data of the bot's inline buttons. Telegram caps it at 64 bytes and the client can send
@@ -85,6 +93,11 @@ public static class TelegramCallbacks
 
     public static string CancelResetTopics(string resetKey) => $"zn:{resetKey}";
 
+    /// <summary>The delivery buttons carry the delivery id (32 hex characters); it is looked up among the pressing user's own.</summary>
+    public static string CancelDelivery(Guid deliveryId) => $"dx:{deliveryId:N}";
+
+    public static string ResendDelivery(Guid deliveryId) => $"dr:{deliveryId:N}";
+
     /// <summary>Null for anything the bot did not produce.</summary>
     public static TelegramCallbackData? Parse(string? data)
     {
@@ -111,9 +124,13 @@ public static class TelegramCallbacks
             ["s", var k, var m] when IsKey(k) && IsKey(m) => new TelegramCallbackData(TelegramCallbackAction.SwitchMachine, m, ProjectKey: k),
             ["zr", var k] when IsActionKey(k) => new TelegramCallbackData(TelegramCallbackAction.ResetTopics, ActionKey: k),
             ["zn", var k] when IsActionKey(k) => new TelegramCallbackData(TelegramCallbackAction.CancelResetTopics, ActionKey: k),
+            ["dx", var d] when IsDeliveryKey(d) => new TelegramCallbackData(TelegramCallbackAction.CancelDelivery, DeliveryId: Guid.ParseExact(d, "N")),
+            ["dr", var d] when IsDeliveryKey(d) => new TelegramCallbackData(TelegramCallbackAction.ResendDelivery, DeliveryId: Guid.ParseExact(d, "N")),
             _ => null,
         };
     }
+
+    private static bool IsDeliveryKey(string value) => value.Length == 32 && value.All(char.IsAsciiHexDigitLower);
 
     private static bool IsKey(string value) => value.Length == KeyLength && value.All(char.IsAsciiHexDigitLower);
 

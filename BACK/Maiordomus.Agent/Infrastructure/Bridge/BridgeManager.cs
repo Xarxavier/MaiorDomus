@@ -92,7 +92,9 @@ internal sealed class BridgeManager(
 
     /// <summary>Tabs of every terminal, in pid order; the caller holds the lock.</summary>
     private List<TerminalTab> MergedTabs() =>
-        [.. _clients.Values.OrderBy(c => c.Endpoint.Pid).SelectMany(c => c.Tabs).DistinctBy(t => t.TabId).Take(BridgeRules.MaxTabs)];
+        [.. _clients.Values.OrderBy(c => c.Endpoint.Pid)
+            .SelectMany(c => c.Tabs.Select(t => c.SupportsDeliveryIds ? t with { DeliveryIds = true } : t))
+            .DistinctBy(t => t.TabId).Take(BridgeRules.MaxTabs)];
 
     public Task SetEnabledAsync(bool enabled, CancellationToken ct) => enabled ? StartAsync() : StopAsync();
 
@@ -358,6 +360,11 @@ internal sealed class BridgeManager(
             case BridgeCommandKind.SendText:
                 request["type"] = "send_text";
                 request["text"] = command.Text;
+                if (owner.SupportsDeliveryIds && BridgeRules.IsValidDeliveryId(command.DeliveryId))
+                {
+                    request["deliveryId"] = command.DeliveryId;
+                }
+
                 break;
             case BridgeCommandKind.Clear:
                 request["type"] = "clear";
@@ -539,6 +546,11 @@ internal sealed class BridgeManager(
                 title,
                 BridgeRules.Clean(BridgeClient.Str(message, "reason"), BridgeRules.MaxReasonLength),
                 ReadOptions(message["options"] as JsonArray)),
+            "send_dropped" => new BridgeSendDroppedFrame(
+                machine,
+                tabId,
+                title,
+                BridgeClient.Str(message, "deliveryId") is { } deliveryId && BridgeRules.IsValidDeliveryId(deliveryId) ? deliveryId : null),
             _ => null,
         };
         if (frame is not null)

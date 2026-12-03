@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using Maiordomus.Application.Common.Abstractions;
+using Maiordomus.Application.Common.Entities;
 using Maiordomus.Application.Common.Workspace;
 using Maiordomus.Application.Exceptions;
 using Maiordomus.Application.Features.Workspace.GetSelection;
@@ -29,7 +30,8 @@ public sealed class TerminalActions(
     IUserNotifier notifier,
     IServiceScopeFactory scopes,
     TimeProvider time,
-    ILogger<TerminalActions> logger)
+    ILogger<TerminalActions> logger,
+    TerminalOutbox outbox)
 {
     public static readonly TimeSpan ConfirmationWindow = TimeSpan.FromMinutes(10);
 
@@ -243,7 +245,7 @@ public sealed class TerminalActions(
 
     private async Task ExecuteAsync(PendingTerminalAction action)
     {
-        string text;
+        string? text;
         try
         {
             text = action.Kind switch
@@ -257,6 +259,12 @@ public sealed class TerminalActions(
         {
             logger.LogWarning(ex, "Terminal action {Kind} of user {UserId} failed.", action.Kind, action.UserId);
             text = "❌ That did not work: something went wrong on the server.";
+        }
+
+        if (text is null)
+        {
+            // The delivery outbox already told the user why the text waits.
+            return;
         }
 
         try
@@ -292,12 +300,23 @@ public sealed class TerminalActions(
             : $"❌ Could not open a tab in {path} on {action.Machine}: {Reason(action.Machine, result)}.";
     }
 
-    private async Task<string> SendAsync(PendingTerminalAction action)
+    /// <summary>
+    /// Goes through the delivery outbox like chat text: typed in now when possible, else kept until the tab can take it
+    /// (the outbox tells the user why; null then).
+    /// </summary>
+    private async Task<string?> SendAsync(PendingTerminalAction action)
     {
-        var result = await relay.RequestAsync(action.UserId, action.Machine, BridgeCommand.SendText(action.TabId!, action.Text!), TerminalTimeout, CancellationToken.None);
-        return result.Ok
-            ? $"✅ Typed into {action.TabTitle} on {action.Machine}."
-            : $"❌ Could not type into {action.TabTitle} on {action.Machine}: {Reason(action.Machine, result)}.";
+        var project = relay.GetMachines(action.UserId).FirstOrDefault(m => m.Name == action.Machine)?.Tabs.FirstOrDefault(t => t.TabId == action.TabId) is { } tab
+            ? WorkspaceProjects.KeyOf(action.Machine, tab)
+            : null;
+        var delivery = await outbox.SendNowAsync(action.UserId, action.Machine, action.TabId!, project, action.Text!, CancellationToken.None);
+        return delivery?.Status switch
+        {
+            null => $"❌ Could not type into {action.TabTitle} on {action.Machine}: too many texts are already waiting for your terminals (/queue lists them).",
+            TerminalDeliveryStatus.Delivered => $"✅ Typed into {action.TabTitle} on {action.Machine}.",
+            TerminalDeliveryStatus.Failed => $"❌ Could not type into {action.TabTitle} on {action.Machine}: the request is not valid.",
+            _ => null,
+        };
     }
 
     /// <summary>

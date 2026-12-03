@@ -68,8 +68,12 @@ public class TelegramTopicModeTests
 
     private Task LinkAsync() => _db.AddAsync(new TelegramLink { UserId = Ana, ChatId = AnaChat, LinkedAt = TestClock.DefaultStart });
 
-    private Task Send(string text, int? thread = null, int messageId = 5) =>
-        Handler().HandleAsync(new TelegramIncomingMessage(AnaChat, messageId, text, IsPrivateChat: true, thread), Ct);
+    /// <summary>Handles the message, then waits for the delivery outbox to type whatever it accepted.</summary>
+    private async Task Send(string text, int? thread = null, int messageId = 5)
+    {
+        await Handler().HandleAsync(new TelegramIncomingMessage(AnaChat, messageId, text, IsPrivateChat: true, thread), Ct);
+        await _workspace.Outbox.WhenIdleAsync();
+    }
 
     private Task Press(string data, int? thread = null) =>
         Handler().HandleCallbackAsync(new TelegramIncomingCallback("cb-1", AnaChat, data, IsPrivateChat: true, thread), Ct);
@@ -223,7 +227,7 @@ public class TelegramTopicModeTests
     }
 
     [Fact]
-    public async Task A_closed_tab_keeps_its_topic_and_says_the_project_is_not_open()
+    public async Task A_closed_tab_keeps_its_topic_and_its_text_waits_for_the_tab_in_that_topic()
     {
         await LinkAsync();
         var thread = await OpenRepoAsync();
@@ -232,8 +236,17 @@ public class TelegramTopicModeTests
         await Send("hello", thread);
 
         Assert.Empty(TypedInto("desk"));
-        Assert.Equal((thread, TelegramBotTexts.ProjectNotOpen("repo")), (_telegram.InTopics[^1].ThreadId, _telegram.InTopics[^1].Text));
+        Assert.Equal(thread, _telegram.InTopics[^1].ThreadId);
+        Assert.StartsWith("📥 12-1 on desk is not open any more. Queued", _telegram.InTopics[^1].Text);
         Assert.Single(await _db.AllAsync<TelegramTopic>(), t => t.Key == Repo);
+        var delivery = Assert.Single(await _db.AllAsync<TerminalDelivery>());
+        Assert.Equal((TerminalDeliveryStatus.Pending, Repo), (delivery.Status, delivery.ProjectKey));
+
+        _relay.Machines[Ana] = [Desk];
+        await _workspace.MachinesChangedAsync(Ana, Ct);
+        await _workspace.Outbox.WhenIdleAsync();
+
+        Assert.Equal([BridgeCommand.SendText("12-1", "hello")], TypedInto("desk"));
     }
 
     [Fact]

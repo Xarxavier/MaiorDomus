@@ -36,6 +36,8 @@ public static class ServiceExtensions
         services.AddSingleton<TelegramBackgroundWork>();
         services.AddSingleton<TelegramWorkspace>();
         services.AddSingleton<IWorkspaceEvents>(sp => sp.GetRequiredService<TelegramWorkspace>());
+        services.AddSingleton<ITerminalDeliveryNotices>(sp => sp.GetRequiredService<TelegramWorkspace>());
+        services.AddHostedService<TerminalOutboxSweepService>();
         services.AddSingleton<ITerminalConfirmations, TelegramTerminalConfirmations>();
         services.AddScoped<TelegramUpdateHandler>();
         services.AddHostedService<TelegramPollingService>();

@@ -282,6 +282,12 @@ public static class TelegramDashboard
         return new TelegramKeyboard(rows);
     }
 
+    /// <summary>A terminal typed text but skipped its Enter because a prompt opened, for text the outbox no longer tracks.</summary>
+    public static string SendDropped(BridgeSendDropped dropped, BridgeNeedsYou? prompt) =>
+        $"⚠️ {dropped.Machine} · {TitleOr(dropped.Title, dropped.TabId)}: your text was typed but not sent, because a prompt opened before Enter." +
+        (prompt is null || string.IsNullOrWhiteSpace(prompt.Reason) ? string.Empty : $"\nPrompt: {prompt.Reason}") +
+        "\nAnswer the prompt, then press Enter at the computer or send the text again.";
+
     public static TelegramKeyboard GoToKeyboard(string machine, string tabId) =>
         new([[new TelegramButton(GoToButton, TelegramCallbacks.GoTo(machine, tabId))]]);
 

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using Maiordomus.Application.Common.Abstractions;
 using Maiordomus.Application.Common.Entities;
 using Maiordomus.Application.Common.Workspace;
@@ -7,6 +8,7 @@ using Maiordomus.Application.Features.Conversations.GetLastReply;
 using Maiordomus.Application.Features.Telegram.GetTelegramChat;
 using Maiordomus.Application.Features.Telegram.GetTelegramTopics;
 using Maiordomus.Application.Features.Telegram.SetDashboardMessage;
+using Maiordomus.Application.Features.Terminal;
 using Maiordomus.Application.Features.Workspace;
 using Maiordomus.Application.Features.Workspace.GetSelection;
 using Maiordomus.Application.Features.Workspace.SaveSelection;
@@ -14,6 +16,7 @@ using Maiordomus.Application.Features.Workspace.SetAsleep;
 using Maiordomus.Application.Features.Workspace.SetWorkEnabled;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Maiordomus.Infrastructure.Telegram;
 
@@ -23,6 +26,8 @@ namespace Maiordomus.Infrastructure.Telegram;
 /// A singleton, because the dashboard edits are rate-limited per user across all updates; it opens a
 /// scope for every database access. Every machine and tab is looked up in the user's own list from
 /// <see cref="IAgentRelay.GetMachines"/>, so nothing from chat can reach another user's machine.
+/// Text for a tab always goes through the delivery outbox (<see cref="TerminalOutbox"/>): it is stored first and typed
+/// in when the tab can take it, and this class shows the user where each waiting text stands (<see cref="ITerminalDeliveryNotices"/>).
 /// </summary>
 public sealed class TelegramWorkspace(
     ITelegramApi telegram,
@@ -31,7 +36,8 @@ public sealed class TelegramWorkspace(
     TimeProvider time,
     ILogger<TelegramWorkspace> logger,
     TelegramBackgroundWork? background = null,
-    TelegramTopics? topics = null) : IWorkspaceEvents
+    TelegramTopics? topics = null,
+    TerminalOutbox? outbox = null) : IWorkspaceEvents, ITerminalDeliveryNotices
 {
     /// <summary>Telegram allows about one edit per second per chat; faster changes are folded into the next edit.</summary>
     public static readonly TimeSpan MinEditInterval = TimeSpan.FromSeconds(1);
@@ -44,6 +50,14 @@ public sealed class TelegramWorkspace(
 
     /// <summary>Per user, the project last opened from the dashboard: the dashboard links to its topic.</summary>
     private readonly ConcurrentDictionary<Guid, TopicLink> _opened = new();
+
+    /// <summary>The prompt each waiting tab last reported (<c>needs_you</c>), so a busy text can show its answer buttons.</summary>
+    private readonly ConcurrentDictionary<(Guid UserId, string Machine, string TabId), BridgeNeedsYou> _prompts = new();
+
+    private TerminalOutbox? _outbox = outbox;
+
+    /// <summary>The delivery outbox: the container's, or (when built by hand, in tests) one of its own that reports here.</summary>
+    public TerminalOutbox Outbox => _outbox ??= new TerminalOutbox(relay, scopes, time, NullLogger<TerminalOutbox>.Instance) { Notices = this };
 
     /// <summary>True when the bot runs in topic mode (<see cref="TelegramTopics"/>): one topic for the assistant and one per project.</summary>
     public async Task<bool> TopicModeAsync(CancellationToken ct) => topics is not null && await topics.EnabledAsync(ct);
@@ -159,29 +173,141 @@ public sealed class TelegramWorkspace(
         return TelegramBotTexts.AssistantMode;
     }
 
-    /// <summary>Types chat text into the selected tab. Returns what to tell the user, or null when it went out.</summary>
+    /// <summary>
+    /// Hands chat text for the selected tab to the delivery outbox, which types it in now or as soon as it can (an offline
+    /// PC, a closed terminal or an open prompt only delay it; the user is told why). Returns what to tell the user right
+    /// away, or null when it was accepted.
+    /// </summary>
     public async Task<string?> SendTextAsync(Guid userId, string text, CancellationToken ct)
     {
-        var view = await ViewAsync(userId, ct);
-        if (Target(view) is { } problem)
+        var selection = await SelectionAsync(userId, ct);
+        var view = WorkspaceView.Resolve(selection, relay.GetMachines(userId));
+        // The selected tab counts even while its PC is offline or its terminal closed: the text waits for it.
+        var tabId = view.Tab?.TabId ?? (view.Machine?.Name == selection.Machine ? selection.TabId : null);
+        var problem = view switch
+        {
+            { WorkEnabled: false } => TelegramBotTexts.WorkIsOff,
+            { Machine: null } => TelegramBotTexts.WorkUnavailable,
+            _ when tabId is null => TelegramBotTexts.PickTab,
+            _ => null,
+        };
+        if (problem is not null)
         {
             return problem;
         }
 
+        var project = view.Tab is { } tab ? WorkspaceProjects.KeyOf(view.Machine!.Name, tab) : null;
+        return await EnqueueAsync(userId, view.Machine!.Name, tabId!, project, text, ct);
+    }
+
+    /// <summary>Checks and normalizes chat text, then stores it in the outbox. Null when accepted, else why not.</summary>
+    private async Task<string?> EnqueueAsync(Guid userId, string machine, string tabId, string? project, string text, CancellationToken ct)
+    {
         var normalized = BridgeRules.NormalizeText(text);
         if (BridgeRules.HasShellModeLine(normalized))
         {
             return TelegramBotTexts.ShellModeNotAllowed;
         }
 
-        var outcome = await relay.SendBridgeCommandAsync(userId, view.Machine!.Name, BridgeCommand.SendText(view.Tab!.TabId, normalized), ct);
-        return outcome switch
+        if (!BridgeRules.IsValidText(normalized))
         {
-            BridgeCommandOutcome.Sent => null,
-            BridgeCommandOutcome.Invalid => TelegramBotTexts.TextTooLongForTerminal,
-            _ => Unreachable(view.Machine.Name, outcome),
-        };
+            return TelegramBotTexts.TextTooLongForTerminal;
+        }
+
+        return await Outbox.EnqueueAsync(userId, machine, tabId, project, normalized, ct) is null ? TelegramBotTexts.TooManyQueued : null;
     }
+
+    /// <summary><c>/queue</c>: the user's texts still waiting for their terminals, with a cancel button each.</summary>
+    public async Task<(string Text, TelegramKeyboard? Keyboard)> QueueAsync(Guid userId, CancellationToken ct)
+    {
+        var waiting = await Outbox.ListAsync(userId, TelegramDeliveryTexts.MaxListed + 1, ct);
+        var machines = relay.GetMachines(userId);
+        return TelegramDeliveryTexts.List(waiting, d => TabTitle(machines, d.Machine, d.TabId));
+    }
+
+    public async Task<string> CancelDeliveryAsync(Guid userId, Guid deliveryId, CancellationToken ct) =>
+        await Outbox.CancelAsync(userId, deliveryId, ct) ? "Cancelled: it will not be sent." : TelegramBotTexts.DeliveryNotWaiting;
+
+    public async Task<string> ResendDeliveryAsync(Guid userId, Guid deliveryId, CancellationToken ct) =>
+        await Outbox.ResendAsync(userId, deliveryId, ct) ? "Sending it again." : TelegramBotTexts.DeliveryNotWaiting;
+
+    public async Task<string?> ShowAsync(TerminalDelivery delivery, TerminalDeliveryNotice notice, CancellationToken ct)
+    {
+        if (await ChatAsync(delivery.UserId, ct) is not { } chatId)
+        {
+            return null;
+        }
+
+        var machines = relay.GetMachines(delivery.UserId);
+        var prompt = KnownPrompt(delivery.UserId, machines, delivery.Machine, delivery.TabId);
+        var text = TelegramDeliveryTexts.Text(delivery, notice, TabTitle(machines, delivery.Machine, delivery.TabId), prompt);
+        var keyboard = TelegramDeliveryTexts.Keyboard(delivery, notice, prompt);
+        if (NoticeMessage(delivery.NoticeRef) is (var noticeChat, var messageId) && noticeChat == chatId
+            && await telegram.EditMessageAsync(chatId, messageId, text, keyboard, ct) != TelegramEditResult.Gone)
+        {
+            return delivery.NoticeRef;
+        }
+
+        var posted = await TopicModeAsync(ct)
+            ? await SendToDeliveryTopicAsync(delivery, chatId, machines, text, keyboard, ct)
+            : await telegram.SendMessageAsync(chatId, text, keyboard, ct);
+        return string.Create(CultureInfo.InvariantCulture, $"{chatId}:{posted}");
+    }
+
+    async Task ITerminalDeliveryNotices.SendDroppedAsync(Guid userId, BridgeSendDropped dropped, CancellationToken ct)
+    {
+        if (await ChatAsync(userId, ct) is not { } chatId)
+        {
+            return;
+        }
+
+        var prompt = KnownPrompt(userId, relay.GetMachines(userId), dropped.Machine, dropped.TabId);
+        var text = TelegramDashboard.SendDropped(dropped, prompt);
+        var keyboard = prompt is null ? TelegramKeyboard.Empty : TelegramDashboard.NeedsYouKeyboard(prompt, selected: true);
+        if (await TopicModeAsync(ct))
+        {
+            await SendToTabTopicAsync(userId, chatId, dropped.Machine, dropped.TabId, text, keyboard, ct);
+            return;
+        }
+
+        await telegram.SendMessageAsync(chatId, text, keyboard, ct);
+    }
+
+    /// <summary>Topic mode: a delivery's message goes to its tab's project topic, which outlives the tab, else to the assistant's.</summary>
+    private async Task<int> SendToDeliveryTopicAsync(
+        TerminalDelivery delivery, long chatId, IReadOnlyList<MachinePresence> machines, string text, TelegramKeyboard keyboard, CancellationToken ct)
+    {
+        var tabOpen = machines.Any(m => m.Name == delivery.Machine && m.Tabs.Any(t => t.TabId == delivery.TabId));
+        if (!tabOpen && delivery.ProjectKey is { } key && await topics!.FindAsync(delivery.UserId, chatId, key, ct) is { } topic)
+        {
+            return await topics.SendAsync(delivery.UserId, chatId, topic.Key, topic.Title, text, keyboard, ct);
+        }
+
+        return await SendToTabTopicAsync(delivery.UserId, chatId, delivery.Machine, delivery.TabId, text, keyboard, ct);
+    }
+
+    /// <summary>The prompt open in the tab: as its <c>needs_you</c> reported it, else the reason its tab list shows.</summary>
+    private BridgeNeedsYou? KnownPrompt(Guid userId, IReadOnlyList<MachinePresence> machines, string machine, string tabId)
+    {
+        var tab = machines.FirstOrDefault(m => m.Name == machine)?.Tabs.FirstOrDefault(t => t.TabId == tabId);
+        if (_prompts.TryGetValue((userId, machine, tabId), out var prompt) && tab is not { State: not BridgeTabState.Waiting })
+        {
+            return prompt;
+        }
+
+        return tab is { State: BridgeTabState.Waiting } ? new BridgeNeedsYou(machine, tabId, tab.Title, tab.Reason ?? string.Empty, []) : null;
+    }
+
+    private static string TabTitle(IReadOnlyList<MachinePresence> machines, string machine, string tabId) =>
+        machines.FirstOrDefault(m => m.Name == machine)?.Tabs.FirstOrDefault(t => t.TabId == tabId) is { } tab ? TelegramDashboard.TitleOf(tab) : tabId;
+
+    /// <summary>The chat and message of a notice reference (<c>chat:message</c>), or null.</summary>
+    private static (long ChatId, int MessageId)? NoticeMessage(string? reference) =>
+        reference?.Split(':') is [var chat, var message]
+        && long.TryParse(chat, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var chatId)
+        && int.TryParse(message, NumberStyles.None, CultureInfo.InvariantCulture, out var messageId)
+            ? (chatId, messageId)
+            : null;
 
     public async Task<string> ClearTabAsync(Guid userId, CancellationToken ct)
     {
@@ -297,13 +423,41 @@ public sealed class TelegramWorkspace(
 
     public Task MachinesChangedAsync(Guid userId, CancellationToken ct)
     {
+        // A prompt is known only while its tab still waits.
+        var machines = relay.GetMachines(userId);
+        foreach (var key in _prompts.Keys.Where(k => k.UserId == userId).ToList())
+        {
+            if (machines.FirstOrDefault(m => m.Name == key.Machine)?.Tabs.FirstOrDefault(t => t.TabId == key.TabId) is not { State: BridgeTabState.Waiting })
+            {
+                _prompts.TryRemove(key, out _);
+            }
+        }
+
         // Never await Telegram on the agent's receive loop.
         _ = RefreshAsync(userId);
+        return Outbox.MachinesChangedAsync(userId);
+    }
+
+    /// <summary>The text was typed but its Enter skipped: the outbox marks it as needing the user (in the background).</summary>
+    public Task SendDroppedAsync(Guid userId, BridgeSendDropped dropped, CancellationToken ct)
+    {
+        _background.Run(async () =>
+        {
+            try
+            {
+                await Outbox.SendDroppedAsync(userId, dropped, CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Handling send_dropped for user {UserId} failed.", userId);
+            }
+        });
         return Task.CompletedTask;
     }
 
     public async Task TurnFinishedAsync(Guid userId, BridgeTurnFinished turn, CancellationToken ct)
     {
+        await Outbox.TurnFinishedAsync(userId, turn.Machine, turn.TabId);
         if (await ChatAsync(userId, ct) is not { } chatId)
         {
             return;
@@ -333,6 +487,7 @@ public sealed class TelegramWorkspace(
 
     public async Task NeedsYouAsync(Guid userId, BridgeNeedsYou request, CancellationToken ct)
     {
+        _prompts[(userId, request.Machine, request.TabId)] = request;
         if (await ChatAsync(userId, ct) is not { } chatId)
         {
             return;
@@ -446,18 +601,18 @@ public sealed class TelegramWorkspace(
         }
 
         var (target, problem) = await ProjectTargetAsync(userId, chatId, topic, ct);
-        if (target is null)
+        if (target is not null)
         {
-            return problem;
+            return (await EnqueueAsync(userId, target.Machine.Name, target.Tab.TabId, topic.Key, text, ct), null);
         }
 
-        var outcome = await relay.SendBridgeCommandAsync(userId, target.Machine.Name, BridgeCommand.SendText(target.Tab.TabId, normalized), ct);
-        return outcome switch
+        // Open on no online PC right now: the text still waits for the PC and tab last used for the project.
+        if (problem.Text == TelegramBotTexts.ProjectNotOpen(topic.Title) && topic is { Machine: { } machine, TabId: { } tabId })
         {
-            BridgeCommandOutcome.Sent => (null, null),
-            BridgeCommandOutcome.Invalid => (TelegramBotTexts.TextTooLongForTerminal, null),
-            _ => (Unreachable(target.Machine.Name, outcome), null),
-        };
+            return (await EnqueueAsync(userId, machine, tabId, topic.Key, text, ct), null);
+        }
+
+        return problem;
     }
 
     /// <summary>Topic mode: <c>/clear</c> in a project's topic clears its tab's Claude conversation.</summary>
@@ -550,16 +705,15 @@ public sealed class TelegramWorkspace(
     /// Topic mode: a terminal event goes to the topic of its tab's project, created when needed; when the tab is
     /// already gone (or the event names none) it goes to the assistant's topic.
     /// </summary>
-    private async Task SendToTabTopicAsync(Guid userId, long chatId, string machine, string tabId, string text, TelegramKeyboard? keyboard, CancellationToken ct)
+    private async Task<int> SendToTabTopicAsync(Guid userId, long chatId, string machine, string tabId, string text, TelegramKeyboard? keyboard, CancellationToken ct)
     {
         var tab = relay.GetMachines(userId).FirstOrDefault(m => m.Name == machine)?.Tabs.FirstOrDefault(t => t.TabId == tabId);
         if (tab is null)
         {
-            await topics!.SendToAssistantAsync(userId, chatId, text, keyboard, ct);
-            return;
+            return await topics!.SendToAssistantAsync(userId, chatId, text, keyboard, ct);
         }
 
-        await topics!.SendAsync(userId, chatId, WorkspaceProjects.KeyOf(machine, tab), WorkspaceProjects.TitleOf(tab), text, keyboard, ct);
+        return await topics!.SendAsync(userId, chatId, WorkspaceProjects.KeyOf(machine, tab), WorkspaceProjects.TitleOf(tab), text, keyboard, ct);
     }
 
     private async Task<(string Text, TelegramKeyboard Keyboard)> RenderAsync(Guid userId, CancellationToken ct)

@@ -72,7 +72,8 @@ public class TelegramUpdateHandlerTests
     {
         var scopes = Scopes(db, clock);
         var notifier = new TelegramUserNotifier(scopes, new TelegramChatChannel(telegram, NullLogger<TelegramChatChannel>.Instance));
-        return new TerminalActions(relay, new TelegramTerminalConfirmations(telegram, scopes), notifier, scopes, clock, NullLogger<TerminalActions>.Instance);
+        return new TerminalActions(relay, new TelegramTerminalConfirmations(telegram, scopes), notifier, scopes, clock, NullLogger<TerminalActions>.Instance,
+            new TerminalOutbox(relay, scopes, clock, NullLogger<TerminalOutbox>.Instance));
     }
 
     private Task Send(long chat, int messageId, string? text, string? publicBaseUrl = "https://maiordomus.example.com") =>
@@ -513,6 +514,15 @@ public class TelegramUpdateHandlerTests
             lock (Requests)
             {
                 Requests.Add((userId, machine, command, timeout));
+            }
+
+            if (command.Kind == BridgeCommandKind.SendText)
+            {
+                // Typed text (through the delivery outbox) also shows where tests look for terminal commands, without its delivery id.
+                lock (Commands)
+                {
+                    Commands.Add((userId, machine, command with { DeliveryId = null }));
+                }
             }
 
             var known = GetMachines(userId).FirstOrDefault(m => m.Name == machine);

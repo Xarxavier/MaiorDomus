@@ -18,4 +18,7 @@ public interface IWorkspaceEvents
     Task NeedsYouAsync(Guid userId, BridgeNeedsYou request, CancellationToken ct);
 
     Task CommandFailedAsync(Guid userId, BridgeCommandFailed failure, CancellationToken ct);
+
+    /// <summary>A terminal typed text but skipped its Enter because a prompt opened (<c>send_dropped</c>).</summary>
+    Task SendDroppedAsync(Guid userId, BridgeSendDropped dropped, CancellationToken ct);
 }

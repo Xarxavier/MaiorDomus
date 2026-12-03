@@ -27,6 +27,7 @@ public sealed class TelegramCommandMenuService(ITelegramApi telegram, ILogger<Te
         new("sleep", "Put the assistant to sleep"),
         new("wake", "Wake the assistant up"),
         new("status", "Are your agents online?"),
+        new("queue", "Texts waiting for your terminals"),
         new("topics_reset", "Delete the bot's topics and start them from zero"),
         new("help", "What the bot can do"),
     ];

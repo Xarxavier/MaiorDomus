@@ -210,7 +210,7 @@ public sealed class AgentHub(
                 await HandleErrorAsync(userId, error, ct);
                 await PumpAsync(userId, ct);
                 break;
-            case AgentBridgeTabsFrame or AgentBridgeTurnFinishedFrame or AgentBridgeNeedsYouFrame when !IsWorkOn(userId):
+            case AgentBridgeTabsFrame or AgentBridgeTurnFinishedFrame or AgentBridgeNeedsYouFrame or AgentBridgeSendDroppedFrame when !IsWorkOn(userId):
                 // Work is off: whatever a terminal still reports (sent before the agent stopped it) is dropped.
                 break;
             case AgentBridgeTabsFrame tabs:
@@ -222,6 +222,9 @@ public sealed class AgentHub(
                 break;
             case AgentBridgeNeedsYouFrame needs:
                 await RaiseAsync(e => e.NeedsYouAsync(userId, new BridgeNeedsYou(connection.Machine, needs.TabId, needs.Title, needs.Reason, needs.Options), ct));
+                break;
+            case AgentBridgeSendDroppedFrame dropped:
+                await RaiseAsync(e => e.SendDroppedAsync(userId, new BridgeSendDropped(connection.Machine, dropped.TabId, dropped.Title, dropped.DeliveryId), ct));
                 break;
             case AgentBridgeResultFrame result:
                 await HandleBridgeResultAsync(userId, connection, result, ct);

@@ -124,6 +124,57 @@ public sealed class BridgeManagerTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Send_dropped_is_relayed_with_its_delivery_id_and_unknown_events_are_ignored()
+    {
+        var bridge = Bridge(FakeBridgeServer.Tab("1-1"));
+        bridge.WriteDiscoveryFile(_dir, AlivePid);
+        await _manager.AttachAsync(_server, Ct);
+        await _manager.ScanAsync(Ct);
+
+        await bridge.PushAsync(new { type = "something_new", tabId = "1-1", title = "api" });
+        await bridge.PushAsync(new { type = "send_dropped", tabId = "1-1", title = "api", deliveryId = "bad id!" });
+        await bridge.PushAsync(new { type = "send_dropped", tabId = "1-1", title = "api", deliveryId = "0190a1b2-0000-7000-8000-000000000001" });
+
+        var dropped = await WaitForSentAsync<BridgeSendDroppedFrame>(f => f.DeliveryId is not null);
+        Assert.Equal(new BridgeSendDroppedFrame("desk", "1-1", "api", "0190a1b2-0000-7000-8000-000000000001"), dropped);
+        Assert.Contains(new BridgeSendDroppedFrame("desk", "1-1", "api", null), _server.Sent);
+        Assert.Equal(2, _server.Sent.OfType<BridgeSendDroppedFrame>().Count());
+    }
+
+    [Fact]
+    public async Task A_terminal_with_delivery_ids_gets_the_id_and_its_tabs_say_so()
+    {
+        var bridge = Bridge(FakeBridgeServer.Tab("1-1"));
+        bridge.Features = ["delivery_id"];
+        bridge.WriteDiscoveryFile(_dir, AlivePid);
+        await _manager.AttachAsync(_server, Ct);
+        await _manager.ScanAsync(Ct);
+
+        var tabs = await WaitForSentAsync<BridgeTabsFrame>(f => f.Tabs.Count > 0);
+        await _manager.HandleAsync(new BridgeCommandFrame("c-1", BridgeCommandKind.SendText, "1-1", "run tests", null, DeliveryId: "d-1"), _server, Ct);
+
+        Assert.True(Assert.Single(tabs.Tabs).DeliveryIds);
+        var sent = Assert.Single(bridge.Requests, r => r.GetProperty("type").GetString() == "send_text");
+        Assert.Equal("d-1", sent.GetProperty("deliveryId").GetString());
+    }
+
+    [Fact]
+    public async Task A_terminal_without_delivery_ids_never_gets_one()
+    {
+        var bridge = Bridge(FakeBridgeServer.Tab("1-1"));
+        bridge.WriteDiscoveryFile(_dir, AlivePid);
+        await _manager.AttachAsync(_server, Ct);
+        await _manager.ScanAsync(Ct);
+
+        var tabs = await WaitForSentAsync<BridgeTabsFrame>(f => f.Tabs.Count > 0);
+        await _manager.HandleAsync(new BridgeCommandFrame("c-1", BridgeCommandKind.SendText, "1-1", "run tests", null, DeliveryId: "d-1"), _server, Ct);
+
+        Assert.False(Assert.Single(tabs.Tabs).DeliveryIds);
+        var sent = Assert.Single(bridge.Requests, r => r.GetProperty("type").GetString() == "send_text");
+        Assert.False(sent.TryGetProperty("deliveryId", out _));
+    }
+
+    [Fact]
     public async Task A_command_goes_to_the_bridge_that_owns_the_tab_and_its_result_goes_back()
     {
         var first = Bridge(FakeBridgeServer.Tab("1-1"));

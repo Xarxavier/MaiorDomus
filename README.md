@@ -12,7 +12,7 @@ Open-source personal assistant that lets you drive **your own** Claude Code from
 Two chat modes, switched with `/work` and `/home` or the buttons of the live dashboard (`/panel`):
 
 - **Assistant** (default) — finances, notes, reminders and memory through a restricted Claude.
-- **Work** — with a terminal that implements the [terminal bridge](docs/TERMINAL-BRIDGE.md), drive its Claude tabs from Telegram: pick a PC and a tab, type into it, `/clear` it, answer its permission prompts with buttons, and get its answer when a turn finishes. Users without such a terminal only see Assistant mode.
+- **Work** — with a terminal that implements the [terminal bridge](docs/TERMINAL-BRIDGE.md), drive its Claude tabs from Telegram: pick a PC and a tab, type into it, `/clear` it, answer its permission prompts with buttons, and get its answer when a turn finishes. Text for a tab is never lost: when the PC is offline, the terminal is closed or a prompt is open it waits in a delivery outbox, the bot says why, and it is typed in as soon as the tab can take it (`/queue` lists what waits). Users without such a terminal only see Assistant mode.
 
 `/workoff` turns Work off on all your PCs (their agents stop every terminal connection and only the assistant answers) until `/workon`; `/sleep` puts the assistant to sleep too (your PCs disconnect and only check every 30 seconds whether to wake up; messages are not kept) until `/wake`.
 

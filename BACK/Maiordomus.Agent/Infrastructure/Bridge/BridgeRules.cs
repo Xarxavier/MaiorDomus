@@ -43,6 +43,9 @@ internal static class BridgeRules
     public static bool IsValidTabId(string? tabId) =>
         tabId is { Length: > 0 and <= 64 } && !tabId.AsSpan().ContainsAnyExcept(TabIdChars);
 
+    /// <summary>A server delivery id (a GUID in practice): same characters and length as a tab id.</summary>
+    public static bool IsValidDeliveryId(string? deliveryId) => IsValidTabId(deliveryId);
+
     public static bool IsValidChoice(string? choice) =>
         choice is EscapeChoice || choice is { Length: 1 } && choice[0] is >= '1' and <= '9';
 

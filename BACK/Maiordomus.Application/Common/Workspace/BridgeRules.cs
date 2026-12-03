@@ -173,7 +173,8 @@ public static partial class BridgeRules
 
     public static bool IsValid(BridgeCommand command) => command.Kind switch
     {
-        BridgeCommandKind.SendText => IsValidTabId(command.TabId) && IsValidText(command.Text),
+        BridgeCommandKind.SendText => IsValidTabId(command.TabId) && IsValidText(command.Text)
+            && (command.DeliveryId is null || IsValidTabId(command.DeliveryId)),
         BridgeCommandKind.Answer => IsValidTabId(command.TabId) && IsValidChoice(command.Choice),
         BridgeCommandKind.Clear or BridgeCommandKind.Focus or BridgeCommandKind.LastReply => IsValidTabId(command.TabId),
         BridgeCommandKind.OpenTab => IsValidPath(command.Cwd) && IsValidOpenTabTitle(command.Title)

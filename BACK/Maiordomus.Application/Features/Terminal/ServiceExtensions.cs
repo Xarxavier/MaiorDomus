@@ -5,11 +5,12 @@ namespace Maiordomus.Application.Features.Terminal;
 public static class ServiceExtensions
 {
     /// <summary>
-    /// A singleton: it holds the pending actions waiting for the user's confirmation. It needs the agent
-    /// relay, the chat confirmations and the notifier, which the Host and the chat adapter register.
+    /// Singletons: the actions hold the pending confirmations, the outbox serializes the sends to each tab. They need
+    /// the agent relay, the chat confirmations, the notifier and the delivery notices, which the Host and the chat adapter register.
     /// </summary>
     public static IServiceCollection AddTerminalFeature(this IServiceCollection services)
     {
+        services.AddSingleton<TerminalOutbox>();
         services.AddSingleton<TerminalActions>();
         return services;
     }

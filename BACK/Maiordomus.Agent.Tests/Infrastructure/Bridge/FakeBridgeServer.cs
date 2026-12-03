@@ -46,6 +46,9 @@ internal sealed class FakeBridgeServer : IAsyncDisposable
     /// <summary>Client connections being served (after a successful hello) that the client has not closed.</summary>
     public int OpenClients => Volatile.Read(ref _openClients);
 
+    /// <summary>What the hello advertises in <c>features</c>; none when null.</summary>
+    public string[]? Features { get; set; }
+
     /// <summary>When true requests get no response at all (to test the agent's timeout).</summary>
     public bool Silent { get; set; }
 
@@ -144,7 +147,9 @@ internal sealed class FakeBridgeServer : IAsyncDisposable
             Hellos++;
             Interlocked.Increment(ref _openClients);
             counted = true;
-            await writer.WriteLineAsync(JsonSerializer.Serialize(new { type = "hello", app = "fake-terminal", version = "1.0.0", protocol = 1, machine = "box" }));
+            await writer.WriteLineAsync(Features is { } features
+                ? JsonSerializer.Serialize(new { type = "hello", app = "fake-terminal", version = "1.0.0", protocol = 1, machine = "box", features })
+                : JsonSerializer.Serialize(new { type = "hello", app = "fake-terminal", version = "1.0.0", protocol = 1, machine = "box" }));
             lock (_clients)
             {
                 _clients.Add(writer);

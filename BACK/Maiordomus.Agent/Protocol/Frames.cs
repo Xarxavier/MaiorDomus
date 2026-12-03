@@ -44,6 +44,7 @@ internal enum BridgeCommandKind
 /// <c>bridge_focus</c>, <c>bridge_open_tab</c>, <c>bridge_last_reply</c>). Fields are not validated here: an invalid command still
 /// gets a <see cref="BridgeResultFrame"/> with <c>invalid</c>, so the server learns why nothing happened.
 /// <c>bridge_open_tab</c> carries no tab id (empty) and its <c>prompt</c> in <see cref="Text"/>.
+/// <see cref="DeliveryId"/> is the server's id of a <c>bridge_send_text</c>, passed to terminals that support it.
 /// </summary>
 internal sealed record BridgeCommandFrame(
     string Id,
@@ -53,7 +54,8 @@ internal sealed record BridgeCommandFrame(
     string? Choice,
     string? Cwd = null,
     string? Title = null,
-    bool Claude = false) : ServerFrame;
+    bool Claude = false,
+    string? DeliveryId = null) : ServerFrame;
 
 internal enum WorkspaceCommandKind
 {
@@ -88,9 +90,11 @@ internal sealed record PongFrame : AgentFrame;
 /// <summary>
 /// One terminal tab as the agent forwards it. <see cref="Cwd"/> (cut to 1 024 characters) lets the user's
 /// own Claude find and open folders through the terminal tools; the session id stays on this machine.
+/// <see cref="DeliveryIds"/> is true when the tab's terminal advertised <c>delivery_id</c> in its hello: it
+/// types a <c>send_text</c> with a known <c>deliveryId</c> at most once, so the server may retry it safely.
 /// </summary>
 internal sealed record TerminalTab(
-    string TabId, string Title, string State, bool Focused, bool Remote, string? Reason, string? Cwd = null, string? Project = null);
+    string TabId, string Title, string State, bool Focused, bool Remote, string? Reason, string? Cwd = null, string? Project = null, bool DeliveryIds = false);
 
 /// <summary>All tabs of every connected terminal; <see cref="Bridges"/> 0 means no terminal is reachable any more.</summary>
 internal sealed record BridgeTabsFrame(string Machine, int Bridges, IReadOnlyList<TerminalTab> Tabs) : AgentFrame;
@@ -98,6 +102,9 @@ internal sealed record BridgeTabsFrame(string Machine, int Bridges, IReadOnlyLis
 internal sealed record BridgeTurnFinishedFrame(string Machine, string TabId, string Title, long DurationMs, string Text) : AgentFrame;
 
 internal sealed record BridgeOptionItem(string Choice, string Label);
+
+/// <summary>The terminal typed a text but skipped its Enter because a prompt opened (<c>send_dropped</c>); the delivery id when it said one.</summary>
+internal sealed record BridgeSendDroppedFrame(string Machine, string TabId, string Title, string? DeliveryId) : AgentFrame;
 
 internal sealed record BridgeNeedsYouFrame(string Machine, string TabId, string Title, string Reason, IReadOnlyList<BridgeOptionItem> Options) : AgentFrame
 {

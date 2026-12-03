@@ -160,6 +160,10 @@ public sealed class TelegramUpdateHandler(
                 var status = await workspace.ViewAsync(user, ct);
                 await ReplyAsync(message.ChatId, TelegramBotTexts.Status(relay.GetPresence(user), relay.GetMachines(user), status.WorkEnabled, status.Asleep), ct);
                 return;
+            case "/queue":
+                var (waiting, cancel) = await workspace.QueueAsync(user, ct);
+                await ReplyAsync(message.ChatId, waiting, ct, cancel);
+                return;
             case "/panel" or "/pcs" or "/tabs":
                 await workspace.SendDashboardAsync(user, message.ChatId, ct);
                 return;
@@ -335,6 +339,10 @@ public sealed class TelegramUpdateHandler(
             case TelegramCallbackAction.CancelResetTopics:
                 topics?.CancelReset(user, data.ActionKey!);
                 return TelegramBotTexts.TopicsResetCancelled;
+            case TelegramCallbackAction.CancelDelivery:
+                return await workspace.CancelDeliveryAsync(user, data.DeliveryId!.Value, ct);
+            case TelegramCallbackAction.ResendDelivery:
+                return await workspace.ResendDeliveryAsync(user, data.DeliveryId!.Value, ct);
             case TelegramCallbackAction.ConfirmAction or TelegramCallbackAction.CancelAction:
                 // Runs in the background (a clone can take minutes); its result is posted to the chat.
                 return terminalActions.Decide(user, data.ActionKey!, data.Action == TelegramCallbackAction.ConfirmAction).Text;
@@ -506,6 +514,10 @@ public sealed class TelegramUpdateHandler(
             case "/status":
                 var status = await workspace.ViewAsync(user, ct);
                 await ReplyAsync(chatId, TelegramBotTexts.Status(relay.GetPresence(user), relay.GetMachines(user), status.WorkEnabled, status.Asleep), ct);
+                return;
+            case "/queue":
+                var (waiting, cancel) = await workspace.QueueAsync(user, ct);
+                await ReplyAsync(chatId, waiting, ct, cancel);
                 return;
             case "/panel" or "/pcs" or "/tabs":
                 await workspace.SendDashboardAsync(user, chatId, ct, _thread);

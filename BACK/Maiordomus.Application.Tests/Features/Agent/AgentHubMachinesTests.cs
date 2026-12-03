@@ -360,6 +360,37 @@ public class AgentHubMachinesTests
     }
 
     [Fact]
+    public async Task Send_dropped_is_attributed_to_the_sockets_machine_with_its_delivery_id_and_validated()
+    {
+        var desk = await ConnectAsync(Ana, "desk");
+
+        await FrameAsync(Ana, desk, new { type = "bridge_send_dropped", machine = "laptop", tabId = "12-1", title = "api", deliveryId = "0190a1b2-0000-7000-8000-000000000001" });
+        await FrameAsync(Ana, desk, new { type = "bridge_send_dropped", tabId = "12-1", title = "api", deliveryId = "not valid!" });
+        await FrameAsync(Ana, desk, new { type = "bridge_send_dropped", tabId = "../etc", title = "x" });
+        await FrameAsync(Ana, desk, new { type = "bridge_something_new", tabId = "12-1" });
+
+        Assert.Equal(
+            [(Ana, new BridgeSendDropped("desk", "12-1", "api", "0190a1b2-0000-7000-8000-000000000001")), (Ana, new BridgeSendDropped("desk", "12-1", "api"))],
+            _events.Dropped);
+    }
+
+    [Fact]
+    public async Task Send_text_carries_its_delivery_id_and_tabs_report_delivery_id_support()
+    {
+        var desk = await ConnectAsync(Ana, "desk");
+        await FrameAsync(Ana, desk, new
+        {
+            type = "bridge_tabs", bridges = 1,
+            tabs = new object[] { new { tabId = "12-1", title = "api", focused = true, remote = true, claude = new { state = "idle" }, deliveryIds = true } },
+        });
+
+        await _hub.SendBridgeCommandAsync(Ana, "desk", BridgeCommand.SendText("12-1", "hi", "d-1"), Ct);
+
+        Assert.True(Assert.Single(Assert.Single(_hub.GetMachines(Ana)).Tabs).DeliveryIds);
+        Assert.Equal("d-1", Assert.Single(desk.Frames).GetProperty("deliveryId").GetString());
+    }
+
+    [Fact]
     public async Task Frames_from_a_replaced_socket_are_ignored()
     {
         var old = await ConnectAsync(Ana, "desk");
@@ -393,6 +424,13 @@ public class AgentHubMachinesTests
         public List<(Guid UserId, BridgeTurnFinished Turn)> Turns { get; } = [];
         public List<(Guid UserId, BridgeNeedsYou Request)> NeedsYou { get; } = [];
         public List<(Guid UserId, BridgeCommandFailed Failure)> Failed { get; } = [];
+        public List<(Guid UserId, BridgeSendDropped Dropped)> Dropped { get; } = [];
+
+        public Task SendDroppedAsync(Guid userId, BridgeSendDropped dropped, CancellationToken ct)
+        {
+            Dropped.Add((userId, dropped));
+            return Task.CompletedTask;
+        }
 
         public Task MachinesChangedAsync(Guid userId, CancellationToken ct)
         {

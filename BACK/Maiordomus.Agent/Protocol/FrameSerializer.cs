@@ -47,6 +47,7 @@ internal static class FrameSerializer
                 ["reason"] = needs.Reason,
                 ["options"] = new JsonArray([.. needs.Options.Select(o => (JsonNode)new JsonObject { ["choice"] = o.Choice, ["label"] = o.Label })]),
             },
+            BridgeSendDroppedFrame dropped => SendDropped(dropped),
             BridgeResultFrame result => Result(result),
             ReplyFrame reply => WithTaint(new JsonObject
             {
@@ -125,6 +126,23 @@ internal static class FrameSerializer
         return node;
     }
 
+    private static JsonObject SendDropped(BridgeSendDroppedFrame dropped)
+    {
+        var node = new JsonObject
+        {
+            ["type"] = "bridge_send_dropped",
+            ["machine"] = dropped.Machine,
+            ["tabId"] = dropped.TabId,
+            ["title"] = dropped.Title,
+        };
+        if (dropped.DeliveryId is not null)
+        {
+            node["deliveryId"] = dropped.DeliveryId;
+        }
+
+        return node;
+    }
+
     private static JsonNode Tab(TerminalTab tab)
     {
         var claude = new JsonObject { ["state"] = tab.State };
@@ -149,6 +167,11 @@ internal static class FrameSerializer
         if (tab.Project is not null)
         {
             node["project"] = tab.Project;
+        }
+
+        if (tab.DeliveryIds)
+        {
+            node["deliveryIds"] = true;
         }
 
         return node;
@@ -193,7 +216,8 @@ internal static class FrameSerializer
 
     private static BridgeCommandFrame? ReadBridgeCommand(JsonObject root, BridgeCommandKind kind) =>
         ReadString(root, "id") is { } id && ReadString(root, "tabId") is { } tabId
-            ? new BridgeCommandFrame(id, kind, tabId, ReadString(root, "text"), ReadString(root, "choice"))
+            ? new BridgeCommandFrame(id, kind, tabId, ReadString(root, "text"), ReadString(root, "choice"),
+                DeliveryId: kind == BridgeCommandKind.SendText ? ReadString(root, "deliveryId") : null)
             : null;
 
     private static WorkspaceCommandFrame? ReadWorkspaceCommand(JsonObject root, WorkspaceCommandKind kind) =>
