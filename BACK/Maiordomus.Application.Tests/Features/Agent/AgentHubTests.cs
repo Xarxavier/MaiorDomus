@@ -251,7 +251,7 @@ public class AgentHubTests
 
         await ConnectAsync(Ana);
 
-        Assert.Equal([(Ana, queued.MessageId, "321")], _channel.Working);
+        Assert.Equal([(Ana, queued.MessageId, "321", false)], _channel.Working);
         Assert.Empty(_channel.Sent);
     }
 
@@ -444,9 +444,13 @@ public class AgentHubTests
         }
 
         public List<(string ChatId, string ChannelMessageId, string Emoji)> Reactions { get; } = [];
-        public List<(Guid UserId, Guid PromptId, string ChatId)> Working { get; } = [];
+        public List<(Guid UserId, Guid PromptId, string ChatId, bool CanStop)> Working { get; } = [];
+        public List<(string ChatId, Guid PromptId, string Label)> Progress { get; } = [];
 
-        /// <summary>Every call in order: <c>send:&lt;chat&gt;</c>, <c>stop:&lt;chat&gt;</c>, <c>work:&lt;chat&gt;</c>, <c>react:&lt;chat&gt;</c>.</summary>
+        /// <summary>
+        /// Every call in order: <c>send:&lt;chat&gt;</c>, <c>stop:&lt;chat&gt;</c>, <c>work:&lt;chat&gt;</c>, <c>react:&lt;chat&gt;</c>,
+        /// <c>progress:&lt;chat&gt;</c>.
+        /// </summary>
         public List<string> Calls { get; } = [];
 
         public Task<bool> ReactAsync(string externalChatId, string channelMessageId, string emoji, CancellationToken ct)
@@ -460,12 +464,23 @@ public class AgentHubTests
             return Task.FromResult(true);
         }
 
-        public Task ShowWorkingAsync(Guid userId, Guid promptId, string externalChatId, CancellationToken ct)
+        public Task ShowWorkingAsync(Guid userId, Guid promptId, string externalChatId, bool canStop, CancellationToken ct)
         {
             lock (Sent)
             {
-                Working.Add((userId, promptId, externalChatId));
+                Working.Add((userId, promptId, externalChatId, canStop));
                 Calls.Add($"work:{externalChatId}");
+            }
+
+            return Task.CompletedTask;
+        }
+
+        public Task ShowProgressAsync(string externalChatId, Guid promptId, string label, CancellationToken ct)
+        {
+            lock (Sent)
+            {
+                Progress.Add((externalChatId, promptId, label));
+                Calls.Add($"progress:{externalChatId}");
             }
 
             return Task.CompletedTask;

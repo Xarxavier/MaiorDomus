@@ -63,6 +63,13 @@ public interface IAgentRelay
 
     /// <summary>The user woke the assistant (already stored): agents of the user may connect again.</summary>
     Task WakeAsync(Guid userId, CancellationToken ct);
+
+    /// <summary>
+    /// The user asked to stop the turn of <paramref name="promptId"/>: when it is the user's in-flight prompt and the
+    /// agent carrying it announced the <c>cancel</c> capability, that agent is told to cancel it (true). Nothing else
+    /// changes here: the agent's <c>msnAgentClaudeCancelled</c> error ends the prompt, else the in-flight timeout does.
+    /// </summary>
+    Task<bool> CancelPromptAsync(Guid userId, Guid promptId, CancellationToken ct);
 }
 
 /// <param name="LastSeenAt">Last frame or connection change of any of the user's agents; null when none connected since the server started.</param>

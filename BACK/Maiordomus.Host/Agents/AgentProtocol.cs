@@ -1,6 +1,7 @@
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Maiordomus.Application.Common.Workspace;
 
 namespace Maiordomus.Host.Agents;
@@ -9,7 +10,11 @@ namespace Maiordomus.Host.Agents;
 public abstract record AgentFrame;
 
 /// <param name="Machine">The agent's machine name; null from agents that predate multi-machine support.</param>
-public sealed record AgentHelloFrame(string? AgentVersion, string? ClaudeVersion, string? Machine = null) : AgentFrame;
+/// <param name="Capabilities">The known capabilities the agent announced (<see cref="AgentProtocol.KnownCapabilities"/>); empty from older agents.</param>
+public sealed record AgentHelloFrame(string? AgentVersion, string? ClaudeVersion, string? Machine = null, IReadOnlyList<string>? Capabilities = null) : AgentFrame
+{
+    public IReadOnlyList<string> Capabilities { get; init; } = Capabilities ?? [];
+}
 
 /// <param name="Tainted">The run had email content in its context (<c>"tainted": true</c>; absent from older agents).</param>
 public sealed record AgentReplyFrame(Guid Id, string Text, string? SessionId, bool Tainted = false) : AgentFrame;
@@ -17,6 +22,9 @@ public sealed record AgentReplyFrame(Guid Id, string Text, string? SessionId, bo
 public sealed record AgentErrorFrame(Guid Id, string? Message, bool Tainted = false) : AgentFrame;
 
 public sealed record AgentPongFrame : AgentFrame;
+
+/// <summary>Claude started using a tool while running prompt <paramref name="Id"/>; <paramref name="Tool"/> is a checked plain name.</summary>
+public sealed record AgentProgressFrame(Guid Id, string Tool) : AgentFrame;
 
 /// <summary>The full tab list of every terminal on the agent's machine.</summary>
 /// <param name="Available">False when the agent reports <c>bridges: 0</c>: no terminal is reachable any more.</param>
@@ -51,6 +59,23 @@ public static class AgentProtocol
     /// <summary>Command ids are server-generated GUIDs; a longer echo is not one of ours.</summary>
     private const int MaxCommandIdLength = 64;
 
+    /// <summary>The agent may cancel a prompt it runs (<c>cancel</c> frame).</summary>
+    public const string CancelCapability = "cancel";
+
+    /// <summary>The agent sends <c>progress</c> frames while it runs a prompt.</summary>
+    public const string ProgressCapability = "progress";
+
+    /// <summary>Capabilities the server knows; anything else in <c>hello</c> is dropped (not supported).</summary>
+    public static readonly IReadOnlyList<string> KnownCapabilities = [CancelCapability, ProgressCapability];
+
+    /// <summary>Only this many <c>capabilities</c> entries are looked at; a real agent sends a handful.</summary>
+    private const int MaxCapabilityEntries = 16;
+
+    /// <summary>Tool names in <c>progress</c> frames (Claude's tool names, MCP ones included).</summary>
+    public const int MaxToolNameLength = 128;
+
+    private static readonly Regex ToolName = new(@"^[A-Za-z0-9_.:-]+\z", RegexOptions.CultureInvariant);
+
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web)
     {
         // Prompts carry arbitrary chat text; escaping non-ASCII would only bloat frames.
@@ -78,6 +103,10 @@ public static class AgentProtocol
 
     public static string Reset(Guid conversationId) =>
         new JsonObject { ["type"] = "reset", ["conversationId"] = conversationId.ToString() }.ToJsonString(Options);
+
+    /// <summary><c>cancel</c>: stop prompt <paramref name="id"/> (only sent to an agent that announced the <c>cancel</c> capability).</summary>
+    public static string Cancel(Guid id) =>
+        new JsonObject { ["type"] = "cancel", ["id"] = id.ToString() }.ToJsonString(Options);
 
     public static string Ping() => new JsonObject { ["type"] = "ping" }.ToJsonString(Options);
 
@@ -169,7 +198,8 @@ public static class AgentProtocol
             "hello" => new AgentHelloFrame(
                 Truncate(ReadString(root, "agentVersion")),
                 Truncate(ReadString(root, "claudeVersion")),
-                ReadString(root, "machine") is { } machine && BridgeRules.IsValidMachineName(machine) ? machine : null),
+                ReadString(root, "machine") is { } machine && BridgeRules.IsValidMachineName(machine) ? machine : null,
+                ReadCapabilities(root)),
             "reply" => Guid.TryParse(ReadString(root, "id"), out var replyId) && ReadString(root, "text") is { } text
                 ? new AgentReplyFrame(replyId, text, ReadString(root, "sessionId"), IsTrue(root, "tainted"))
                 : null,
@@ -177,6 +207,9 @@ public static class AgentProtocol
                 ? new AgentErrorFrame(errorId, ReadString(root, "message"), IsTrue(root, "tainted"))
                 : null,
             "pong" => new AgentPongFrame(),
+            "progress" => Guid.TryParse(ReadString(root, "id"), out var progressId) && ReadString(root, "tool") is { } tool && IsToolName(tool)
+                ? new AgentProgressFrame(progressId, tool)
+                : null,
             "bridge_tabs" => root["tabs"] is JsonArray tabs
                 ? new AgentBridgeTabsFrame(ReadTabs(tabs), !(root["bridges"] is JsonValue bridges && bridges.TryGetValue<int>(out var count) && count <= 0))
                 : null,
@@ -192,6 +225,28 @@ public static class AgentProtocol
             _ => null,
         };
     }
+
+    /// <summary>The known capabilities among the first <see cref="MaxCapabilityEntries"/> entries, each once; empty when absent.</summary>
+    private static List<string> ReadCapabilities(JsonObject root)
+    {
+        var result = new List<string>();
+        if (root["capabilities"] is not JsonArray items)
+        {
+            return result;
+        }
+
+        foreach (var item in items.Take(MaxCapabilityEntries))
+        {
+            if (item is JsonValue value && value.TryGetValue<string>(out var name) && KnownCapabilities.Contains(name) && !result.Contains(name))
+            {
+                result.Add(name);
+            }
+        }
+
+        return result;
+    }
+
+    private static bool IsToolName(string tool) => tool.Length <= MaxToolNameLength && ToolName.IsMatch(tool);
 
     private static bool IsTrue(JsonObject root, string name) =>
         root[name] is JsonValue value && value.TryGetValue<bool>(out var flag) && flag;

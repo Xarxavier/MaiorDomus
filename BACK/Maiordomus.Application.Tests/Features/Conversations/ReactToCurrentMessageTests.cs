@@ -200,7 +200,9 @@ public class ReactToCurrentMessageTests
             return Task.FromResult(Succeeds);
         }
 
-        public Task ShowWorkingAsync(Guid userId, Guid promptId, string externalChatId, CancellationToken ct) => Task.CompletedTask;
+        public Task ShowWorkingAsync(Guid userId, Guid promptId, string externalChatId, bool canStop, CancellationToken ct) => Task.CompletedTask;
+
+        public Task ShowProgressAsync(string externalChatId, Guid promptId, string label, CancellationToken ct) => Task.CompletedTask;
 
         public Task StopWorkingAsync(string externalChatId, Guid promptId, CancellationToken ct) => Task.CompletedTask;
     }

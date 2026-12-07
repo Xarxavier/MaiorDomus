@@ -1,8 +1,10 @@
 using System.Collections.Concurrent;
 using Maiordomus.Application.Common.Abstractions;
 using Maiordomus.Application.Common.Workspace;
+using Maiordomus.Application.Features.Conversations;
 using Maiordomus.Application.Features.Conversations.CancelPendingPrompts;
 using Maiordomus.Application.Features.Conversations.GetNextPendingPrompt;
+using Maiordomus.Application.Features.Conversations.IsPromptInFlight;
 using Maiordomus.Application.Features.Conversations.RecordAgentError;
 using Maiordomus.Application.Features.Conversations.RecordAgentReply;
 using Maiordomus.Application.Features.Conversations.ReleasePrompt;
@@ -35,6 +37,10 @@ public sealed class AgentHub(
     public const int MaxErrorCodeLength = 64;
     public const int MaxLoggedErrorLength = 200;
     public const string AgentErrorText = "Your agent could not answer this message. Please try again.";
+
+    /// <summary>The agent's error for a prompt the user stopped; it gets <see cref="CancelledText"/> and no sad reaction.</summary>
+    public const string CancelledErrorCode = "msnAgentClaudeCancelled";
+    public const string CancelledText = "⏹ Stopped. Send a new message whenever you like.";
 
     /// <summary>Reaction set on the user's message when its prompt failed or timed out (a standard Telegram reaction).</summary>
     public const string FailedReaction = "😢";
@@ -200,6 +206,11 @@ public sealed class AgentHub(
         }
 
         Touch(userId, connection, (frame as AgentHelloFrame)?.AgentVersion);
+        if (frame is AgentHelloFrame hello)
+        {
+            await ApplyCapabilitiesAsync(userId, connection, hello.Capabilities, ct);
+        }
+
         switch (frame)
         {
             case AgentHelloFrame { Machine: { } machine } when machine != connection.Machine:
@@ -212,6 +223,9 @@ public sealed class AgentHub(
             case AgentErrorFrame error:
                 await HandleErrorAsync(userId, error, ct);
                 await PumpAsync(userId, ct);
+                break;
+            case AgentProgressFrame progress:
+                await HandleProgressAsync(userId, connection, progress, ct);
                 break;
             case AgentBridgeTabsFrame or AgentBridgeTurnFinishedFrame or AgentBridgeNeedsYouFrame or AgentBridgeSendDroppedFrame when !IsWorkOn(userId):
                 // Work is off: whatever a terminal still reports (sent before the agent stopped it) is dropped.
@@ -401,6 +415,7 @@ public sealed class AgentHub(
             lock (agents.Gate)
             {
                 agents.Carrier = null;
+                agents.InFlight = null;
             }
 
             await using var scope = scopes.CreateAsyncScope();
@@ -411,6 +426,48 @@ public sealed class AgentHub(
         logger.LogInformation("The assistant of user {UserId} was put to sleep; {Count} prompt(s) cancelled.", userId, cancelled);
         await RaiseAsync(e => e.MachinesChangedAsync(userId, ct));
         return cancelled;
+    }
+
+    public async Task<bool> CancelPromptAsync(Guid userId, Guid promptId, CancellationToken ct)
+    {
+        if (!_users.TryGetValue(userId, out var agents))
+        {
+            return false;
+        }
+
+        // Decided under the queue lock replies and errors are recorded under, so the prompt is still in flight on
+        // that connection at this moment; the frame itself goes out after the lock. If the turn ends meanwhile the
+        // agent ignores a cancel for an id it already answered.
+        var carrier = await UnderQueueLockAsync(userId, async () =>
+        {
+            IAgentSocket? socket;
+            lock (agents.Gate)
+            {
+                socket = agents.InFlight?.Id == promptId && agents.Carrier is { CanCancel: true } current && agents.Live.Contains(current)
+                    ? current.Socket
+                    : null;
+            }
+
+            if (socket is null)
+            {
+                return null;
+            }
+
+            await using var scope = scopes.CreateAsyncScope();
+            var inFlight = (await scope.ServiceProvider.GetRequiredService<IIsPromptInFlightHandler>()
+                .ExecuteAsync(ct, new IsPromptInFlightRequest(userId, promptId))).InFlight;
+            return inFlight ? socket : null;
+        }, ct);
+
+        if (carrier is null)
+        {
+            logger.LogInformation("Stop of prompt {PromptId} of user {UserId} ignored: not in flight on an agent that can cancel.", promptId, userId);
+            return false;
+        }
+
+        logger.LogInformation("Asking the agent of user {UserId} to cancel prompt {PromptId}.", userId, promptId);
+        await SendQuietlyAsync(userId, carrier, AgentProtocol.Cancel(promptId), ct);
+        return true;
     }
 
     public Task WakeAsync(Guid userId, CancellationToken ct)
@@ -597,8 +654,14 @@ public sealed class AgentHub(
         var recorded = await UnderQueueLockAsync(userId, async () =>
         {
             await using var scope = scopes.CreateAsyncScope();
-            return await scope.ServiceProvider.GetRequiredService<IRecordAgentReplyHandler>()
+            var answered = await scope.ServiceProvider.GetRequiredService<IRecordAgentReplyHandler>()
                 .ExecuteAsync(ct, new RecordAgentReplyRequest(userId, reply.Id, reply.Text, reply.SessionId, reply.Tainted));
+            if (answered is not null)
+            {
+                ForgetInFlight(userId, reply.Id);
+            }
+
+            return answered;
         }, ct);
 
         if (recorded is null)
@@ -616,8 +679,14 @@ public sealed class AgentHub(
         var recorded = await UnderQueueLockAsync(userId, async () =>
         {
             await using var scope = scopes.CreateAsyncScope();
-            return await scope.ServiceProvider.GetRequiredService<IRecordAgentErrorHandler>()
+            var failed = await scope.ServiceProvider.GetRequiredService<IRecordAgentErrorHandler>()
                 .ExecuteAsync(ct, new RecordAgentErrorRequest(userId, error.Id, error.Tainted));
+            if (failed is not null)
+            {
+                ForgetInFlight(userId, error.Id);
+            }
+
+            return failed;
         }, ct);
 
         if (recorded is null)
@@ -635,8 +704,90 @@ public sealed class AgentHub(
 
         logger.LogInformation("Agent of user {UserId} failed prompt {PromptId}: {Code}.", userId, error.Id, code);
         await StopWorkingAsync(recorded.Channel, recorded.ExternalChatId, error.Id, ct);
+        if (code == CancelledErrorCode)
+        {
+            // The user stopped it: not a failure to apologize for.
+            await DeliverAsync(recorded.Channel, recorded.ExternalChatId, CancelledText, ct);
+            return;
+        }
+
         await DeliverAsync(recorded.Channel, recorded.ExternalChatId, AgentErrorText, ct);
         await ReactFailedAsync(recorded.Channel, recorded.ExternalChatId, recorded.ChannelMessageId, ct);
+    }
+
+    /// <summary>
+    /// Records what the agent announced in <c>hello</c>. When it can cancel and already carries the in-flight prompt
+    /// (sent on connect, before its <c>hello</c> arrived), the chat's indicator starts offering Stop.
+    /// </summary>
+    private async Task ApplyCapabilitiesAsync(Guid userId, Connection connection, IReadOnlyList<string> capabilities, CancellationToken ct)
+    {
+        if (!_users.TryGetValue(userId, out var agents))
+        {
+            return;
+        }
+
+        PendingPrompt? carried;
+        lock (agents.Gate)
+        {
+            var couldCancel = connection.CanCancel;
+            connection.Capabilities = capabilities;
+            carried = !couldCancel && connection.CanCancel && ReferenceEquals(agents.Carrier, connection) ? agents.InFlight : null;
+        }
+
+        if (carried is not null)
+        {
+            await ShowWorkingAsync(userId, carried, canStop: true, ct);
+        }
+    }
+
+    /// <summary>
+    /// Shows which kind of tool Claude is using, only for the user's in-flight prompt and only when the frame comes
+    /// from the connection carrying it; the chat gets a fixed label, never the tool name.
+    /// </summary>
+    private async Task HandleProgressAsync(Guid userId, Connection connection, AgentProgressFrame progress, CancellationToken ct)
+    {
+        if (!_users.TryGetValue(userId, out var agents))
+        {
+            return;
+        }
+
+        PendingPrompt? prompt;
+        lock (agents.Gate)
+        {
+            prompt = ReferenceEquals(agents.Carrier, connection) && agents.InFlight?.Id == progress.Id ? agents.InFlight : null;
+        }
+
+        if (prompt is null || !_channels.TryGetValue(prompt.Channel, out var channel))
+        {
+            logger.LogDebug("Ignored a progress frame of the agent of user {UserId}: not the in-flight prompt of this connection.", userId);
+            return;
+        }
+
+        try
+        {
+            await channel.ShowProgressAsync(prompt.ExternalChatId, prompt.Id, AgentProgressLabels.For(progress.Tool), ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Showing progress on channel '{Channel}' failed.", prompt.Channel);
+        }
+    }
+
+    /// <summary>The prompt was answered, failed or timed out: its progress frames and Stop no longer apply.</summary>
+    private void ForgetInFlight(Guid userId, Guid promptId)
+    {
+        if (!_users.TryGetValue(userId, out var agents))
+        {
+            return;
+        }
+
+        lock (agents.Gate)
+        {
+            if (agents.InFlight?.Id == promptId)
+            {
+                agents.InFlight = null;
+            }
+        }
     }
 
     /// <summary>Only the connection a command went out on may answer it; anything else is an echo nobody asked for.</summary>
@@ -706,6 +857,7 @@ public sealed class AgentHub(
 
             foreach (var failed in next.TimedOut)
             {
+                ForgetInFlight(userId, failed.Id);
                 logger.LogWarning("Prompt {PromptId} of user {UserId} timed out in flight.", failed.Id, userId);
                 await StopWorkingAsync(failed.Channel, failed.ExternalChatId, failed.Id, ct);
                 await DeliverAsync(failed.Channel, failed.ExternalChatId, TimedOutText, ct);
@@ -721,10 +873,13 @@ public sealed class AgentHub(
             // live at that moment; if it leaves right after, its removal clears the carrier and triggers a
             // pump that sends the prompt again.
             Connection? target;
+            bool canStop;
             lock (agents.Gate)
             {
                 target = agents.Live.FirstOrDefault(c => c.Machine == selectedMachine) ?? agents.Live.FirstOrDefault();
                 agents.Carrier = target;
+                agents.InFlight = target is null ? null : prompt;
+                canStop = target?.CanCancel ?? false;
             }
 
             if (target is null)
@@ -738,7 +893,7 @@ public sealed class AgentHub(
 
             // A failed send leaves the prompt in flight; the next connection sends it again.
             await SendQuietlyAsync(userId, target.Socket, AgentProtocol.Prompt(prompt.Id, prompt.ConversationId, prompt.Text, prompt.SessionId, prompt.SessionTainted), ct);
-            await ShowWorkingAsync(userId, prompt, ct);
+            await ShowWorkingAsync(userId, prompt, canStop, ct);
         }
         finally
         {
@@ -825,7 +980,7 @@ public sealed class AgentHub(
     }
 
     /// <summary>The chat shows the assistant is working on the prompt just sent; a courtesy, so a failure is only logged.</summary>
-    private async Task ShowWorkingAsync(Guid userId, PendingPrompt prompt, CancellationToken ct)
+    private async Task ShowWorkingAsync(Guid userId, PendingPrompt prompt, bool canStop, CancellationToken ct)
     {
         if (!_channels.TryGetValue(prompt.Channel, out var channel))
         {
@@ -834,7 +989,7 @@ public sealed class AgentHub(
 
         try
         {
-            await channel.ShowWorkingAsync(userId, prompt.Id, prompt.ExternalChatId, ct);
+            await channel.ShowWorkingAsync(userId, prompt.Id, prompt.ExternalChatId, canStop, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -946,6 +1101,11 @@ public sealed class AgentHub(
 
         /// <summary>Null until the agent reports a terminal on this connection.</summary>
         public IReadOnlyList<BridgeTab>? Tabs { get; set; }
+
+        /// <summary>The known capabilities of the agent's last <c>hello</c>; none until one arrives.</summary>
+        public IReadOnlyList<string> Capabilities { get; set; } = [];
+
+        public bool CanCancel => Capabilities.Contains(AgentProtocol.CancelCapability);
     }
 
     private sealed class UserAgents
@@ -960,6 +1120,12 @@ public sealed class AgentHub(
 
         /// <summary>The connection the in-flight prompt went out on; null when unknown (then it is sent again).</summary>
         public Connection? Carrier { get; set; }
+
+        /// <summary>
+        /// The prompt last sent to <see cref="Carrier"/>, until it is answered, failed or timed out; set and cleared under
+        /// the queue lock. Only progress and Stop for this prompt are accepted.
+        /// </summary>
+        public PendingPrompt? InFlight { get; set; }
 
         /// <summary>The user's Work switch as last read on a connect or set by <see cref="SetWorkEnabledAsync"/>.</summary>
         public bool WorkEnabled { get; set; } = true;

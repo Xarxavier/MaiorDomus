@@ -41,6 +41,12 @@ public sealed record TelegramIncomingMessage(long ChatId, int MessageId, string?
 public sealed record TelegramIncomingCallback(string Id, long ChatId, string? Data, bool IsPrivateChat, int? ThreadId = null);
 
 /// <summary>
+/// The user pressed Stop on a draft of the bot (<c>stopped_message_generation</c>). Untrusted: the draft id is only
+/// acted on when it is the one the chat's working indicator shows.
+/// </summary>
+public sealed record TelegramGenerationStopped(long ChatId, int? ThreadId, long DraftId, bool IsPrivateChat);
+
+/// <summary>
 /// The bot's behavior for one incoming message or button press. Chat text is untrusted: it is stored and
 /// relayed but never logged, and a chat that is not linked to a user, or is not a private chat, gets one
 /// fixed reply and reaches nothing else. In Work mode plain text is typed into the selected terminal tab;
@@ -60,7 +66,8 @@ public sealed class TelegramUpdateHandler(
     TerminalActions terminalActions,
     IOptions<AppOptions> appOptions,
     ILogger<TelegramUpdateHandler> logger,
-    TelegramTopics? topics = null)
+    TelegramTopics? topics = null,
+    TelegramWorkingIndicator? working = null)
 {
     /// <summary>The topic of the update being handled: the bot's replies go back to it. One handler per update.</summary>
     /// <summary>Reaction set on a message the assistant received (a standard Telegram reaction); Claude may replace it later.</summary>
@@ -232,6 +239,31 @@ public sealed class TelegramUpdateHandler(
     /// A button press. It is always answered (or the client keeps spinning); what it does is resolved
     /// against the pressing chat's own user, whatever the data says.
     /// </summary>
+    /// <summary>
+    /// Stop pressed on a "Thinking…" draft: only in a private chat linked to a user, and only on the draft of the chat's
+    /// running indicator for that user's prompt. The indicator stops and the relay is asked to cancel the prompt
+    /// (it does only when that prompt is in flight on an agent that can cancel). Anything else is ignored silently.
+    /// </summary>
+    public async Task HandleGenerationStoppedAsync(TelegramGenerationStopped stopped, CancellationToken ct)
+    {
+        if (working is null || !stopped.IsPrivateChat)
+        {
+            return;
+        }
+
+        if ((await resolveChat.ExecuteAsync(ct, new ResolveTelegramChatRequest(stopped.ChatId))).UserId is not { } user
+            || working.FindByDraft(stopped.ChatId, stopped.DraftId) is not { } running
+            || running.UserId != user)
+        {
+            logger.LogInformation("Ignored a Stop on a draft of Telegram chat {ChatId}: no matching working indicator.", stopped.ChatId);
+            return;
+        }
+
+        await working.StopAsync(stopped.ChatId, running.PromptId);
+        var cancelled = await relay.CancelPromptAsync(user, running.PromptId, ct);
+        logger.LogInformation("Stop pressed for prompt {PromptId} of user {UserId}; cancel {Outcome}.", running.PromptId, user, cancelled ? "sent" : "not possible");
+    }
+
     public async Task HandleCallbackAsync(TelegramIncomingCallback callback, CancellationToken ct)
     {
         _thread = callback.ThreadId;

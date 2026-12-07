@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Maiordomus.Application.Common.Workspace;
 using Maiordomus.Application.Features.Conversations.GetNextPendingPrompt;
 using Maiordomus.Application.Features.Conversations.IsPromptInFlight;
@@ -12,7 +13,9 @@ namespace Maiordomus.Infrastructure.Telegram;
 /// the prompt is in flight. Where drafts are refused it shows "typing…" instead, refreshed every
 /// <see cref="TypingRefresh"/>. One indicator per chat: a new prompt replaces the previous one. It ends when the
 /// prompt is no longer in flight (checked before every refresh), on <see cref="StopAsync"/>, or after
-/// <see cref="MaxDuration"/>. A courtesy: failures are logged and never reach the caller. A singleton.
+/// <see cref="MaxDuration"/>. The draft may offer Telegram's Stop button (the agent can cancel the prompt) and show a
+/// progress label instead of "Thinking…" (<see cref="ShowProgressAsync"/>); "typing…" shows neither. A courtesy:
+/// failures are logged and never reach the caller. A singleton.
 /// </summary>
 public sealed class TelegramWorkingIndicator(
     ITelegramApi telegram,
@@ -34,15 +37,23 @@ public sealed class TelegramWorkingIndicator(
     private readonly Lock _gate = new();
     private readonly Dictionary<long, Run> _runs = [];
 
-    /// <summary>Starts the indicator of <paramref name="promptId"/> on the chat; returns at once. A no-op when it already runs.</summary>
-    public void Start(Guid userId, long chatId, Guid promptId)
+    /// <summary>
+    /// Starts the indicator of <paramref name="promptId"/> on the chat; returns at once. When it already runs only
+    /// <paramref name="canStop"/> true is applied: the Stop button shows from the next refresh on.
+    /// </summary>
+    public void Start(Guid userId, long chatId, Guid promptId, bool canStop = false)
     {
-        var run = new Run(promptId);
+        var run = new Run(userId, promptId) { CanStop = canStop };
         Run? previous;
         lock (_gate)
         {
             if (_runs.TryGetValue(chatId, out previous) && previous.PromptId == promptId)
             {
+                if (canStop)
+                {
+                    previous.CanStop = true;
+                }
+
                 return;
             }
 
@@ -73,6 +84,66 @@ public sealed class TelegramWorkingIndicator(
         await run.StopAsync();
     }
 
+    /// <summary>
+    /// Shows <paramref name="label"/> on the chat's indicator of <paramref name="promptId"/>: sent at once when the draft
+    /// is already showing, and on every later refresh. Nothing when the indicator shows another prompt, is stopped or
+    /// fell back to typing. Never sends after <see cref="StopAsync"/> of that prompt returned; never throws.
+    /// </summary>
+    public async Task ShowProgressAsync(long chatId, Guid promptId, string label)
+    {
+        Run? run;
+        lock (_gate)
+        {
+            if (!_runs.TryGetValue(chatId, out run) || run.PromptId != promptId)
+            {
+                return;
+            }
+        }
+
+        run.Label = label;
+        var ct = run.Cancellation.Token;
+        try
+        {
+            await run.Sending.WaitAsync(ct);
+            try
+            {
+                // Before the loop's first draft there is nothing to update: that draft already carries the label.
+                if (run.Stopped || run.Thread is not { } thread || !run.UseDraft || !await InFlightAsync(run.UserId, promptId, ct))
+                {
+                    return;
+                }
+
+                run.UseDraft = await ShowAsync(chatId, run, thread.Value, typingFallback: false, ct);
+            }
+            finally
+            {
+                run.Sending.Release();
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Stopped or replaced meanwhile.
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Showing progress on Telegram chat {ChatId} failed.", chatId);
+        }
+    }
+
+    /// <summary>
+    /// The user and prompt of the chat's running indicator when its draft id is <paramref name="draftId"/> (a Stop
+    /// pressed on it), else null.
+    /// </summary>
+    public (Guid UserId, Guid PromptId)? FindByDraft(long chatId, long draftId)
+    {
+        lock (_gate)
+        {
+            return _runs.TryGetValue(chatId, out var run) && !run.Stopped && DraftId(run.PromptId) == draftId
+                ? (run.UserId, run.PromptId)
+                : null;
+        }
+    }
+
     /// <summary>A stable non-zero draft id per prompt, so each refresh updates the same draft.</summary>
     public static int DraftId(Guid promptId)
     {
@@ -84,8 +155,6 @@ public sealed class TelegramWorkingIndicator(
     {
         var ct = run.Cancellation.Token;
         var until = time.GetUtcNow() + MaxDuration;
-        var draftId = DraftId(run.PromptId);
-        var useDraft = true;
         try
         {
             var thread = await AssistantThreadAsync(userId, chatId, ct);
@@ -93,6 +162,7 @@ public sealed class TelegramWorkingIndicator(
             {
                 // Sending happens under the run's lock, so StopAsync can wait for a send in progress to finish.
                 await run.Sending.WaitAsync(ct);
+                bool useDraft;
                 try
                 {
                     if (run.Stopped || !await InFlightAsync(userId, run.PromptId, ct))
@@ -100,7 +170,8 @@ public sealed class TelegramWorkingIndicator(
                         return;
                     }
 
-                    useDraft = await ShowAsync(chatId, thread, draftId, useDraft, ct);
+                    run.Thread = new StrongBox<int?>(thread);
+                    run.UseDraft = useDraft = await ShowAsync(chatId, run, thread, typingFallback: true, ct);
                 }
                 finally
                 {
@@ -130,14 +201,18 @@ public sealed class TelegramWorkingIndicator(
         }
     }
 
-    /// <summary>Shows the draft, or "typing…" when drafts are refused; returns whether drafts are still in use.</summary>
-    private async Task<bool> ShowAsync(long chatId, int? thread, int draftId, bool useDraft, CancellationToken ct)
+    /// <summary>
+    /// Shows the run's draft (its label, else "Thinking…", with Stop when it can), or "typing…" once drafts are refused
+    /// (only with <paramref name="typingFallback"/>); returns whether drafts are still in use. The caller holds
+    /// <see cref="Run.Sending"/>.
+    /// </summary>
+    private async Task<bool> ShowAsync(long chatId, Run run, int? thread, bool typingFallback, CancellationToken ct)
     {
-        if (useDraft)
+        if (run.UseDraft)
         {
             try
             {
-                await telegram.SendThinkingDraftAsync(chatId, thread, draftId, ct);
+                await telegram.SendThinkingDraftAsync(chatId, thread, DraftId(run.PromptId), run.Label ?? string.Empty, run.CanStop, ct);
                 return true;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -146,7 +221,11 @@ public sealed class TelegramWorkingIndicator(
             }
         }
 
-        await telegram.SendTypingAsync(chatId, thread, ct);
+        if (typingFallback)
+        {
+            await telegram.SendTypingAsync(chatId, thread, ct);
+        }
+
         return false;
     }
 
@@ -163,11 +242,34 @@ public sealed class TelegramWorkingIndicator(
             .ExecuteAsync(ct, new IsPromptInFlightRequest(userId, promptId))).InFlight;
     }
 
-    private sealed class Run(Guid promptId)
+    private sealed class Run(Guid userId, Guid promptId)
     {
         private volatile bool _stopped;
+        private volatile bool _canStop;
+        private volatile string? _label;
 
+        public Guid UserId => userId;
         public Guid PromptId => promptId;
+
+        /// <summary>The draft offers Telegram's Stop button.</summary>
+        public bool CanStop
+        {
+            get => _canStop;
+            set => _canStop = value;
+        }
+
+        /// <summary>The progress label the draft shows instead of "Thinking…"; null until the first progress.</summary>
+        public string? Label
+        {
+            get => _label;
+            set => _label = value;
+        }
+
+        /// <summary>The topic drafts go to, boxed once the first draft or typing was sent; changed under <see cref="Sending"/>.</summary>
+        public StrongBox<int?>? Thread { get; set; }
+
+        /// <summary>False once Telegram refused a draft (typing from then on); changed under <see cref="Sending"/>.</summary>
+        public bool UseDraft { get; set; } = true;
         public SemaphoreSlim Sending { get; } = new(1, 1);
         public CancellationTokenSource Cancellation { get; } = new();
         public bool Stopped => _stopped;

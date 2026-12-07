@@ -52,11 +52,13 @@ public interface ITelegramApi
     Task<bool> TopicsEnabledAsync(CancellationToken ct);
 
     /// <summary>
-    /// Shows Telegram's "Thinking…" placeholder in a private chat (<c>sendMessageDraft</c> with empty text), in a topic
-    /// (<paramref name="threadId"/>) or the chat itself. A draft lives about 30 s and goes away when the bot sends a
-    /// message; the same non-zero <paramref name="draftId"/> updates it in place.
+    /// Shows a draft in a private chat (<c>sendMessageDraft</c>), in a topic (<paramref name="threadId"/>) or the chat
+    /// itself: Telegram's "Thinking…" placeholder for empty <paramref name="text"/>, else that text. A draft lives about
+    /// 30 s and goes away when the bot sends a message; the same non-zero <paramref name="draftId"/> updates it in place.
+    /// With <paramref name="canStop"/> it has a Stop button; pressing it removes the draft and sends the bot a
+    /// <c>stopped_message_generation</c> update with the draft id.
     /// </summary>
-    Task SendThinkingDraftAsync(long chatId, int? threadId, int draftId, CancellationToken ct);
+    Task SendThinkingDraftAsync(long chatId, int? threadId, int draftId, string text, bool canStop, CancellationToken ct);
 
     /// <summary>Shows "typing…" for about 5 s (<c>sendChatAction</c>), in a topic or the chat itself.</summary>
     Task SendTypingAsync(long chatId, int? threadId, CancellationToken ct);

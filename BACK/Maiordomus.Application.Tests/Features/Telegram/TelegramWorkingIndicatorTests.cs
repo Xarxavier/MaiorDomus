@@ -86,6 +86,8 @@ public class TelegramWorkingIndicatorTests
         Assert.Equal(AnaChat, draft.ChatId);
         Assert.Null(draft.ThreadId);
         Assert.NotEqual(0, draft.DraftId);
+        Assert.Equal(string.Empty, draft.Text);
+        Assert.False(draft.CanStop);
         await _indicator.StopAsync(AnaChat);
     }
 
@@ -242,5 +244,142 @@ public class TelegramWorkingIndicatorTests
         Assert.Equal(42, Assert.Single(_telegram.Drafts).ThreadId);
         Assert.Empty(_telegram.CreatedTopics);
         await _indicator.StopAsync(AnaChat);
+    }
+
+    [Fact]
+    public async Task With_can_stop_every_draft_offers_the_stop_button()
+    {
+        var prompt = await PromptAsync();
+
+        _indicator.Start(Ana, AnaChat, prompt, canStop: true);
+        Assert.True(await CallAsync());
+        Assert.True(await NextCallAsync(TelegramWorkingIndicator.DraftRefresh));
+
+        Assert.Equal(2, _telegram.Drafts.Count);
+        Assert.All(_telegram.Drafts, d => Assert.True(d.CanStop));
+        Assert.All(_telegram.Drafts, d => Assert.Equal(string.Empty, d.Text));
+        await _indicator.StopAsync(AnaChat);
+    }
+
+    [Fact]
+    public async Task Starting_the_same_prompt_again_with_can_stop_adds_the_button_from_the_next_refresh()
+    {
+        var prompt = await PromptAsync();
+        _indicator.Start(Ana, AnaChat, prompt);
+        Assert.True(await CallAsync());
+
+        _indicator.Start(Ana, AnaChat, prompt, canStop: true);
+        Assert.True(await NextCallAsync(TelegramWorkingIndicator.DraftRefresh));
+
+        Assert.Equal([false, true], _telegram.Drafts.Select(d => d.CanStop));
+        Assert.Equal(_telegram.Drafts[0].DraftId, _telegram.Drafts[1].DraftId);
+        await _indicator.StopAsync(AnaChat);
+    }
+
+    [Fact]
+    public async Task Progress_shows_its_label_at_once_and_on_later_refreshes()
+    {
+        var prompt = await PromptAsync();
+        _indicator.Start(Ana, AnaChat, prompt, canStop: true);
+        Assert.True(await CallAsync());
+
+        await _indicator.ShowProgressAsync(AnaChat, prompt, "💰 Checking your finances…");
+        Assert.True(await CallAsync());
+        Assert.True(await NextCallAsync(TelegramWorkingIndicator.DraftRefresh));
+
+        Assert.Equal(
+            [(string.Empty, true), ("💰 Checking your finances…", true), ("💰 Checking your finances…", true)],
+            _telegram.Drafts.Select(d => (d.Text, d.CanStop)));
+        Assert.Single(_telegram.Drafts.Select(d => d.DraftId).Distinct());
+        Assert.Empty(_telegram.Typing);
+        await _indicator.StopAsync(AnaChat);
+    }
+
+    [Fact]
+    public async Task Progress_for_another_prompt_or_chat_changes_nothing()
+    {
+        var prompt = await PromptAsync();
+        _indicator.Start(Ana, AnaChat, prompt);
+        Assert.True(await CallAsync());
+
+        await _indicator.ShowProgressAsync(AnaChat, Guid.NewGuid(), "🔧 Working…");
+        await _indicator.ShowProgressAsync(AnaChat + 1, prompt, "🔧 Working…");
+        Assert.True(await NextCallAsync(TelegramWorkingIndicator.DraftRefresh));
+
+        Assert.Equal([string.Empty, string.Empty], _telegram.Drafts.Select(d => d.Text));
+        await _indicator.StopAsync(AnaChat);
+    }
+
+    [Fact]
+    public async Task Progress_after_stop_sends_nothing()
+    {
+        var prompt = await PromptAsync();
+        _indicator.Start(Ana, AnaChat, prompt);
+        Assert.True(await CallAsync());
+        await _indicator.StopAsync(AnaChat, prompt);
+
+        await _indicator.ShowProgressAsync(AnaChat, prompt, "🔧 Working…");
+        await IdleAsync();
+
+        Assert.False(await _telegram.IndicatorCalls.WaitAsync(TimeSpan.FromMilliseconds(100), Ct));
+        Assert.Single(_telegram.Drafts);
+    }
+
+    [Fact]
+    public async Task Stop_waits_for_a_progress_draft_in_progress_and_nothing_follows()
+    {
+        var prompt = await PromptAsync();
+        _indicator.Start(Ana, AnaChat, prompt);
+        Assert.True(await CallAsync());
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _telegram.DraftGate = gate;
+
+        var progress = _indicator.ShowProgressAsync(AnaChat, prompt, "🔧 Working…");
+        var stop = _indicator.StopAsync(AnaChat, prompt);
+        await Task.Delay(100, Ct);
+        Assert.False(stop.IsCompleted, "stop returned while a draft was still being sent");
+
+        gate.SetResult();
+        await Task.WhenAll(progress, stop).WaitAsync(TimeSpan.FromSeconds(5), Ct);
+        var drafts = _telegram.Drafts.Count;
+        await IdleAsync();
+        _time.Advance(TimeSpan.FromMinutes(1));
+
+        Assert.Equal(drafts, _telegram.Drafts.Count);
+        Assert.Equal(2, drafts);
+    }
+
+    [Fact]
+    public async Task With_the_typing_fallback_progress_shows_no_label()
+    {
+        _telegram.DraftFailure = new InvalidOperationException("drafts not allowed here");
+        var prompt = await PromptAsync();
+        _indicator.Start(Ana, AnaChat, prompt, canStop: true);
+        Assert.True(await CallAsync()); // the failed draft
+        Assert.True(await CallAsync()); // typing right away
+
+        await _indicator.ShowProgressAsync(AnaChat, prompt, "🔧 Working…");
+        Assert.True(await NextCallAsync(TelegramWorkingIndicator.TypingRefresh));
+
+        Assert.Equal(1, _telegram.DraftAttempts);
+        Assert.Empty(_telegram.Drafts);
+        Assert.Equal(2, _telegram.Typing.Count);
+        await _indicator.StopAsync(AnaChat);
+    }
+
+    [Fact]
+    public async Task The_running_prompt_is_found_by_its_draft_id_only()
+    {
+        var prompt = await PromptAsync();
+        _indicator.Start(Ana, AnaChat, prompt, canStop: true);
+        Assert.True(await CallAsync());
+        var draftId = TelegramWorkingIndicator.DraftId(prompt);
+
+        Assert.Equal((Ana, prompt), _indicator.FindByDraft(AnaChat, draftId));
+        Assert.Null(_indicator.FindByDraft(AnaChat, draftId + 1));
+        Assert.Null(_indicator.FindByDraft(AnaChat + 1, draftId));
+
+        await _indicator.StopAsync(AnaChat);
+        Assert.Null(_indicator.FindByDraft(AnaChat, draftId));
     }
 }

@@ -46,6 +46,11 @@ public sealed class TelegramPollingService(
                             await handler.HandleCallbackAsync(
                                 new TelegramIncomingCallback(callback.Id, pressedOn.Chat.Id, callback.Data, pressedOn.Chat.Type == ChatType.Private, pressedOn.MessageThreadId), stoppingToken);
                         }
+                        else if (update.StoppedMessageGeneration is { } stopped)
+                        {
+                            await handler.HandleGenerationStoppedAsync(
+                                new TelegramGenerationStopped(stopped.Chat.Id, stopped.MessageThreadId, stopped.DraftId, stopped.Chat.Type == ChatType.Private), stoppingToken);
+                        }
                         else if (update.CallbackQuery is { } orphan)
                         {
                             // A button on a message the bot can no longer see: nothing to resolve it against.

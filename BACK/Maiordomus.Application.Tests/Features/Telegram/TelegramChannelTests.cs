@@ -47,18 +47,47 @@ public class TelegramChannelTests
         };
         await _db.AddAsync(prompt);
 
-        await channel.ShowWorkingAsync(Ana, prompt.Id, "100", Ct);
+        await channel.ShowWorkingAsync(Ana, prompt.Id, "100", canStop: true, Ct);
         Assert.True(await _telegram.IndicatorCalls.WaitAsync(TimeSpan.FromSeconds(10), Ct));
         await channel.StopWorkingAsync("100", prompt.Id, Ct);
         await background.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(10), Ct);
 
-        Assert.Equal(100L, Assert.Single(_telegram.Drafts).ChatId);
+        var draft = Assert.Single(_telegram.Drafts);
+        Assert.Equal(100L, draft.ChatId);
+        Assert.True(draft.CanStop);
+    }
+
+    [Fact]
+    public async Task Show_progress_puts_the_label_on_the_chats_indicator_of_that_prompt()
+    {
+        var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(TestClock.DefaultStart);
+        var background = new TelegramBackgroundWork();
+        var indicator = new TelegramWorkingIndicator(_telegram, TelegramUpdateHandlerTests.Scopes(_db, time), time, background,
+            NullLogger<TelegramWorkingIndicator>.Instance);
+        var channel = new TelegramChatChannel(_telegram, NullLogger<TelegramChatChannel>.Instance, working: indicator);
+        var prompt = new ConversationMessage
+        {
+            Id = Guid.NewGuid(), ConversationId = Guid.NewGuid(), UserId = Ana, Direction = ConversationMessageDirection.Inbound,
+            Text = "hi", Status = ConversationMessageStatus.Delivered, CreatedAt = TestClock.DefaultStart,
+        };
+        await _db.AddAsync(prompt);
+        await channel.ShowWorkingAsync(Ana, prompt.Id, "100", canStop: false, Ct);
+        Assert.True(await _telegram.IndicatorCalls.WaitAsync(TimeSpan.FromSeconds(10), Ct));
+
+        await channel.ShowProgressAsync("100", prompt.Id, "🧠 Looking through memory…", Ct);
+        await channel.ShowProgressAsync("not-a-chat", prompt.Id, "🔧 Working…", Ct);
+        Assert.True(await _telegram.IndicatorCalls.WaitAsync(TimeSpan.FromSeconds(10), Ct));
+        await channel.StopWorkingAsync("100", prompt.Id, Ct);
+        await background.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(10), Ct);
+
+        Assert.Equal([(string.Empty, false), ("🧠 Looking through memory…", false)], _telegram.Drafts.Select(d => (d.Text, d.CanStop)));
     }
 
     [Fact]
     public async Task Working_calls_on_a_malformed_chat_or_without_an_indicator_do_nothing()
     {
-        await Channel().ShowWorkingAsync(Ana, Guid.NewGuid(), "100", Ct);
+        await Channel().ShowWorkingAsync(Ana, Guid.NewGuid(), "100", canStop: true, Ct);
+        await Channel().ShowProgressAsync("100", Guid.NewGuid(), "🔧 Working…", Ct);
         await Channel().StopWorkingAsync("100", Guid.NewGuid(), Ct);
         var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(TestClock.DefaultStart);
         var background = new TelegramBackgroundWork();
@@ -66,7 +95,7 @@ public class TelegramChannelTests
             NullLogger<TelegramWorkingIndicator>.Instance);
         var channel = new TelegramChatChannel(_telegram, NullLogger<TelegramChatChannel>.Instance, working: indicator);
 
-        await channel.ShowWorkingAsync(Ana, Guid.NewGuid(), "not-a-chat", Ct);
+        await channel.ShowWorkingAsync(Ana, Guid.NewGuid(), "not-a-chat", canStop: true, Ct);
         await channel.StopWorkingAsync("not-a-chat", Guid.NewGuid(), Ct);
         await background.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(10), Ct);
 

@@ -155,8 +155,8 @@ public sealed class TelegramBotApi(ITelegramBotClient client, TimeProvider time,
         new(keyboard.Rows.Select(row => row.Select(b =>
             b.Url is { } url ? InlineKeyboardButton.WithUrl(b.Text, url) : InlineKeyboardButton.WithCallbackData(b.Text, b.Data))));
 
-    public Task SendThinkingDraftAsync(long chatId, int? threadId, int draftId, CancellationToken ct) =>
-        client.SendMessageDraft(chatId, draftId, string.Empty, messageThreadId: threadId, cancellationToken: ct);
+    public Task SendThinkingDraftAsync(long chatId, int? threadId, int draftId, string text, bool canStop, CancellationToken ct) =>
+        client.SendMessageDraft(chatId, draftId, text, messageThreadId: threadId, canStop: canStop, cancellationToken: ct);
 
     public Task SendTypingAsync(long chatId, int? threadId, CancellationToken ct) =>
         client.SendChatAction(chatId, ChatAction.Typing, messageThreadId: threadId, cancellationToken: ct);
@@ -192,7 +192,7 @@ public sealed class TelegramBotApi(ITelegramBotClient client, TimeProvider time,
     }
 
     public Task<Update[]> GetUpdatesAsync(int offset, TimeSpan longPoll, CancellationToken ct) =>
-        client.GetUpdates(offset, limit: 100, timeout: (int)longPoll.TotalSeconds, allowedUpdates: [UpdateType.Message, UpdateType.CallbackQuery], cancellationToken: ct);
+        client.GetUpdates(offset, limit: 100, timeout: (int)longPoll.TotalSeconds, allowedUpdates: [UpdateType.Message, UpdateType.CallbackQuery, UpdateType.StoppedMessageGeneration], cancellationToken: ct);
 }
 
 public sealed class DisabledTelegramBotInfo : ITelegramBotInfo

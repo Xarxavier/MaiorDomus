@@ -23,8 +23,17 @@ public interface IChatChannel
     /// Shows on the chat that the assistant is working on the user's prompt (sent to the agent just now), until
     /// the prompt is no longer in flight or <see cref="StopWorkingAsync"/> is called. A courtesy: it returns at
     /// once, never throws and never delays the queue; one indicator per chat, a new prompt replaces the previous one.
+    /// With <paramref name="canStop"/> the indicator offers the user a way to stop the turn (the agent carrying the
+    /// prompt can cancel it); called again for the same prompt with true, it starts offering it.
     /// </summary>
-    Task ShowWorkingAsync(Guid userId, Guid promptId, string externalChatId, CancellationToken ct);
+    Task ShowWorkingAsync(Guid userId, Guid promptId, string externalChatId, bool canStop, CancellationToken ct);
+
+    /// <summary>
+    /// Shows <paramref name="label"/> (a fixed text, never agent input) on the chat's working indicator of
+    /// <paramref name="promptId"/>, at once and on later refreshes. Nothing happens when the indicator shows another
+    /// prompt or is stopped. A courtesy: never throws.
+    /// </summary>
+    Task ShowProgressAsync(string externalChatId, Guid promptId, string label, CancellationToken ct);
 
     /// <summary>
     /// Ends the chat's working indicator for <paramref name="promptId"/> before its reply (or error) is sent, so

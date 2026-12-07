@@ -502,8 +502,8 @@ public class TelegramUpdateHandlerTests
             }
         }
 
-        /// <summary>Every "Thinking…" draft sent, in order, failed ones excluded.</summary>
-        public List<(long ChatId, int? ThreadId, int DraftId)> Drafts { get; } = [];
+        /// <summary>Every draft sent, in order, failed ones excluded; empty text is the "Thinking…" placeholder.</summary>
+        public List<(long ChatId, int? ThreadId, int DraftId, string Text, bool CanStop)> Drafts { get; } = [];
         public Exception? DraftFailure { get; set; }
         public int DraftAttempts { get; private set; }
 
@@ -513,20 +513,33 @@ public class TelegramUpdateHandlerTests
         /// <summary>Completed after each draft or typing call, so tests can wait for the indicator's next refresh.</summary>
         public SemaphoreSlim IndicatorCalls { get; } = new(0);
 
-        public Task SendThinkingDraftAsync(long chatId, int? threadId, int draftId, CancellationToken ct)
+        /// <summary>When set, each draft call waits for it (after counting the attempt), so tests can hold a send in progress.</summary>
+        public TaskCompletionSource? DraftGate { get; set; }
+
+        public async Task SendThinkingDraftAsync(long chatId, int? threadId, int draftId, string text, bool canStop, CancellationToken ct)
         {
             try
             {
+                TaskCompletionSource? gate;
                 lock (Sent)
                 {
                     DraftAttempts++;
+                    gate = DraftGate;
+                }
+
+                if (gate is not null)
+                {
+                    await gate.Task.WaitAsync(ct);
+                }
+
+                lock (Sent)
+                {
                     if (DraftFailure is { } failure)
                     {
-                        return Task.FromException(failure);
+                        throw failure;
                     }
 
-                    Drafts.Add((chatId, threadId, draftId));
-                    return Task.CompletedTask;
+                    Drafts.Add((chatId, threadId, draftId, text, canStop));
                 }
             }
             finally
@@ -629,6 +642,20 @@ public class TelegramUpdateHandlerTests
         {
             DisconnectedTokens.Add(tokenId);
             return Task.CompletedTask;
+        }
+
+        /// <summary>Prompts the chat asked to stop, in order; <see cref="CancelResult"/> is the answer.</summary>
+        public List<(Guid UserId, Guid PromptId)> Cancels { get; } = [];
+        public bool CancelResult { get; set; } = true;
+
+        public Task<bool> CancelPromptAsync(Guid userId, Guid promptId, CancellationToken ct)
+        {
+            lock (Cancels)
+            {
+                Cancels.Add((userId, promptId));
+            }
+
+            return Task.FromResult(CancelResult);
         }
 
         /// <summary>Work switches applied, in order.</summary>

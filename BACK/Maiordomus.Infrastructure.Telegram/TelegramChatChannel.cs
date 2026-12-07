@@ -73,14 +73,22 @@ public sealed class TelegramChatChannel(
         }
     }
 
-    public Task ShowWorkingAsync(Guid userId, Guid promptId, string externalChatId, CancellationToken ct)
+    public Task ShowWorkingAsync(Guid userId, Guid promptId, string externalChatId, bool canStop, CancellationToken ct)
     {
         if (working is not null && TryParseChatId(externalChatId, out var chatId))
         {
-            working.Start(userId, chatId, promptId);
+            working.Start(userId, chatId, promptId, canStop);
         }
 
         return Task.CompletedTask;
+    }
+
+    public async Task ShowProgressAsync(string externalChatId, Guid promptId, string label, CancellationToken ct)
+    {
+        if (working is not null && TryParseChatId(externalChatId, out var chatId))
+        {
+            await working.ShowProgressAsync(chatId, promptId, label);
+        }
     }
 
     public async Task StopWorkingAsync(string externalChatId, Guid promptId, CancellationToken ct)
