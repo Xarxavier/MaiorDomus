@@ -39,7 +39,7 @@ public sealed class TelegramPollingService(
                         {
                             await handler.HandleAsync(
                                 new TelegramIncomingMessage(message.Chat.Id, message.Id, message.Text, message.Chat.Type == ChatType.Private, message.MessageThreadId,
-                                    IsService: !TelegramIncomingMessage.IsContent(message.Type)), stoppingToken);
+                                    IsService: !TelegramIncomingMessage.IsContent(message.Type), TopicClosed: message.Type == MessageType.ForumTopicClosed), stoppingToken);
                         }
                         else if (update.CallbackQuery is { Message: { } pressedOn } callback)
                         {

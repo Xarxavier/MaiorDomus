@@ -23,6 +23,15 @@ public sealed class TelegramTopics(ITelegramApi telegram, ITelegramBotInfo botIn
     /// <summary>After a failed creation of the assistant's topic, eager attempts for that user wait this long (each one is a Telegram call).</summary>
     public static readonly TimeSpan FailureCooldown = TimeSpan.FromMinutes(5);
 
+    /// <summary>How often, at most, the assistant's stored topic is checked (reopened) on a user's updates.</summary>
+    public static readonly TimeSpan AliveCheckInterval = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// A check re-creates a user's assistant topic at most once in this window: should Telegram ever report a live topic as
+    /// gone, the bot would otherwise make a new topic on every check. Within it the stored topic is kept (a send still heals it).
+    /// </summary>
+    public static readonly TimeSpan RecreateWindow = TimeSpan.FromDays(1);
+
     /// <summary>How long the buttons of a <c>/topics_reset</c> confirmation stay valid.</summary>
     public static readonly TimeSpan ResetConfirmationTime = TimeSpan.FromMinutes(2);
 
@@ -37,6 +46,8 @@ public sealed class TelegramTopics(ITelegramApi telegram, ITelegramBotInfo botIn
 
     private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _locks = new();
     private readonly ConcurrentDictionary<(Guid UserId, string Key), DateTimeOffset> _failedAt = new();
+    private readonly ConcurrentDictionary<Guid, DateTimeOffset> _checkedAt = new();
+    private readonly ConcurrentDictionary<Guid, DateTimeOffset> _recreatedAt = new();
     private readonly ConcurrentDictionary<Guid, (string Key, DateTimeOffset ExpiresAt)> _pendingResets = new();
 
     public Task<bool> EnabledAsync(CancellationToken ct) => telegram.TopicsEnabledAsync(ct);
@@ -76,6 +87,56 @@ public sealed class TelegramTopics(ITelegramApi telegram, ITelegramBotInfo botIn
         return eager && InCooldown((userId, WorkspaceProjects.AssistantKey))
             ? new TopicCreation(null, Attempted: false)
             : await CreateAsync(userId, chatId, WorkspaceProjects.AssistantKey, AssistantTitle, replacing: null, ct);
+    }
+
+    /// <summary>
+    /// The assistant's topic, made sure it is still usable: created when there is none (as <see cref="EnsureAssistantAsync"/>),
+    /// otherwise reopened in Telegram (<c>reopenForumTopic</c>), which also reveals a topic the user deleted; that one is
+    /// forgotten and created again. The check runs at most once per <see cref="AliveCheckInterval"/> per user, or always with
+    /// <paramref name="force"/> (which also ignores the creation cooldown). A failing check keeps the stored topic: the
+    /// self-healing send still recreates it if it turns out to be gone.
+    /// </summary>
+    public async Task<TopicCreation> EnsureAssistantAliveAsync(Guid userId, long chatId, bool force, CancellationToken ct)
+    {
+        var ensured = await EnsureAssistantAsync(userId, chatId, eager: !force, ct);
+        if (ensured is not { Topic: { } topic, Created: false })
+        {
+            return ensured;
+        }
+
+        var now = time.GetUtcNow();
+        if (!force && _checkedAt.TryGetValue(userId, out var checkedAt) && now - checkedAt < AliveCheckInterval)
+        {
+            return ensured;
+        }
+
+        _checkedAt[userId] = now;
+        bool exists;
+        try
+        {
+            exists = await telegram.ReopenTopicAsync(chatId, topic.ThreadId, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Checking the assistant topic of chat {ChatId} failed; keeping it.", chatId);
+            return ensured;
+        }
+
+        if (exists)
+        {
+            return ensured;
+        }
+
+        if (_recreatedAt.TryGetValue(userId, out var recreatedAt) && now - recreatedAt < RecreateWindow)
+        {
+            logger.LogWarning("The assistant topic of chat {ChatId} was reported gone again within a day of re-creating it; keeping it.", chatId);
+            return ensured;
+        }
+
+        _recreatedAt[userId] = now;
+        logger.LogInformation("The assistant topic of chat {ChatId} is gone; forgetting it and creating it again.", chatId);
+        await ForgetAsync(userId, topic, ct);
+        return await CreateAsync(userId, chatId, WorkspaceProjects.AssistantKey, AssistantTitle, topic, ct);
     }
 
     /// <summary>A failure younger than <see cref="FailureCooldown"/>; older ones are dropped here.</summary>

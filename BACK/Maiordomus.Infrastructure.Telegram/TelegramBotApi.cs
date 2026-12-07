@@ -92,6 +92,24 @@ public sealed class TelegramBotApi(ITelegramBotClient client, TimeProvider time,
         }
     }
 
+    public async Task<bool> ReopenTopicAsync(long chatId, int threadId, CancellationToken ct)
+    {
+        try
+        {
+            await client.ReopenForumTopic(chatId, threadId, cancellationToken: ct);
+            return true;
+        }
+        catch (ApiRequestException ex) when (IsTopicGone(ex))
+        {
+            return false;
+        }
+        catch (ApiRequestException ex) when (ex.ErrorCode == 400 && ex.Message.Contains("TOPIC_NOT_MODIFIED", StringComparison.OrdinalIgnoreCase))
+        {
+            // Open already.
+            return true;
+        }
+    }
+
     /// <summary>
     /// The errors Telegram answers for a topic that was deleted (by the user or the bot): "message thread not found",
     /// <c>TOPIC_DELETED</c>, <c>TOPIC_ID_INVALID</c>.

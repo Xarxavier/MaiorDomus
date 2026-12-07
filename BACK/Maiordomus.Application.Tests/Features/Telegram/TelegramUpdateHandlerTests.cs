@@ -489,6 +489,19 @@ public class TelegramUpdateHandlerTests
             }
         }
 
+        /// <summary>Every reopenForumTopic call, in order; a topic in <see cref="GoneTopics"/> is reported gone.</summary>
+        public List<(long ChatId, int ThreadId)> Reopens { get; } = [];
+        public Exception? ReopenFailure { get; set; }
+
+        public Task<bool> ReopenTopicAsync(long chatId, int threadId, CancellationToken ct)
+        {
+            lock (Sent)
+            {
+                Reopens.Add((chatId, threadId));
+                return ReopenFailure is { } failure ? Task.FromException<bool>(failure) : Task.FromResult(!GoneTopics.Contains(threadId));
+            }
+        }
+
         /// <summary>Every "Thinking…" draft sent, in order, failed ones excluded.</summary>
         public List<(long ChatId, int? ThreadId, int DraftId)> Drafts { get; } = [];
         public Exception? DraftFailure { get; set; }

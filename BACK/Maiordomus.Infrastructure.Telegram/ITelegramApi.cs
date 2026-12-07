@@ -42,6 +42,12 @@ public interface ITelegramApi
     /// </summary>
     Task<bool> DeleteTopicAsync(long chatId, int threadId, CancellationToken ct);
 
+    /// <summary>
+    /// Reopens a topic of the user's private chat (<c>reopenForumTopic</c>), which also tells whether it still exists:
+    /// true when it is open now (reopened, or open already), false when it was deleted.
+    /// </summary>
+    Task<bool> ReopenTopicAsync(long chatId, int threadId, CancellationToken ct);
+
     /// <summary>Whether topic mode is on for the bot's private chats (BotFather setting, <c>getMe</c>'s <c>has_topics_enabled</c>).</summary>
     Task<bool> TopicsEnabledAsync(CancellationToken ct);
 

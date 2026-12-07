@@ -588,4 +588,122 @@ public class TelegramTopicModeTests
         Assert.Empty(_telegram.InTopics);
         Assert.Equal(TelegramBotTexts.UnknownButton, _telegram.Answers[^1].Text);
     }
+
+    /// <summary>The assistant topic stored for Ana (after a first message created it).</summary>
+    private async Task<int> AssistantThreadAsync() =>
+        Assert.Single(await _db.AllAsync<TelegramTopic>(), t => t.Key == WorkspaceProjects.AssistantKey).ThreadId;
+
+    [Fact]
+    public async Task An_assistant_topic_the_user_deleted_is_created_again_on_the_next_message()
+    {
+        await LinkAsync();
+        await Send("hello");
+        var deleted = await AssistantThreadAsync();
+        _telegram.GoneTopics.Add(deleted);
+        _clock.Advance(TelegramTopics.AliveCheckInterval);
+
+        await Send("again", messageId: 6);
+
+        var recreated = await AssistantThreadAsync();
+        Assert.NotEqual(deleted, recreated);
+        Assert.Equal(TelegramTopics.AssistantTitle, _telegram.CreatedTopics[^1].Name);
+        Assert.Equal([Ana, Ana], _relay.Queued);
+    }
+
+    [Fact]
+    public async Task The_assistant_topic_is_checked_at_most_once_per_interval()
+    {
+        await LinkAsync();
+        await Send("hello"); // creates it: nothing to check
+        var assistant = await AssistantThreadAsync();
+
+        await Send("two", messageId: 6);
+        await Send("three", messageId: 7);
+        Assert.Equal([(AnaChat, assistant)], _telegram.Reopens);
+
+        _clock.Advance(TelegramTopics.AliveCheckInterval);
+        await Send("four", messageId: 8);
+
+        Assert.Equal([(AnaChat, assistant), (AnaChat, assistant)], _telegram.Reopens);
+        Assert.Single(_telegram.CreatedTopics);
+    }
+
+    [Fact]
+    public async Task Closing_the_assistant_topic_reopens_it_at_once_without_a_reply()
+    {
+        await LinkAsync();
+        await Send("hello");
+        var assistant = await AssistantThreadAsync();
+        var sentBefore = _telegram.Sent.Count;
+
+        await Handler().HandleAsync(new TelegramIncomingMessage(AnaChat, 9, null, IsPrivateChat: true, assistant, IsService: true, TopicClosed: true), Ct);
+
+        Assert.Equal([(AnaChat, assistant)], _telegram.Reopens);
+        Assert.Equal(sentBefore, _telegram.Sent.Count);
+        Assert.Empty(_relay.Queued.Skip(1));
+    }
+
+    [Fact]
+    public async Task Closing_a_project_topic_or_another_service_event_reopens_nothing()
+    {
+        await LinkAsync();
+        var project = await OpenRepoAsync();
+
+        await Handler().HandleAsync(new TelegramIncomingMessage(AnaChat, 9, null, IsPrivateChat: true, project, IsService: true, TopicClosed: true), Ct);
+        await Handler().HandleAsync(new TelegramIncomingMessage(AnaChat, 10, null, IsPrivateChat: true, project, IsService: true), Ct);
+
+        Assert.Empty(_telegram.Reopens);
+    }
+
+    [Fact]
+    public async Task Asistente_with_a_deleted_topic_creates_it_again_greets_there_and_links_the_new_one()
+    {
+        await LinkAsync();
+        await Send("hello");
+        var deleted = await AssistantThreadAsync();
+        _telegram.GoneTopics.Add(deleted);
+
+        await Send("/asistente", messageId: 6); // within the interval: /asistente always checks
+
+        var recreated = await AssistantThreadAsync();
+        Assert.NotEqual(deleted, recreated);
+        Assert.Equal((recreated, TelegramBotTexts.AssistantTopicGreeting), (_telegram.InTopics[^1].ThreadId!.Value, _telegram.InTopics[^1].Text));
+        Assert.Equal(TelegramBotTexts.AssistantTopicLink($"https://t.me/maiordomus_test_bot/{recreated}"), _telegram.Sent[^1].Text);
+    }
+
+    [Fact]
+    public async Task A_check_recreates_the_assistant_topic_at_most_once_a_day()
+    {
+        await LinkAsync();
+        await Send("hello");
+        _telegram.GoneTopics.Add(await AssistantThreadAsync());
+        _clock.Advance(TelegramTopics.AliveCheckInterval);
+        await Send("two", messageId: 6);
+        var recreated = await AssistantThreadAsync();
+        _telegram.GoneTopics.Add(recreated); // Telegram wrongly reports the new one gone too
+
+        _clock.Advance(TelegramTopics.AliveCheckInterval);
+        await Send("three", messageId: 7);
+        Assert.Equal(recreated, await AssistantThreadAsync());
+        Assert.Equal(2, _telegram.CreatedTopics.Count);
+
+        _clock.Advance(TelegramTopics.RecreateWindow);
+        await Send("four", messageId: 8);
+        Assert.Equal(3, _telegram.CreatedTopics.Count);
+    }
+
+    [Fact]
+    public async Task A_failing_check_keeps_the_stored_topic_and_the_message_goes_on()
+    {
+        await LinkAsync();
+        await Send("hello");
+        var assistant = await AssistantThreadAsync();
+        _telegram.ReopenFailure = new HttpRequestException("down");
+
+        await Send("again", messageId: 6);
+
+        Assert.Equal(assistant, await AssistantThreadAsync());
+        Assert.Single(_telegram.CreatedTopics);
+        Assert.Equal([Ana, Ana], _relay.Queued);
+    }
 }

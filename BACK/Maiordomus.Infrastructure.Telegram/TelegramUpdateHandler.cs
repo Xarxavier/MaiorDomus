@@ -22,9 +22,10 @@ namespace Maiordomus.Infrastructure.Telegram;
 /// <see cref="IsPrivateChat"/> is false for groups, supergroups and channels, where anyone in the chat could
 /// speak for the linked user. <see cref="ThreadId"/> is the topic it was written in (topic mode), else null.
 /// <see cref="IsService"/> marks a service message (a topic created, renamed or closed, a message pinned...): nobody
-/// wrote it, so it gets no reply.
+/// wrote it, so it gets no reply. <see cref="TopicClosed"/> marks the service message of a topic being closed.
 /// </summary>
-public sealed record TelegramIncomingMessage(long ChatId, int MessageId, string? Text, bool IsPrivateChat, int? ThreadId = null, bool IsService = false)
+public sealed record TelegramIncomingMessage(long ChatId, int MessageId, string? Text, bool IsPrivateChat, int? ThreadId = null, bool IsService = false,
+    bool TopicClosed = false)
 {
     /// <summary>Message types a person sends; everything else (topic and pin events, unknown types) is a service message.</summary>
     public static bool IsContent(MessageType type) => type is MessageType.Text or MessageType.Photo or MessageType.Audio or MessageType.Video
@@ -76,6 +77,11 @@ public sealed class TelegramUpdateHandler(
         if (message.IsService)
         {
             // Telegram reports topic and pin events as messages; answering them would only add noise to the chat.
+            if (message is { TopicClosed: true, IsPrivateChat: true, ThreadId: { } closed })
+            {
+                await ReopenIfAssistantTopicAsync(message.ChatId, closed, ct);
+            }
+
             return;
         }
 
@@ -609,11 +615,35 @@ public sealed class TelegramUpdateHandler(
     {
         try
         {
-            _assistantTopic = await topics!.EnsureAssistantAsync(user, chatId, eager: true, ct);
+            _assistantTopic = await topics!.EnsureAssistantAliveAsync(user, chatId, force: false, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger.LogWarning(ex, "Ensuring the assistant topic in chat {ChatId} failed.", chatId);
+        }
+    }
+
+    /// <summary>
+    /// A topic was closed: when it is the assistant's (of an awake user, in topic mode) it is reopened at once, so the
+    /// user can always write there. Any other topic stays closed. A failure is only logged.
+    /// </summary>
+    private async Task ReopenIfAssistantTopicAsync(long chatId, int threadId, CancellationToken ct)
+    {
+        try
+        {
+            if (topics is null || !await workspace.TopicModeAsync(ct)
+                || (await resolveChat.ExecuteAsync(ct, new ResolveTelegramChatRequest(chatId))).UserId is not { } user
+                || await workspace.IsAsleepAsync(user, ct)
+                || await topics.FindByThreadAsync(user, chatId, threadId, ct) is not { Key: WorkspaceProjects.AssistantKey })
+            {
+                return;
+            }
+
+            await topics.EnsureAssistantAliveAsync(user, chatId, force: true, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Reopening the assistant topic in chat {ChatId} failed.", chatId);
         }
     }
 
@@ -639,10 +669,11 @@ public sealed class TelegramUpdateHandler(
 
     private async Task<string> AssistantTopicLinkAsync(Guid user, long chatId, CancellationToken ct)
     {
-        // The eager ensure of this update already found, created or failed to create it: no second createForumTopic.
-        var ensured = _assistantTopic is { Topic: not null } or { Attempted: true }
+        // The eager ensure of this update just created it or failed to: no second createForumTopic. Otherwise the stored
+        // topic is checked now, whatever the interval, so the link never points at a deleted or closed topic.
+        var ensured = _assistantTopic is { Attempted: true }
             ? _assistantTopic
-            : await topics!.EnsureAssistantAsync(user, chatId, eager: false, ct);
+            : await topics!.EnsureAssistantAliveAsync(user, chatId, force: true, ct);
         if (ensured.Topic is not { } topic)
         {
             return TelegramBotTexts.AssistantTopicUnavailable;
