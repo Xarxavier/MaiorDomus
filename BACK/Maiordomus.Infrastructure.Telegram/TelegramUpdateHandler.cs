@@ -62,6 +62,9 @@ public sealed class TelegramUpdateHandler(
     TelegramTopics? topics = null)
 {
     /// <summary>The topic of the update being handled: the bot's replies go back to it. One handler per update.</summary>
+    /// <summary>Reaction set on a message the assistant received (a standard Telegram reaction); Claude may replace it later.</summary>
+    public const string ReceivedReaction = "👀";
+
     private int? _thread;
 
     /// <summary>What this update's eager ensure of the assistant's topic did: <c>/asistente</c> builds on it.</summary>
@@ -496,9 +499,23 @@ public sealed class TelegramUpdateHandler(
             return;
         }
 
+        await ReactReceivedAsync(message, ct);
         if (!await relay.PromptQueuedAsync(user, ct))
         {
             await ReplyAsync(message.ChatId, TelegramBotTexts.Offline, ct);
+        }
+    }
+
+    /// <summary>Marks the user's message as received (<see cref="ReceivedReaction"/>); a courtesy, so a failure is only logged.</summary>
+    private async Task ReactReceivedAsync(TelegramIncomingMessage message, CancellationToken ct)
+    {
+        try
+        {
+            await telegram.SetReactionAsync(message.ChatId, message.MessageId, ReceivedReaction, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Reacting on received Telegram message {MessageId} in chat {ChatId} failed.", message.MessageId, message.ChatId);
         }
     }
 

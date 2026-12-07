@@ -1,6 +1,7 @@
 using Maiordomus.Application.Features.Conversations.CancelPendingPrompts;
 using Maiordomus.Application.Features.Conversations.GetLastReply;
 using Maiordomus.Application.Features.Conversations.GetNextPendingPrompt;
+using Maiordomus.Application.Features.Conversations.IsPromptInFlight;
 using Maiordomus.Application.Features.Conversations.ReactToCurrentMessage;
 using Maiordomus.Application.Features.Conversations.ReceiveInboundMessage;
 using Maiordomus.Application.Features.Conversations.RecordAgentError;
@@ -24,6 +25,7 @@ public static class ServiceExtensions
         services.AddScoped<IReactToCurrentMessageHandler, ReactToCurrentMessageHandler>();
         services.AddScoped<IGetLastReplyHandler, GetLastReplyHandler>();
         services.AddScoped<ICancelPendingPromptsHandler, CancelPendingPromptsHandler>();
+        services.AddScoped<IIsPromptInFlightHandler, IsPromptInFlightHandler>();
         return services;
     }
 }

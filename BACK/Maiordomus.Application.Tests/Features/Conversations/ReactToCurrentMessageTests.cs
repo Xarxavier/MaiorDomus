@@ -199,5 +199,9 @@ public class ReactToCurrentMessageTests
             Reactions.Add((externalChatId, channelMessageId, emoji));
             return Task.FromResult(Succeeds);
         }
+
+        public Task ShowWorkingAsync(Guid userId, Guid promptId, string externalChatId, CancellationToken ct) => Task.CompletedTask;
+
+        public Task StopWorkingAsync(string externalChatId, Guid promptId, CancellationToken ct) => Task.CompletedTask;
     }
 }

@@ -7,7 +7,11 @@ namespace Maiordomus.Infrastructure.Telegram;
 
 /// <summary>Delivers agent replies and server notices to Telegram chats, split to the message size limit.</summary>
 /// <remarks>In topic mode the assistant's replies and notices go to the user's assistant topic.</remarks>
-public sealed class TelegramChatChannel(ITelegramApi telegram, ILogger<TelegramChatChannel> logger, TelegramTopics? topics = null) : IChatChannel
+public sealed class TelegramChatChannel(
+    ITelegramApi telegram,
+    ILogger<TelegramChatChannel> logger,
+    TelegramTopics? topics = null,
+    TelegramWorkingIndicator? working = null) : IChatChannel
 {
     public string Name => ConversationChannels.Telegram;
 
@@ -66,6 +70,24 @@ public sealed class TelegramChatChannel(ITelegramApi telegram, ILogger<TelegramC
         {
             logger.LogWarning(ex, "Reacting on Telegram message {MessageId} in chat {ChatId} failed.", messageId, chatId);
             return false;
+        }
+    }
+
+    public Task ShowWorkingAsync(Guid userId, Guid promptId, string externalChatId, CancellationToken ct)
+    {
+        if (working is not null && TryParseChatId(externalChatId, out var chatId))
+        {
+            working.Start(userId, chatId, promptId);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public async Task StopWorkingAsync(string externalChatId, Guid promptId, CancellationToken ct)
+    {
+        if (working is not null && TryParseChatId(externalChatId, out var chatId))
+        {
+            await working.StopAsync(chatId, promptId);
         }
     }
 

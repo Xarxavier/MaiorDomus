@@ -33,6 +33,48 @@ public class TelegramChannelTests
     }
 
     [Fact]
+    public async Task Show_working_starts_the_indicator_on_the_chat_and_stop_working_ends_it()
+    {
+        var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(TestClock.DefaultStart);
+        var background = new TelegramBackgroundWork();
+        var indicator = new TelegramWorkingIndicator(_telegram, TelegramUpdateHandlerTests.Scopes(_db, time), time, background,
+            NullLogger<TelegramWorkingIndicator>.Instance);
+        var channel = new TelegramChatChannel(_telegram, NullLogger<TelegramChatChannel>.Instance, working: indicator);
+        var prompt = new ConversationMessage
+        {
+            Id = Guid.NewGuid(), ConversationId = Guid.NewGuid(), UserId = Ana, Direction = ConversationMessageDirection.Inbound,
+            Text = "hi", Status = ConversationMessageStatus.Delivered, CreatedAt = TestClock.DefaultStart,
+        };
+        await _db.AddAsync(prompt);
+
+        await channel.ShowWorkingAsync(Ana, prompt.Id, "100", Ct);
+        Assert.True(await _telegram.IndicatorCalls.WaitAsync(TimeSpan.FromSeconds(10), Ct));
+        await channel.StopWorkingAsync("100", prompt.Id, Ct);
+        await background.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(10), Ct);
+
+        Assert.Equal(100L, Assert.Single(_telegram.Drafts).ChatId);
+    }
+
+    [Fact]
+    public async Task Working_calls_on_a_malformed_chat_or_without_an_indicator_do_nothing()
+    {
+        await Channel().ShowWorkingAsync(Ana, Guid.NewGuid(), "100", Ct);
+        await Channel().StopWorkingAsync("100", Guid.NewGuid(), Ct);
+        var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(TestClock.DefaultStart);
+        var background = new TelegramBackgroundWork();
+        var indicator = new TelegramWorkingIndicator(_telegram, TelegramUpdateHandlerTests.Scopes(_db, time), time, background,
+            NullLogger<TelegramWorkingIndicator>.Instance);
+        var channel = new TelegramChatChannel(_telegram, NullLogger<TelegramChatChannel>.Instance, working: indicator);
+
+        await channel.ShowWorkingAsync(Ana, Guid.NewGuid(), "not-a-chat", Ct);
+        await channel.StopWorkingAsync("not-a-chat", Guid.NewGuid(), Ct);
+        await background.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(10), Ct);
+
+        Assert.Empty(_telegram.Drafts);
+        Assert.Empty(_telegram.Typing);
+    }
+
+    [Fact]
     public async Task A_chat_id_that_is_not_a_Telegram_id_is_refused()
     {
         Assert.False(await Channel().SendAsync("not-a-chat", "hi", Ct));

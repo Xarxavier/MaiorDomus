@@ -137,6 +137,12 @@ public sealed class TelegramBotApi(ITelegramBotClient client, TimeProvider time,
         new(keyboard.Rows.Select(row => row.Select(b =>
             b.Url is { } url ? InlineKeyboardButton.WithUrl(b.Text, url) : InlineKeyboardButton.WithCallbackData(b.Text, b.Data))));
 
+    public Task SendThinkingDraftAsync(long chatId, int? threadId, int draftId, CancellationToken ct) =>
+        client.SendMessageDraft(chatId, draftId, string.Empty, messageThreadId: threadId, cancellationToken: ct);
+
+    public Task SendTypingAsync(long chatId, int? threadId, CancellationToken ct) =>
+        client.SendChatAction(chatId, ChatAction.Typing, messageThreadId: threadId, cancellationToken: ct);
+
     public Task SetReactionAsync(long chatId, int messageId, string emoji, CancellationToken ct) =>
         client.SetMessageReaction(chatId, messageId, [new ReactionTypeEmoji { Emoji = emoji }], cancellationToken: ct);
 

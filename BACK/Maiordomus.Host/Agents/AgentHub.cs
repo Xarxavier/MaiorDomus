@@ -36,6 +36,9 @@ public sealed class AgentHub(
     public const int MaxLoggedErrorLength = 200;
     public const string AgentErrorText = "Your agent could not answer this message. Please try again.";
 
+    /// <summary>Reaction set on the user's message when its prompt failed or timed out (a standard Telegram reaction).</summary>
+    public const string FailedReaction = "😢";
+
     /// <summary>Response header of a refused upgrade while the user's assistant is asleep; its value is <see cref="AsleepState"/>.</summary>
     public const string StateHeader = "X-Maiordomus-Agent-State";
     public const string AsleepState = "asleep";
@@ -604,6 +607,7 @@ public sealed class AgentHub(
             return;
         }
 
+        await StopWorkingAsync(recorded.Channel, recorded.ExternalChatId, reply.Id, ct);
         await DeliverAsync(recorded.Channel, recorded.ExternalChatId, recorded.Text, ct);
     }
 
@@ -630,7 +634,9 @@ public sealed class AgentHub(
         }
 
         logger.LogInformation("Agent of user {UserId} failed prompt {PromptId}: {Code}.", userId, error.Id, code);
+        await StopWorkingAsync(recorded.Channel, recorded.ExternalChatId, error.Id, ct);
         await DeliverAsync(recorded.Channel, recorded.ExternalChatId, AgentErrorText, ct);
+        await ReactFailedAsync(recorded.Channel, recorded.ExternalChatId, recorded.ChannelMessageId, ct);
     }
 
     /// <summary>Only the connection a command went out on may answer it; anything else is an echo nobody asked for.</summary>
@@ -701,7 +707,9 @@ public sealed class AgentHub(
             foreach (var failed in next.TimedOut)
             {
                 logger.LogWarning("Prompt {PromptId} of user {UserId} timed out in flight.", failed.Id, userId);
+                await StopWorkingAsync(failed.Channel, failed.ExternalChatId, failed.Id, ct);
                 await DeliverAsync(failed.Channel, failed.ExternalChatId, TimedOutText, ct);
+                await ReactFailedAsync(failed.Channel, failed.ExternalChatId, failed.ChannelMessageId, ct);
             }
 
             if (next.Prompt is not { } prompt)
@@ -730,6 +738,7 @@ public sealed class AgentHub(
 
             // A failed send leaves the prompt in flight; the next connection sends it again.
             await SendQuietlyAsync(userId, target.Socket, AgentProtocol.Prompt(prompt.Id, prompt.ConversationId, prompt.Text, prompt.SessionId, prompt.SessionTainted), ct);
+            await ShowWorkingAsync(userId, prompt, ct);
         }
         finally
         {
@@ -812,6 +821,60 @@ public sealed class AgentHub(
         if (!await channel.SendAsync(externalChatId, text, ct))
         {
             logger.LogWarning("Delivering a message on channel '{Channel}' failed.", channelName);
+        }
+    }
+
+    /// <summary>The chat shows the assistant is working on the prompt just sent; a courtesy, so a failure is only logged.</summary>
+    private async Task ShowWorkingAsync(Guid userId, PendingPrompt prompt, CancellationToken ct)
+    {
+        if (!_channels.TryGetValue(prompt.Channel, out var channel))
+        {
+            return;
+        }
+
+        try
+        {
+            await channel.ShowWorkingAsync(userId, prompt.Id, prompt.ExternalChatId, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Showing the working indicator on channel '{Channel}' failed.", prompt.Channel);
+        }
+    }
+
+    /// <summary>Ends the chat's working indicator before an answer goes out; a failure is only logged.</summary>
+    private async Task StopWorkingAsync(string channelName, string externalChatId, Guid promptId, CancellationToken ct)
+    {
+        if (!_channels.TryGetValue(channelName, out var channel))
+        {
+            return;
+        }
+
+        try
+        {
+            await channel.StopWorkingAsync(externalChatId, promptId, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Stopping the working indicator on channel '{Channel}' failed.", channelName);
+        }
+    }
+
+    /// <summary>Marks the user's message of a failed prompt with <see cref="FailedReaction"/>; a courtesy, never failing the caller.</summary>
+    private async Task ReactFailedAsync(string channelName, string externalChatId, string? channelMessageId, CancellationToken ct)
+    {
+        if (channelMessageId is null || !_channels.TryGetValue(channelName, out var channel))
+        {
+            return;
+        }
+
+        try
+        {
+            await channel.ReactAsync(externalChatId, channelMessageId, FailedReaction, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Reacting on a failed prompt's message on channel '{Channel}' failed.", channelName);
         }
     }
 

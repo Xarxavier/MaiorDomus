@@ -42,6 +42,6 @@ public sealed class RecordAgentErrorHandler(IMaiordomusDb db) : IRecordAgentErro
             await db.SaveChangesAsync(ct);
         }
 
-        return new RecordAgentErrorResponse(conversation.Channel, conversation.ExternalChatId);
+        return new RecordAgentErrorResponse(conversation.Channel, conversation.ExternalChatId, prompt.ChannelMessageId);
     }
 }

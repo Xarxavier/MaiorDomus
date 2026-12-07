@@ -72,9 +72,10 @@ public sealed class GetNextPendingPromptHandler(IMaiordomusDb db, TimeProvider t
         var prompt = next is null
             ? null
             : new PendingPrompt(next.Id, next.ConversationId, next.Text, conversations[next.ConversationId].ClaudeSessionId,
-                conversations[next.ConversationId] is { ClaudeSessionId: not null, SessionTainted: true });
+                conversations[next.ConversationId] is { ClaudeSessionId: not null, SessionTainted: true },
+                conversations[next.ConversationId].Channel, conversations[next.ConversationId].ExternalChatId);
         var failed = timedOut
-            .Select(m => new FailedPrompt(m.Id, conversations[m.ConversationId].Channel, conversations[m.ConversationId].ExternalChatId))
+            .Select(m => new FailedPrompt(m.Id, conversations[m.ConversationId].Channel, conversations[m.ConversationId].ExternalChatId, m.ChannelMessageId))
             .ToList();
         return new GetNextPendingPromptResponse(prompt, failed);
     }

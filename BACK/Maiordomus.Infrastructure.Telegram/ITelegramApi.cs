@@ -44,6 +44,16 @@ public interface ITelegramApi
 
     /// <summary>Whether topic mode is on for the bot's private chats (BotFather setting, <c>getMe</c>'s <c>has_topics_enabled</c>).</summary>
     Task<bool> TopicsEnabledAsync(CancellationToken ct);
+
+    /// <summary>
+    /// Shows Telegram's "Thinking…" placeholder in a private chat (<c>sendMessageDraft</c> with empty text), in a topic
+    /// (<paramref name="threadId"/>) or the chat itself. A draft lives about 30 s and goes away when the bot sends a
+    /// message; the same non-zero <paramref name="draftId"/> updates it in place.
+    /// </summary>
+    Task SendThinkingDraftAsync(long chatId, int? threadId, int draftId, CancellationToken ct);
+
+    /// <summary>Shows "typing…" for about 5 s (<c>sendChatAction</c>), in a topic or the chat itself.</summary>
+    Task SendTypingAsync(long chatId, int? threadId, CancellationToken ct);
 }
 
 /// <summary>The topic a message was sent to no longer exists (the user deleted it).</summary>

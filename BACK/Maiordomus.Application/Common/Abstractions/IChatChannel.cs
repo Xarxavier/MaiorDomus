@@ -18,4 +18,18 @@ public interface IChatChannel
     /// courtesy, so callers report it instead of failing the turn.
     /// </summary>
     Task<bool> ReactAsync(string externalChatId, string channelMessageId, string emoji, CancellationToken ct);
+
+    /// <summary>
+    /// Shows on the chat that the assistant is working on the user's prompt (sent to the agent just now), until
+    /// the prompt is no longer in flight or <see cref="StopWorkingAsync"/> is called. A courtesy: it returns at
+    /// once, never throws and never delays the queue; one indicator per chat, a new prompt replaces the previous one.
+    /// </summary>
+    Task ShowWorkingAsync(Guid userId, Guid promptId, string externalChatId, CancellationToken ct);
+
+    /// <summary>
+    /// Ends the chat's working indicator for <paramref name="promptId"/> before its reply (or error) is sent, so
+    /// nothing announces work after the answer; an indicator already showing a newer prompt is left alone. Once it
+    /// returns no indicator update for that prompt is in flight or still to come. Never throws.
+    /// </summary>
+    Task StopWorkingAsync(string externalChatId, Guid promptId, CancellationToken ct);
 }

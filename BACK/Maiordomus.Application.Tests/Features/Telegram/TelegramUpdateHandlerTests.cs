@@ -161,6 +161,27 @@ public class TelegramUpdateHandlerTests
         Assert.Equal(AnaChat.ToString(), conversation.ExternalChatId);
         Assert.Equal([Ana], _relay.Queued);
         Assert.Empty(_telegram.Sent);
+        Assert.Equal([(AnaChat, 7, TelegramUpdateHandler.ReceivedReaction)], _telegram.Reactions);
+    }
+
+    [Fact]
+    public async Task A_failing_receipt_reaction_still_queues_the_message()
+    {
+        await LinkAnaAsync();
+        _relay.Online = true;
+        _telegram.ReactionFailure = new InvalidOperationException("reactions disabled");
+
+        await Send(AnaChat, 7, "hello");
+
+        Assert.Equal(ConversationMessageStatus.Pending, Assert.Single(await _db.AllAsync<ConversationMessage>()).Status);
+        Assert.Equal([Ana], _relay.Queued);
+        Assert.Empty(_telegram.Sent);
+    }
+
+    [Fact]
+    public void The_receipt_reaction_is_one_telegram_accepts()
+    {
+        Assert.Contains(TelegramUpdateHandler.ReceivedReaction, Maiordomus.Application.Features.Conversations.ReactToCurrentMessage.ReactionEmojis.Allowed);
     }
 
     [Fact]
@@ -173,6 +194,7 @@ public class TelegramUpdateHandlerTests
 
         Assert.Equal("Your agent is offline; I'll deliver this when it reconnects.", Assert.Single(_telegram.Sent).Text);
         Assert.Equal(ConversationMessageStatus.Pending, Assert.Single(await _db.AllAsync<ConversationMessage>()).Status);
+        Assert.Equal([(AnaChat, 7, TelegramUpdateHandler.ReceivedReaction)], _telegram.Reactions);
     }
 
     [Fact]
@@ -186,6 +208,7 @@ public class TelegramUpdateHandlerTests
 
         Assert.Single(await _db.AllAsync<ConversationMessage>());
         Assert.Single(_relay.Queued);
+        Assert.Single(_telegram.Reactions);
     }
 
     [Fact]
@@ -464,6 +487,50 @@ public class TelegramUpdateHandlerTests
                 // A topic the user already deleted, or one this fake deleted before, is reported as gone.
                 return Task.FromResult(GoneTopics.Add(threadId));
             }
+        }
+
+        /// <summary>Every "Thinking…" draft sent, in order, failed ones excluded.</summary>
+        public List<(long ChatId, int? ThreadId, int DraftId)> Drafts { get; } = [];
+        public Exception? DraftFailure { get; set; }
+        public int DraftAttempts { get; private set; }
+
+        /// <summary>Every "typing" chat action sent, in order.</summary>
+        public List<(long ChatId, int? ThreadId)> Typing { get; } = [];
+
+        /// <summary>Completed after each draft or typing call, so tests can wait for the indicator's next refresh.</summary>
+        public SemaphoreSlim IndicatorCalls { get; } = new(0);
+
+        public Task SendThinkingDraftAsync(long chatId, int? threadId, int draftId, CancellationToken ct)
+        {
+            try
+            {
+                lock (Sent)
+                {
+                    DraftAttempts++;
+                    if (DraftFailure is { } failure)
+                    {
+                        return Task.FromException(failure);
+                    }
+
+                    Drafts.Add((chatId, threadId, draftId));
+                    return Task.CompletedTask;
+                }
+            }
+            finally
+            {
+                IndicatorCalls.Release();
+            }
+        }
+
+        public Task SendTypingAsync(long chatId, int? threadId, CancellationToken ct)
+        {
+            lock (Sent)
+            {
+                Typing.Add((chatId, threadId));
+            }
+
+            IndicatorCalls.Release();
+            return Task.CompletedTask;
         }
     }
 

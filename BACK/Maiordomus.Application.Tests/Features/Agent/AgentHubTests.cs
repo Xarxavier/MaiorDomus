@@ -245,6 +245,74 @@ public class AgentHubTests
     }
 
     [Fact]
+    public async Task A_prompt_sent_to_the_agent_shows_the_working_indicator_on_its_chat()
+    {
+        var queued = await QueueAsync(Ana, "hi", chat: "321");
+
+        await ConnectAsync(Ana);
+
+        Assert.Equal([(Ana, queued.MessageId, "321")], _channel.Working);
+        Assert.Empty(_channel.Sent);
+    }
+
+    [Fact]
+    public async Task A_queued_prompt_of_an_offline_agent_shows_no_working_indicator()
+    {
+        await QueueAsync(Ana, "hi");
+
+        await _hub.PromptQueuedAsync(Ana, Ct);
+
+        Assert.Empty(_channel.Working);
+    }
+
+    [Fact]
+    public async Task The_working_indicator_is_stopped_before_the_reply_is_sent()
+    {
+        var queued = await QueueAsync(Ana, "hi");
+        var socket = await ConnectAsync(Ana);
+
+        await FrameAsync(Ana, socket, new { type = "reply", id = queued.MessageId.ToString(), text = "answer", sessionId = "s-1" });
+
+        Assert.Equal(["work:100", "stop:100", "send:100"], _channel.Calls);
+        Assert.Empty(_channel.Reactions);
+    }
+
+    [Fact]
+    public async Task An_agent_error_stops_the_indicator_and_reacts_sad_on_the_users_message()
+    {
+        var queued = await QueueAsync(Ana, "hi");
+        var socket = await ConnectAsync(Ana);
+        var channelMessageId = (await MessageAsync(queued.MessageId)).ChannelMessageId;
+
+        await FrameAsync(Ana, socket, new { type = "error", id = queued.MessageId.ToString(), message = "msnAgentClaudeFailed" });
+
+        Assert.Equal(["work:100", "stop:100", "send:100", "react:100"], _channel.Calls);
+        Assert.Equal([("100", channelMessageId!, AgentHub.FailedReaction)], _channel.Reactions);
+        Assert.Equal([("100", AgentHub.AgentErrorText)], _channel.Sent);
+    }
+
+    [Fact]
+    public async Task A_prompt_that_times_out_stops_the_indicator_and_reacts_sad_on_the_users_message()
+    {
+        var queued = await QueueAsync(Ana, "hi");
+        await ConnectAsync(Ana);
+        var channelMessageId = (await MessageAsync(queued.MessageId)).ChannelMessageId;
+
+        _clock.Advance(GetNextPendingPromptHandler.InFlightTimeout);
+        await _hub.TickAsync(Ct);
+
+        Assert.Equal(["work:100", "stop:100", "send:100", "react:100"], _channel.Calls);
+        Assert.Equal([("100", channelMessageId!, AgentHub.FailedReaction)], _channel.Reactions);
+        Assert.Equal([("100", AgentHub.TimedOutText)], _channel.Sent);
+    }
+
+    [Fact]
+    public void The_failed_reaction_is_one_telegram_accepts()
+    {
+        Assert.Contains(AgentHub.FailedReaction, Maiordomus.Application.Features.Conversations.ReactToCurrentMessage.ReactionEmojis.Allowed);
+    }
+
+    [Fact]
     public async Task Pong_updates_last_seen()
     {
         var socket = await ConnectAsync(Ana);
@@ -369,13 +437,49 @@ public class AgentHubTests
             lock (Sent)
             {
                 Sent.Add((externalChatId, text));
+                Calls.Add($"send:{externalChatId}");
             }
 
             return Task.FromResult(true);
         }
 
-        public Task<bool> ReactAsync(string externalChatId, string channelMessageId, string emoji, CancellationToken ct) =>
-            Task.FromResult(true);
+        public List<(string ChatId, string ChannelMessageId, string Emoji)> Reactions { get; } = [];
+        public List<(Guid UserId, Guid PromptId, string ChatId)> Working { get; } = [];
+
+        /// <summary>Every call in order: <c>send:&lt;chat&gt;</c>, <c>stop:&lt;chat&gt;</c>, <c>work:&lt;chat&gt;</c>, <c>react:&lt;chat&gt;</c>.</summary>
+        public List<string> Calls { get; } = [];
+
+        public Task<bool> ReactAsync(string externalChatId, string channelMessageId, string emoji, CancellationToken ct)
+        {
+            lock (Sent)
+            {
+                Reactions.Add((externalChatId, channelMessageId, emoji));
+                Calls.Add($"react:{externalChatId}");
+            }
+
+            return Task.FromResult(true);
+        }
+
+        public Task ShowWorkingAsync(Guid userId, Guid promptId, string externalChatId, CancellationToken ct)
+        {
+            lock (Sent)
+            {
+                Working.Add((userId, promptId, externalChatId));
+                Calls.Add($"work:{externalChatId}");
+            }
+
+            return Task.CompletedTask;
+        }
+
+        public Task StopWorkingAsync(string externalChatId, Guid promptId, CancellationToken ct)
+        {
+            lock (Sent)
+            {
+                Calls.Add($"stop:{externalChatId}");
+            }
+
+            return Task.CompletedTask;
+        }
     }
 
     public sealed class CapturingLogger : ILogger<AgentHub>

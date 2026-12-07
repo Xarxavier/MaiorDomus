@@ -6,6 +6,9 @@ public sealed record GetNextPendingPromptResponse(PendingPrompt? Prompt, IReadOn
 
 /// <param name="SessionId">Claude session to resume, or null to start a new one.</param>
 /// <param name="SessionTainted">The session to resume has had email content: the agent must restrict the run.</param>
-public sealed record PendingPrompt(Guid Id, Guid ConversationId, string Text, string? SessionId, bool SessionTainted = false);
+/// <param name="Channel">The conversation's channel, where the user sees that the assistant is working.</param>
+/// <param name="ExternalChatId">The conversation's chat on <paramref name="Channel"/>.</param>
+public sealed record PendingPrompt(Guid Id, Guid ConversationId, string Text, string? SessionId, bool SessionTainted, string Channel, string ExternalChatId);
 
-public sealed record FailedPrompt(Guid Id, string Channel, string ExternalChatId);
+/// <param name="ChannelMessageId">The user's message on the channel (for a reaction), or null when unknown.</param>
+public sealed record FailedPrompt(Guid Id, string Channel, string ExternalChatId, string? ChannelMessageId);
