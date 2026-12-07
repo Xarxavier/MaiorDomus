@@ -51,4 +51,32 @@ public class ClaudeStreamLinesTests
 
         Assert.Equal(["mem_save"], _tools);
     }
+
+    [Fact]
+    public void Huge_non_result_lines_are_skipped_without_reporting_and_huge_results_are_still_kept()
+    {
+        var lines = Lines();
+        var huge = new string('x', ClaudeStreamLines.MaxParsedChars + 1);
+
+        Assert.False(lines.Accept($$$"""{"type":"user","message":{"content":[{"type":"tool_result","content":"{{{huge}}}"}]}}"""));
+        Assert.False(lines.Accept($$$"""{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu-1","name":"mem_search","input":{"q":"{{{huge}}}"}}]}}"""));
+        Assert.True(lines.Accept($$"""{"type":"result","subtype":"success","result":"{{huge}}","session_id":"s"}"""));
+        // The type far from the start (past the peeked prefix): parsed whole, as before.
+        Assert.True(lines.Accept($$"""{"session_id":"s","pad":"{{new string('p', 10_000)}}","type":"result"}"""));
+
+        Assert.Empty(_tools);
+    }
+
+    [Fact]
+    public void Assistant_lines_without_a_tool_use_and_other_types_report_nothing()
+    {
+        var lines = Lines();
+
+        Assert.False(lines.Accept("""{"type":"assistant","message":{"content":[{"type":"text","text":"mem_search"}]}}"""));
+        Assert.False(lines.Accept("""{"type":"user","message":{"content":[{"type":"tool_use","id":"tu-9","name":"x"}]}}"""));
+        Assert.False(lines.Accept("""{"type":"system","subtype":"init","tools":["tool_use"]}"""));
+        Assert.True(lines.Accept("""{"type":"result","result":"tool_use"}"""));
+
+        Assert.Empty(_tools);
+    }
 }

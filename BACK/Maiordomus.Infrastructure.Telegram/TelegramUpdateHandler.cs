@@ -259,8 +259,18 @@ public sealed class TelegramUpdateHandler(
             return;
         }
 
-        await working.StopAsync(stopped.ChatId, running.PromptId);
-        var cancelled = await relay.CancelPromptAsync(user, running.PromptId, ct);
+        // Cancel first: the cancel frame is what matters; the indicator (bounded, never throwing) ends right after,
+        // whether or not the agent could cancel, so the stopped draft is not shown again.
+        bool cancelled;
+        try
+        {
+            cancelled = await relay.CancelPromptAsync(user, running.PromptId, ct);
+        }
+        finally
+        {
+            await working.StopAsync(stopped.ChatId, running.PromptId);
+        }
+
         logger.LogInformation("Stop pressed for prompt {PromptId} of user {UserId}; cancel {Outcome}.", running.PromptId, user, cancelled ? "sent" : "not possible");
     }
 
@@ -537,21 +547,27 @@ public sealed class TelegramUpdateHandler(
             return;
         }
 
-        await ReactReceivedAsync(message, ct);
+        // The agent is woken (or the user told it is offline) first: the receipt reaction is a courtesy and must
+        // never delay or skip either.
         if (!await relay.PromptQueuedAsync(user, ct))
         {
             await ReplyAsync(message.ChatId, TelegramBotTexts.Offline, ct);
         }
+
+        await ReactReceivedAsync(message, ct);
     }
 
-    /// <summary>Marks the user's message as received (<see cref="ReceivedReaction"/>); a courtesy, so a failure is only logged.</summary>
+    /// <summary>
+    /// Marks the user's message as received (<see cref="ReceivedReaction"/>); a courtesy, so a failure (a timeout
+    /// included) is only logged.
+    /// </summary>
     private async Task ReactReceivedAsync(TelegramIncomingMessage message, CancellationToken ct)
     {
         try
         {
             await telegram.SetReactionAsync(message.ChatId, message.MessageId, ReceivedReaction, ct);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             logger.LogWarning(ex, "Reacting on received Telegram message {MessageId} in chat {ChatId} failed.", message.MessageId, message.ChatId);
         }

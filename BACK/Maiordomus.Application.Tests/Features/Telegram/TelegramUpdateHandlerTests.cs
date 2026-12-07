@@ -178,6 +178,49 @@ public class TelegramUpdateHandlerTests
         Assert.Empty(_telegram.Sent);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_receipt_reaction_timing_out_still_wakes_the_agent_or_says_it_is_offline(bool online)
+    {
+        await LinkAnaAsync();
+        _relay.Online = online;
+        // An HTTP timeout surfaces as a cancellation while the caller's token is not cancelled.
+        _telegram.ReactionFailure = new TaskCanceledException("timed out", new TimeoutException());
+
+        await Send(AnaChat, 7, "hello");
+
+        Assert.Equal([Ana], _relay.Queued);
+        string[] expected = online ? [] : ["Your agent is offline; I'll deliver this when it reconnects."];
+        Assert.Equal(expected, _telegram.Sent.Select(s => s.Text));
+    }
+
+    [Fact]
+    public async Task A_receipt_reaction_failing_on_the_network_still_wakes_the_agent()
+    {
+        await LinkAnaAsync();
+        _relay.Online = true;
+        _telegram.ReactionFailure = new HttpRequestException("connection reset");
+
+        await Send(AnaChat, 7, "hello");
+
+        Assert.Equal([Ana], _relay.Queued);
+    }
+
+    [Fact]
+    public async Task The_agent_is_woken_before_the_receipt_reaction_is_sent()
+    {
+        await LinkAnaAsync();
+        _relay.Online = true;
+        var reactionsWhenQueued = -1;
+        _relay.OnQueued = () => reactionsWhenQueued = _telegram.Reactions.Count;
+
+        await Send(AnaChat, 7, "hello");
+
+        Assert.Equal(0, reactionsWhenQueued);
+        Assert.Single(_telegram.Reactions);
+    }
+
     [Fact]
     public void The_receipt_reaction_is_one_telegram_accepts()
     {
@@ -626,8 +669,12 @@ public class TelegramUpdateHandlerTests
                 : new BridgeCommandResult(BridgeCommandOutcome.Sent, true));
         }
 
+        /// <summary>Called on every <see cref="PromptQueuedAsync"/>, so tests can see what had happened by then.</summary>
+        public Action? OnQueued { get; set; }
+
         public Task<bool> PromptQueuedAsync(Guid userId, CancellationToken ct)
         {
+            OnQueued?.Invoke();
             Queued.Add(userId);
             return Task.FromResult(Online);
         }
@@ -648,8 +695,12 @@ public class TelegramUpdateHandlerTests
         public List<(Guid UserId, Guid PromptId)> Cancels { get; } = [];
         public bool CancelResult { get; set; } = true;
 
+        /// <summary>Called on every <see cref="CancelPromptAsync"/>, so tests can see what had happened by then.</summary>
+        public Action? OnCancel { get; set; }
+
         public Task<bool> CancelPromptAsync(Guid userId, Guid promptId, CancellationToken ct)
         {
+            OnCancel?.Invoke();
             lock (Cancels)
             {
                 Cancels.Add((userId, promptId));

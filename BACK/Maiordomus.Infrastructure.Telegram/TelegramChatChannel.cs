@@ -37,8 +37,9 @@ public sealed class TelegramChatChannel(
 
             return true;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
+            // An HTTP timeout surfaces as a cancellation without ct cancelled: a failure like any other, never thrown.
             // The exception carries no message text: the Bot API error describes the request, not its body.
             logger.LogWarning(ex, "Sending to Telegram chat {ChatId} failed.", chatId);
             return false;
@@ -66,7 +67,7 @@ public sealed class TelegramChatChannel(
             await telegram.SetReactionAsync(chatId, messageId, emoji, ct);
             return true;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             logger.LogWarning(ex, "Reacting on Telegram message {MessageId} in chat {ChatId} failed.", messageId, chatId);
             return false;

@@ -350,6 +350,63 @@ public class TelegramWorkingIndicatorTests
     }
 
     [Fact]
+    public async Task A_stalled_draft_never_holds_the_reply_beyond_the_stop_bound_and_nothing_follows_it()
+    {
+        Assert.Equal(TimeSpan.FromSeconds(2), _indicator.StopWait);
+        var indicator = new TelegramWorkingIndicator(_telegram, _scopes, _time, _background, NullLogger<TelegramWorkingIndicator>.Instance)
+        {
+            StopWait = TimeSpan.FromMilliseconds(200),
+        };
+        var channel = new TelegramChatChannel(_telegram, NullLogger<TelegramChatChannel>.Instance, working: indicator);
+        var prompt = await PromptAsync();
+        // Telegram never answers the draft call (until it is aborted).
+        _telegram.DraftGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await channel.ShowWorkingAsync(Ana, prompt, AnaChat.ToString(), canStop: true, Ct);
+        for (var i = 0; i < 100 && _telegram.DraftAttempts == 0; i++)
+        {
+            await Task.Delay(20, Ct);
+        }
+
+        Assert.Equal(1, _telegram.DraftAttempts);
+
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        await channel.StopWorkingAsync(AnaChat.ToString(), prompt, Ct).WaitAsync(TimeSpan.FromSeconds(5), Ct);
+        Assert.True(await channel.SendAsync(AnaChat.ToString(), "the reply", Ct));
+        watch.Stop();
+
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(2), $"the reply waited {watch.Elapsed} for the indicator");
+        Assert.Equal("the reply", Assert.Single(_telegram.Sent).Text);
+        await IdleAsync();
+        _time.Advance(TimeSpan.FromMinutes(1));
+        await indicator.ShowProgressAsync(AnaChat, prompt, "🔧 Working…");
+        Assert.Equal(1, _telegram.DraftAttempts);
+        Assert.Empty(_telegram.Drafts);
+        Assert.Empty(_telegram.Typing);
+    }
+
+    [Fact]
+    public async Task A_stop_while_the_draft_fails_sends_no_typing_afterwards()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _telegram.DraftGate = gate;
+        _telegram.DraftFailure = new InvalidOperationException("drafts not allowed here");
+        var prompt = await PromptAsync();
+        _indicator.Start(Ana, AnaChat, prompt);
+        for (var i = 0; i < 100 && _telegram.DraftAttempts == 0; i++)
+        {
+            await Task.Delay(20, Ct);
+        }
+
+        // Stop marks the run stopped at once, then waits (bounded) for the failing draft call.
+        var stop = _indicator.StopAsync(AnaChat, prompt);
+        gate.SetResult();
+        await stop.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+        await IdleAsync();
+
+        Assert.Empty(_telegram.Typing);
+    }
+
+    [Fact]
     public async Task With_the_typing_fallback_progress_shows_no_label()
     {
         _telegram.DraftFailure = new InvalidOperationException("drafts not allowed here");

@@ -65,8 +65,15 @@ public sealed class TelegramWorkingIndicator(
     }
 
     /// <summary>
+    /// How long <see cref="StopAsync"/> waits for a draft or typing call in progress before aborting it (real time:
+    /// it bounds a stalled HTTP call, not the indicator's schedule).
+    /// </summary>
+    public TimeSpan StopWait { get; init; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>
     /// Ends the chat's indicator (only when it shows <paramref name="promptId"/>, if given). Once this returns no
-    /// draft or typing of it is being sent or will be.
+    /// draft or typing of it will be started; one in progress either finished or, after <see cref="StopWait"/>, was
+    /// aborted. Never throws and never waits longer than <see cref="StopWait"/>.
     /// </summary>
     public async Task StopAsync(long chatId, Guid? promptId = null)
     {
@@ -81,7 +88,7 @@ public sealed class TelegramWorkingIndicator(
             _runs.Remove(chatId);
         }
 
-        await run.StopAsync();
+        await run.StopAsync(StopWait);
     }
 
     /// <summary>
@@ -221,7 +228,8 @@ public sealed class TelegramWorkingIndicator(
             }
         }
 
-        if (typingFallback)
+        // Stopped while the draft was failing: nothing more may reach the chat.
+        if (typingFallback && !run.Stopped)
         {
             await telegram.SendTypingAsync(chatId, thread, ct);
         }
@@ -281,12 +289,20 @@ public sealed class TelegramWorkingIndicator(
             Cancellation.Cancel();
         }
 
-        /// <summary>Ends the run after any send in progress, so nothing of it reaches the chat afterwards.</summary>
-        public async Task StopAsync()
+        /// <summary>
+        /// Ends the run after any send in progress, so nothing of it reaches the chat afterwards; a send that takes
+        /// longer than <paramref name="bound"/> is aborted instead of waited for, so the caller (about to deliver a
+        /// reply) is never held by a stalled Telegram call. Marked stopped first: no refresh or progress starts a new
+        /// send from then on.
+        /// </summary>
+        public async Task StopAsync(TimeSpan bound)
         {
             _stopped = true;
-            await Sending.WaitAsync();
-            Sending.Release();
+            if (await Sending.WaitAsync(bound))
+            {
+                Sending.Release();
+            }
+
             Cancellation.Cancel();
         }
     }

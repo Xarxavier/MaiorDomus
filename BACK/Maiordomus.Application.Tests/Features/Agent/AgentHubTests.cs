@@ -453,7 +453,12 @@ public class AgentHubTests
         /// </summary>
         public List<string> Calls { get; } = [];
 
-        public Task<bool> ReactAsync(string externalChatId, string channelMessageId, string emoji, CancellationToken ct)
+        /// <summary>When set, every courtesy call (react, working, progress, stop) throws it after being recorded.</summary>
+        public Exception? CourtesyFailure { get; set; }
+
+        private Task Courtesy() => CourtesyFailure is { } failure ? Task.FromException(failure) : Task.CompletedTask;
+
+        public async Task<bool> ReactAsync(string externalChatId, string channelMessageId, string emoji, CancellationToken ct)
         {
             lock (Sent)
             {
@@ -461,7 +466,8 @@ public class AgentHubTests
                 Calls.Add($"react:{externalChatId}");
             }
 
-            return Task.FromResult(true);
+            await Courtesy();
+            return true;
         }
 
         public Task ShowWorkingAsync(Guid userId, Guid promptId, string externalChatId, bool canStop, CancellationToken ct)
@@ -472,7 +478,7 @@ public class AgentHubTests
                 Calls.Add($"work:{externalChatId}");
             }
 
-            return Task.CompletedTask;
+            return Courtesy();
         }
 
         public Task ShowProgressAsync(string externalChatId, Guid promptId, string label, CancellationToken ct)
@@ -483,7 +489,7 @@ public class AgentHubTests
                 Calls.Add($"progress:{externalChatId}");
             }
 
-            return Task.CompletedTask;
+            return Courtesy();
         }
 
         public Task StopWorkingAsync(string externalChatId, Guid promptId, CancellationToken ct)
@@ -493,7 +499,7 @@ public class AgentHubTests
                 Calls.Add($"stop:{externalChatId}");
             }
 
-            return Task.CompletedTask;
+            return Courtesy();
         }
     }
 

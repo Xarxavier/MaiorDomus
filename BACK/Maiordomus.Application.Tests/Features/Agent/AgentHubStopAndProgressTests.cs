@@ -290,6 +290,31 @@ public class AgentHubStopAndProgressTests
         Assert.Empty(_channel.Progress);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Failing_courtesy_calls_never_stop_a_prompt_its_reply_or_an_error_notice(bool timeout)
+    {
+        // An HTTP timeout surfaces as a cancellation while the hub's token is not cancelled.
+        _channel.CourtesyFailure = timeout
+            ? new TaskCanceledException("timed out", new TimeoutException())
+            : new HttpRequestException("connection reset");
+        var socket = await ConnectAsync(Ana, capabilities: ["cancel", "progress"]);
+        var first = await QueueAsync(Ana, "one");
+        var second = await QueueAsync(Ana, "two");
+
+        await _hub.PromptQueuedAsync(Ana, Ct);
+        await FrameAsync(Ana, socket, new { type = "progress", id = first.ToString(), tool = "mem_search" });
+        await FrameAsync(Ana, socket, new { type = "reply", id = first.ToString(), text = "done", sessionId = "s-1" });
+        await FrameAsync(Ana, socket, new { type = "error", id = second.ToString(), message = "msnAgentClaudeTimeout" });
+
+        Assert.Equal(["prompt", "prompt"], Types(socket));
+        Assert.Equal([("100", "done"), ("100", AgentHub.AgentErrorText)], _channel.Sent);
+        Assert.Equal(["work:100", "progress:100", "stop:100", "send:100", "work:100", "stop:100", "send:100", "react:100"], _channel.Calls);
+        Assert.Equal(ConversationMessageStatus.Answered, (await MessageAsync(first)).Status);
+        Assert.Equal(ConversationMessageStatus.Failed, (await MessageAsync(second)).Status);
+    }
+
     [Fact]
     public void Hello_capabilities_are_parsed_defensively()
     {

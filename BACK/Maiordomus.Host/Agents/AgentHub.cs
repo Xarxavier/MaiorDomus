@@ -767,7 +767,7 @@ public sealed class AgentHub(
         {
             await channel.ShowProgressAsync(prompt.ExternalChatId, prompt.Id, AgentProgressLabels.For(progress.Tool), ct);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (IsCourtesyFailure(ex, ct))
         {
             logger.LogWarning(ex, "Showing progress on channel '{Channel}' failed.", prompt.Channel);
         }
@@ -991,7 +991,7 @@ public sealed class AgentHub(
         {
             await channel.ShowWorkingAsync(userId, prompt.Id, prompt.ExternalChatId, canStop, ct);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (IsCourtesyFailure(ex, ct))
         {
             logger.LogWarning(ex, "Showing the working indicator on channel '{Channel}' failed.", prompt.Channel);
         }
@@ -1009,7 +1009,7 @@ public sealed class AgentHub(
         {
             await channel.StopWorkingAsync(externalChatId, promptId, ct);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (IsCourtesyFailure(ex, ct))
         {
             logger.LogWarning(ex, "Stopping the working indicator on channel '{Channel}' failed.", channelName);
         }
@@ -1027,11 +1027,19 @@ public sealed class AgentHub(
         {
             await channel.ReactAsync(externalChatId, channelMessageId, FailedReaction, ct);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (IsCourtesyFailure(ex, ct))
         {
             logger.LogWarning(ex, "Reacting on a failed prompt's message on channel '{Channel}' failed.", channelName);
         }
     }
+
+    /// <summary>
+    /// A courtesy call (indicator, progress, reaction) failed in a way that must not reach the delivery path: any
+    /// exception, including a timeout surfacing as <see cref="OperationCanceledException"/> while the caller's
+    /// <paramref name="ct"/> is not cancelled. Only a real cancellation of the caller propagates.
+    /// </summary>
+    private static bool IsCourtesyFailure(Exception ex, CancellationToken ct) =>
+        ex is not OperationCanceledException || !ct.IsCancellationRequested;
 
     private void Touch(Guid userId, Connection connection, string? agentVersion)
     {

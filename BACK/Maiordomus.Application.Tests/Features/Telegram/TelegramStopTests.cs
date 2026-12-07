@@ -98,6 +98,21 @@ public class TelegramStopTests
     }
 
     [Fact]
+    public async Task The_cancel_is_asked_before_the_indicator_stops()
+    {
+        await LinkAsync(AnaChat, Ana);
+        var prompt = await RunningPromptAsync();
+        var draftId = TelegramWorkingIndicator.DraftId(prompt);
+        (Guid, Guid)? runningAtCancel = null;
+        _relay.OnCancel = () => runningAtCancel = _indicator.FindByDraft(AnaChat, draftId);
+
+        await StopPressedAsync(AnaChat, draftId);
+
+        Assert.Equal((Ana, prompt), runningAtCancel);
+        Assert.Null(_indicator.FindByDraft(AnaChat, draftId));
+    }
+
+    [Fact]
     public async Task Stop_still_ends_the_indicator_when_the_agent_cannot_cancel()
     {
         await LinkAsync(AnaChat, Ana);
