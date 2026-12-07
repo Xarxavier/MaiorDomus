@@ -59,7 +59,9 @@ internal static class ClaudeArgumentBuilder
     public static IReadOnlyList<string> Build(ClaudeRunArguments run)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(run.SettingsPath);
-        var args = new List<string> { "-p", "--output-format", "json" };
+        // One JSON event per line while Claude works (tool uses are relayed as progress), whole messages only: no partial
+        // text is ever streamed, so a reply is only relayed once it is final (and defanged when tainted).
+        var args = new List<string> { "-p", "--output-format", "stream-json", "--verbose" };
 
         if (!string.IsNullOrWhiteSpace(run.ResumeSessionId))
         {

@@ -21,6 +21,10 @@ namespace Maiordomus.Agent.Application;
 /// <see cref="SleepFrame"/> stops them, cancels the running Claude turn and ends the session with
 /// <see cref="SessionEnd.Asleep"/>, so the caller closes the connection and waits dormant.
 /// </remarks>
+/// <remarks>
+/// A <see cref="CancelFrame"/> is handled beside the running prompt too: the running turn is stopped (the processor answers
+/// it), a queued one is dropped and answered at once. Either way the id counts as answered, so a resend never runs it.
+/// </remarks>
 internal sealed class AgentSession(
     PromptProcessor processor,
     IBridgeCommands? bridge = null,
@@ -41,7 +45,8 @@ internal sealed class AgentSession(
 
         var work = Channel.CreateUnbounded<ServerFrame>(new UnboundedChannelOptions { SingleReader = true });
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var worker = RunWorkerAsync(work.Reader, connection, stop);
+        var prompts = new PromptTracker();
+        var worker = RunWorkerAsync(work.Reader, connection, prompts, stop);
         var commands = new List<Task>();
         var asleep = false;
         if (bridge is not null)
@@ -80,9 +85,16 @@ internal sealed class AgentSession(
                             ? connection.SendAsync(new BridgeResultFrame(clone.Id, false, "internal"), stop.Token)
                             : workspace.HandleAsync(clone, connection, stop.Token));
                         break;
+                    case CancelFrame cancel:
+                        await CancelAsync(cancel.Id, prompts, connection, stop.Token);
+                        break;
                     case PromptFrame prompt when !_recent.TryBegin(prompt.Id):
                         break;
-                    case PromptFrame or ResetFrame:
+                    case PromptFrame prompt:
+                        prompts.Queued(prompt);
+                        await work.Writer.WriteAsync(frame, stop.Token);
+                        break;
+                    case ResetFrame:
                         // Resets go through the same queue so they apply in order relative to prompts.
                         await work.Writer.WriteAsync(frame, stop.Token);
                         break;
@@ -153,11 +165,39 @@ internal sealed class AgentSession(
         }
     }
 
-    private async Task RunWorkerAsync(ChannelReader<ServerFrame> reader, IAgentConnection connection, CancellationTokenSource stop)
+    /// <summary>
+    /// Stops a running turn (the processor sends its error) or drops a queued prompt and answers it here. A prompt no longer
+    /// running or queued (unknown, answered, or finishing) is left alone.
+    /// </summary>
+    private async Task CancelAsync(string id, PromptTracker prompts, IAgentConnection connection, CancellationToken ct)
+    {
+        switch (prompts.Cancel(id))
+        {
+            case PromptTracker.Cancelled.Running running:
+                try
+                {
+                    await running.Turn.CancelAsync();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // The turn finished meanwhile and was answered as usual.
+                }
+
+                break;
+            case PromptTracker.Cancelled.Dropped dropped:
+                // It never ran, so the only taint is the server's own record of its session.
+                var tainted = dropped.Prompt.SessionId is not null && dropped.Prompt.SessionTainted;
+                await connection.SendAsync(new ErrorFrame(id, ErrorFrame.ClaudeCancelled, tainted), ct);
+                _recent.Answered(id);
+                break;
+        }
+    }
+
+    private async Task RunWorkerAsync(ChannelReader<ServerFrame> reader, IAgentConnection connection, PromptTracker prompts, CancellationTokenSource stop)
     {
         try
         {
-            await ProcessQueueAsync(reader, connection, stop.Token);
+            await ProcessQueueAsync(reader, connection, prompts, stop.Token);
         }
         catch
         {
@@ -166,7 +206,7 @@ internal sealed class AgentSession(
         }
     }
 
-    private async Task ProcessQueueAsync(ChannelReader<ServerFrame> reader, IAgentConnection connection, CancellationToken ct)
+    private async Task ProcessQueueAsync(ChannelReader<ServerFrame> reader, IAgentConnection connection, PromptTracker prompts, CancellationToken ct)
     {
         await foreach (var frame in reader.ReadAllAsync(ct))
         {
@@ -176,10 +216,89 @@ internal sealed class AgentSession(
                     processor.Reset(reset);
                     break;
                 case PromptFrame prompt:
-                    await processor.ProcessAsync(prompt, connection, ct);
+                    // Null when the prompt was cancelled while queued: it was answered already.
+                    if (prompts.Start(prompt.Id) is not { } turn)
+                    {
+                        break;
+                    }
+
+                    try
+                    {
+                        await processor.ProcessAsync(prompt, connection, ct, turn.Token);
+                    }
+                    finally
+                    {
+                        prompts.Finished(prompt.Id);
+                        turn.Dispose();
+                    }
+
                     _recent.Answered(prompt.Id);
                     break;
             }
+        }
+    }
+
+    /// <summary>
+    /// The prompts of one connection that are queued or running, so a cancel finds them: a queued prompt is taken out of
+    /// the queue, a running one is given its stop signal. Starting and cancelling are atomic with each other, so a prompt is
+    /// either dropped before it runs or stopped while it runs, never neither.
+    /// </summary>
+    private sealed class PromptTracker
+    {
+        private readonly Dictionary<string, PromptFrame> _queued = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, CancellationTokenSource> _running = new(StringComparer.Ordinal);
+        private readonly Lock _gate = new();
+
+        public void Queued(PromptFrame prompt)
+        {
+            lock (_gate)
+            {
+                _queued[prompt.Id] = prompt;
+            }
+        }
+
+        /// <summary>The turn's stop signal, or null when the prompt was cancelled while queued.</summary>
+        public CancellationTokenSource? Start(string id)
+        {
+            lock (_gate)
+            {
+                if (!_queued.Remove(id))
+                {
+                    return null;
+                }
+
+                var turn = new CancellationTokenSource();
+                _running[id] = turn;
+                return turn;
+            }
+        }
+
+        public void Finished(string id)
+        {
+            lock (_gate)
+            {
+                _running.Remove(id);
+            }
+        }
+
+        public Cancelled? Cancel(string id)
+        {
+            lock (_gate)
+            {
+                if (_queued.Remove(id, out var prompt))
+                {
+                    return new Cancelled.Dropped(prompt);
+                }
+
+                return _running.TryGetValue(id, out var turn) ? new Cancelled.Running(turn) : null;
+            }
+        }
+
+        public abstract record Cancelled
+        {
+            public sealed record Dropped(PromptFrame Prompt) : Cancelled;
+
+            public sealed record Running(CancellationTokenSource Turn) : Cancelled;
         }
     }
 }

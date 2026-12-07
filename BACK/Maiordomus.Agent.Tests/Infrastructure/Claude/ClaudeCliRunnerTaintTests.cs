@@ -33,16 +33,20 @@ public sealed class ClaudeCliRunnerTaintTests : IDisposable
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     private ClaudeCliRunner Runner(Func<IReadOnlyList<string>, CancellationToken, Task<ProcessResult>> claude) =>
+        Runner((args, _, ct) => claude(args, ct));
+
+    /// <summary>A fake Claude that also sees the runner's stdout line filter, as the real process runner does.</summary>
+    private ClaudeCliRunner Runner(Func<IReadOnlyList<string>, Func<string, bool>, CancellationToken, Task<ProcessResult>> claude) =>
         new(new AgentConfig("https://maiordomus.example.com", "mdt_test", "claude-fake-not-on-path", null, null),
             _directory,
             new HooksServerCommand("maiordomus-agent", ["mcp-hooks"]),
             taintedSessions: _sessions,
-            process: (_, args, _, environment, ct) =>
+            process: (_, args, _, environment, stdoutLines, ct) =>
             {
                 _calls.Add(args);
                 _environments.Add(environment);
                 _settings.Add(File.ReadAllText(args[args.ToList().IndexOf("--settings") + 1]));
-                return claude(args, ct);
+                return claude(args, stdoutLines, ct);
             },
             guardSelfTest: _ => Task.FromResult(_selfTestPasses));
 
@@ -59,8 +63,43 @@ public sealed class ClaudeCliRunnerTaintTests : IDisposable
         return list.Contains("--resume") ? list[list.IndexOf("--resume") + 1] : list[list.IndexOf("--session-id") + 1];
     }
 
+    private static string ResultLine(string session) =>
+        $$"""{"type":"result","subtype":"success","is_error":false,"result":{{System.Text.Json.JsonSerializer.Serialize(Reply)}},"session_id":"{{session}}"}""";
+
+    /// <summary>A whole <c>stream-json</c> run as Claude prints it: init, the reply message, then the result line.</summary>
     private static ProcessResult Output(string session) =>
-        new(0, $$"""{"type":"result","is_error":false,"result":{{System.Text.Json.JsonSerializer.Serialize(Reply)}},"session_id":"{{session}}"}""", "", TimedOut: false);
+        new(0, string.Join('\n',
+            $$"""{"type":"system","subtype":"init","session_id":"{{session}}"}""",
+            $$"""{"type":"assistant","message":{"content":[{"type":"text","text":"partial"}]},"session_id":"{{session}}"}""",
+            ResultLine(session)) + "\n", "", TimedOut: false);
+
+    [Fact]
+    public async Task Tool_uses_reach_the_observer_while_claude_runs_and_only_the_result_line_is_kept()
+    {
+        var tools = new List<string>();
+        var observer = new ClaudeRunObserver(tools.Add);
+        var kept = new List<string>();
+
+        var result = await Runner((args, stdoutLines, _) =>
+        {
+            var session = SessionOf(args);
+            string[] lines =
+            [
+                $$"""{"type":"system","subtype":"init","session_id":"{{session}}"}""",
+                """{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu-1","name":"mcp__maiordomus__mem_search","input":{"q":"x"}}]}}""",
+                """{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu-1","content":"secret"}]}}""",
+                ResultLine(session),
+            ];
+            // What the process runner does: every stdout line goes through the filter, only accepted lines are captured.
+            kept.AddRange(lines.Where(stdoutLines));
+            return Task.FromResult(new ProcessResult(0, string.Concat(kept.Select(l => l + "\n")), "", TimedOut: false));
+        }).RunAsync(new ClaudeRunRequest("hi", null, Observer: observer), Ct);
+
+        Assert.Equal(Reply, result.Text);
+        Assert.Equal(SessionOf(_calls.Single()), result.SessionId);
+        Assert.Equal(["mcp__maiordomus__mem_search"], tools);
+        Assert.Equal([ResultLine(result.SessionId!)], kept);
+    }
 
     [Fact]
     public async Task A_clean_run_is_untouched_and_taints_nothing()

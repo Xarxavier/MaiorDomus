@@ -54,7 +54,11 @@ internal interface IWorkspaceCommands
 internal sealed record ClaudeRunRequest(string Prompt, string? ResumeSessionId, bool SessionTainted = false, ClaudeRunObserver? Observer = null);
 
 /// <summary>What the runner reports about a run beside its result, so a caller learns it even from a timeout or a crash.</summary>
-internal sealed class ClaudeRunObserver
+/// <param name="toolUse">
+/// Told the name of each tool Claude starts using, while the run goes on (from the runner's output reader thread; it must not
+/// block). The name is untrusted: the caller validates it before relaying it.
+/// </param>
+internal sealed class ClaudeRunObserver(Action<string>? toolUse = null)
 {
     private volatile bool _tainted;
 
@@ -62,6 +66,8 @@ internal sealed class ClaudeRunObserver
     public bool Tainted => _tainted;
 
     public void ReportTainted() => _tainted = true;
+
+    public void ReportToolUse(string name) => toolUse?.Invoke(name);
 }
 
 internal enum ClaudeRunStatus

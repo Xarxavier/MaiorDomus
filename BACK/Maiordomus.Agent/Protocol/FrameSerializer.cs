@@ -63,6 +63,7 @@ internal static class FrameSerializer
                 ["message"] = error.Message,
             }, error.Tainted),
             PongFrame => new JsonObject { ["type"] = "pong" },
+            ProgressFrame progress => new JsonObject { ["type"] = "progress", ["id"] = progress.Id, ["tool"] = progress.Tool },
             _ => throw new ArgumentOutOfRangeException(nameof(frame), frame.GetType().Name, "Unsupported frame."),
         };
 
@@ -93,6 +94,7 @@ internal static class FrameSerializer
             "work_enabled" => new WorkStateFrame(true),
             "work_disabled" => new WorkStateFrame(false),
             "sleep" => new SleepFrame(),
+            "cancel" => ReadString(root, "id") is { } cancelId ? new CancelFrame(cancelId) : null,
             "reset" => ReadString(root, "conversationId") is { } conversationId ? new ResetFrame(conversationId) : null,
             "prompt" => ReadPrompt(root),
             "bridge_send_text" => ReadBridgeCommand(root, BridgeCommandKind.SendText),
@@ -121,6 +123,11 @@ internal static class FrameSerializer
         if (hello.Machine is not null)
         {
             node["machine"] = hello.Machine;
+        }
+
+        if (hello.Capabilities is not null)
+        {
+            node["capabilities"] = new JsonArray([.. hello.Capabilities.Select(c => (JsonNode)JsonValue.Create(c))]);
         }
 
         return node;

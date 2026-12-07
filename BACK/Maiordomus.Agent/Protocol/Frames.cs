@@ -25,6 +25,13 @@ internal sealed record WorkStateFrame(bool Enabled) : ServerFrame;
 /// </summary>
 internal sealed record SleepFrame : ServerFrame;
 
+/// <summary>
+/// <c>cancel</c>: the user stopped the turn of prompt <see cref="Id"/>. Handled at once, beside the running turn: a running
+/// prompt has its Claude process killed, a queued one is dropped, and either is answered with
+/// <see cref="ErrorFrame.ClaudeCancelled"/>. An unknown or already answered id is ignored.
+/// </summary>
+internal sealed record CancelFrame(string Id) : ServerFrame;
+
 internal enum BridgeCommandKind
 {
     SendText,
@@ -71,7 +78,16 @@ internal sealed record WorkspaceCommandFrame(string Id, WorkspaceCommandKind Kin
 internal abstract record AgentFrame;
 
 /// <summary>First frame after connecting, so the server can show which versions run on which machine.</summary>
-internal sealed record HelloFrame(string AgentVersion, string ClaudeVersion, string? Machine = null) : AgentFrame;
+/// <param name="Capabilities">
+/// Optional protocol features this agent supports (<c>"capabilities"</c>); the server sends <see cref="CancelFrame"/> only to an
+/// agent announcing <c>cancel</c>. Absent means none, as for older agents.
+/// </param>
+internal sealed record HelloFrame(string AgentVersion, string ClaudeVersion, string? Machine = null, IReadOnlyList<string>? Capabilities = null)
+    : AgentFrame
+{
+    /// <summary>What this build supports: <see cref="CancelFrame"/> and <see cref="ProgressFrame"/>.</summary>
+    public static readonly IReadOnlyList<string> AgentCapabilities = ["cancel", "progress"];
+}
 
 /// <summary>Claude's answer to a prompt, with the session it used so the server can resume it next time.</summary>
 /// <param name="Tainted">Sent as <c>"tainted": true</c> only when set, so the frame is unchanged for clean runs.</param>
@@ -83,9 +99,26 @@ internal sealed record ErrorFrame(string Id, string Message, bool Tainted = fals
     public const string ClaudeFailed = "msnAgentClaudeFailed";
     public const string ClaudeTimeout = "msnAgentClaudeTimeout";
     public const string ClaudeOutputTooLarge = "msnAgentClaudeOutputTooLarge";
+
+    /// <summary>The user stopped the turn (<see cref="CancelFrame"/>).</summary>
+    public const string ClaudeCancelled = "msnAgentClaudeCancelled";
 }
 
 internal sealed record PongFrame : AgentFrame;
+
+/// <summary>
+/// <c>progress</c>: Claude started using tool <see cref="Tool"/> while answering prompt <see cref="Id"/>. Carries the tool's
+/// name only, never Claude's text nor the tool's input, and only a name that passes <see cref="IsRelayableTool"/>.
+/// </summary>
+internal sealed partial record ProgressFrame(string Id, string Tool) : AgentFrame
+{
+    public const int MaxToolLength = 128;
+
+    public static bool IsRelayableTool(string tool) => tool.Length is > 0 and <= MaxToolLength && ToolName().IsMatch(tool);
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"^[A-Za-z0-9_.:-]+\z")]
+    private static partial System.Text.RegularExpressions.Regex ToolName();
+}
 
 /// <summary>
 /// One terminal tab as the agent forwards it. <see cref="Cwd"/> (cut to 1 024 characters) lets the user's

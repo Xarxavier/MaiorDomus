@@ -133,6 +133,115 @@ public class PromptProcessorTests
         Assert.Empty(_connection.Sent);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task A_cancelled_turn_stops_the_run_and_is_reported_once_with_its_taint(bool runTainted, bool sessionTainted)
+    {
+        using var stop = new CancellationTokenSource();
+        var runCancelled = false;
+        _runner.Runs(async (request, ct) =>
+        {
+            if (runTainted)
+            {
+                request.Observer!.ReportTainted();
+            }
+
+            await stop.CancelAsync();
+            try
+            {
+                await Task.Delay(Timeout.Infinite, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                runCancelled = true;
+                throw;
+            }
+
+            return ClaudeRunResult.Success("never", "s");
+        });
+
+        await CreateProcessor().ProcessAsync(
+            new PromptFrame("p-1", "c-1", "hello", "s-1", SessionTainted: sessionTainted), _connection, CancellationToken.None, stop.Token);
+
+        Assert.True(runCancelled);
+        Assert.Equal([new ErrorFrame("p-1", "msnAgentClaudeCancelled", runTainted || sessionTainted)], _connection.Sent);
+    }
+
+    [Fact]
+    public async Task A_turn_that_finished_before_the_cancel_landed_is_answered_normally()
+    {
+        using var stop = new CancellationTokenSource();
+        _runner.Runs(async (_, _) =>
+        {
+            await stop.CancelAsync();
+            return ClaudeRunResult.Success("done", "s-1");
+        });
+
+        await CreateProcessor().ProcessAsync(new PromptFrame("p-1", "c-1", "hello", null), _connection, CancellationToken.None, stop.Token);
+
+        Assert.Equal([new ReplyFrame("p-1", "done", "s-1")], _connection.Sent);
+    }
+
+    [Fact]
+    public async Task Tool_uses_are_relayed_as_progress_before_the_reply_with_only_valid_names()
+    {
+        ClaudeRunObserver? observer = null;
+        _runner.Runs((request, _) =>
+        {
+            observer = request.Observer!;
+            observer.ReportToolUse("mcp__maiordomus__mem_search");
+            observer.ReportToolUse("not a tool name");
+            observer.ReportToolUse(new string('x', 129));
+            observer.ReportToolUse("ToolSearch");
+            return Task.FromResult(ClaudeRunResult.Success("answer", "s-1"));
+        });
+
+        await CreateProcessor().ProcessAsync(new PromptFrame("p-1", "c-1", "hello", null), _connection, CancellationToken.None);
+        // A tool use reported after the turn was answered is never relayed.
+        observer!.ReportToolUse("mem_save");
+
+        Assert.Equal(
+            [
+                new ProgressFrame("p-1", "mcp__maiordomus__mem_search"),
+                new ProgressFrame("p-1", "ToolSearch"),
+                new ReplyFrame("p-1", "answer", "s-1"),
+            ],
+            _connection.Sent);
+    }
+
+    [Fact]
+    public async Task A_progress_frame_that_cannot_be_sent_does_not_lose_the_reply()
+    {
+        var connection = new FlakyProgressConnection();
+        _runner.Runs((request, _) =>
+        {
+            request.Observer!.ReportToolUse("mem_search");
+            return Task.FromResult(ClaudeRunResult.Success("answer", "s-1"));
+        });
+
+        await CreateProcessor().ProcessAsync(new PromptFrame("p-1", "c-1", "hello", null), connection, CancellationToken.None);
+
+        Assert.Equal([new ReplyFrame("p-1", "answer", "s-1")], connection.Sent);
+    }
+
+    private sealed class FlakyProgressConnection : IAgentConnection
+    {
+        public List<AgentFrame> Sent { get; } = [];
+
+        public Task SendAsync(AgentFrame frame, CancellationToken ct)
+        {
+            if (frame is ProgressFrame)
+            {
+                throw new IOException("progress lost");
+            }
+
+            Sent.Add(frame);
+            return Task.CompletedTask;
+        }
+    }
+
     [Fact]
     public async Task Reset_makes_the_next_prompt_of_that_conversation_start_a_new_session()
     {

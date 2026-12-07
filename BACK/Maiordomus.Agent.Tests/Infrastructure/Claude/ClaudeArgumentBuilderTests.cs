@@ -20,7 +20,8 @@ public class ClaudeArgumentBuilderTests
         Assert.Equal(
             [
                 "-p",
-                "--output-format", "json",
+                "--output-format", "stream-json",
+                "--verbose",
                 "--session-id", NewSession,
                 "--mcp-config", McpConfigPath,
                 "--strict-mcp-config",
@@ -33,6 +34,16 @@ public class ClaudeArgumentBuilderTests
                 "hello",
             ],
             Build());
+    }
+
+    [Fact]
+    public void The_run_streams_whole_messages_only_never_partial_text()
+    {
+        var args = Build(resume: "s-1", model: "sonnet", tainted: true);
+
+        Assert.Equal(["-p", "--output-format", "stream-json", "--verbose", "--resume", "s-1"], args.Take(6));
+        Assert.DoesNotContain("--include-partial-messages", args);
+        Assert.DoesNotContain("json", args);
     }
 
     [Fact]

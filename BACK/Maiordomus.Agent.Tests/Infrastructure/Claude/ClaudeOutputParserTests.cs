@@ -31,6 +31,49 @@ public class ClaudeOutputParserTests
         Assert.Equal(ClaudeRunResult.Success("ok", "s"), ClaudeOutputParser.Parse(stdout));
     }
 
+    /// <summary>The shape verified against Claude Code 2.1.339 with <c>--output-format stream-json --verbose</c>.</summary>
+    private const string Stream = """
+        {"type":"system","subtype":"init","session_id":"abc-123","tools":["ToolSearch"]}
+        {"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu-1","name":"mcp__maiordomus__mem_search","input":{"query":"x"}}]},"session_id":"abc-123"}
+        {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu-1","content":"found"}]},"session_id":"abc-123"}
+        {"type":"rate_limit_event","session_id":"abc-123"}
+        {"type":"assistant","message":{"content":[{"type":"text","text":"Hello!"}]},"session_id":"abc-123"}
+        {"type":"result","subtype":"success","is_error":false,"result":"Hello!","session_id":"abc-123","num_turns":2}
+        """;
+
+    [Fact]
+    public void A_stream_yields_the_last_result_line()
+    {
+        Assert.Equal(ClaudeRunResult.Success("Hello!", "abc-123"), ClaudeOutputParser.Parse(Stream));
+    }
+
+    [Fact]
+    public void Lines_after_the_result_that_are_not_results_are_not_taken_as_the_reply()
+    {
+        var stdout = Stream + "\n" + """{"type":"system","subtype":"status","result":"not the reply","session_id":"other"}""" + "\n";
+
+        Assert.Equal(ClaudeRunResult.Success("Hello!", "abc-123"), ClaudeOutputParser.Parse(stdout));
+    }
+
+    [Fact]
+    public void A_stream_without_a_result_line_is_a_failure()
+    {
+        var stdout = string.Join('\n', Stream.Split('\n').Where(l => !l.Contains("\"type\":\"result\"", StringComparison.Ordinal)));
+
+        Assert.Equal(ClaudeRunStatus.Failed, ClaudeOutputParser.Parse(stdout).Status);
+    }
+
+    [Fact]
+    public void A_stream_whose_last_result_is_an_error_is_a_failure()
+    {
+        var stdout = Stream + "\n" + """{"type":"result","subtype":"error_max_turns","is_error":true,"session_id":"abc-123"}""";
+
+        var result = ClaudeOutputParser.Parse(stdout);
+
+        Assert.Equal(ClaudeRunStatus.Failed, result.Status);
+        Assert.Contains("error_max_turns", result.Detail, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Is_error_output_is_a_failure()
     {

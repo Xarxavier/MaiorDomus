@@ -13,6 +13,51 @@ public class FrameSerializerTests
     }
 
     [Fact]
+    public void Hello_announces_the_agents_capabilities_when_given()
+    {
+        var json = FrameSerializer.Serialize(new HelloFrame("0.1.0", "2.1.0", "desk", HelloFrame.AgentCapabilities));
+
+        Assert.Equal("""{"type":"hello","agentVersion":"0.1.0","claudeVersion":"2.1.0","machine":"desk","capabilities":["cancel","progress"]}""", json);
+    }
+
+    [Fact]
+    public void Progress_serializes_exactly_as_the_contract()
+    {
+        var json = FrameSerializer.Serialize(new ProgressFrame("p-1", "mcp__maiordomus__finance_list"));
+
+        Assert.Equal("""{"type":"progress","id":"p-1","tool":"mcp__maiordomus__finance_list"}""", json);
+    }
+
+    [Fact]
+    public void Cancel_deserializes_and_one_without_an_id_is_ignored()
+    {
+        Assert.Equal(new CancelFrame("p-1"), FrameSerializer.Deserialize("""{"type":"cancel","id":"p-1"}"""));
+        Assert.Null(FrameSerializer.Deserialize("""{"type":"cancel"}"""));
+        Assert.Null(FrameSerializer.Deserialize("""{"type":"cancel","id":7}"""));
+    }
+
+    [Theory]
+    [InlineData("mem_search", true)]
+    [InlineData("mcp__maiordomus__finance_list", true)]
+    [InlineData("a.b:c-d_9", true)]
+    [InlineData("", false)]
+    [InlineData("has space", false)]
+    [InlineData("quote\"", false)]
+    [InlineData("ñandú", false)]
+    [InlineData("Bash\n", false)]
+    public void Only_short_plain_tool_names_may_be_relayed_as_progress(string tool, bool valid)
+    {
+        Assert.Equal(valid, ProgressFrame.IsRelayableTool(tool));
+    }
+
+    [Fact]
+    public void A_tool_name_longer_than_128_characters_is_not_relayed()
+    {
+        Assert.True(ProgressFrame.IsRelayableTool(new string('a', 128)));
+        Assert.False(ProgressFrame.IsRelayableTool(new string('a', 129)));
+    }
+
+    [Fact]
     public void Reply_serializes_exactly_as_the_contract()
     {
         var json = FrameSerializer.Serialize(new ReplyFrame("p-1", "hi there", "s-1"));
@@ -27,6 +72,13 @@ public class FrameSerializerTests
             FrameSerializer.Serialize(new ReplyFrame("p-1", "hi", "s-1", Tainted: true)));
         Assert.Equal("""{"type":"error","id":"p-1","message":"msnAgentClaudeFailed","tainted":true}""",
             FrameSerializer.Serialize(new ErrorFrame("p-1", ErrorFrame.ClaudeFailed, Tainted: true)));
+    }
+
+    [Fact]
+    public void A_cancelled_turn_is_an_error_with_its_own_stable_code()
+    {
+        Assert.Equal("""{"type":"error","id":"p-1","message":"msnAgentClaudeCancelled"}""",
+            FrameSerializer.Serialize(new ErrorFrame("p-1", ErrorFrame.ClaudeCancelled)));
     }
 
     [Fact]

@@ -5,20 +5,21 @@ using Maiordomus.Agent.Application;
 namespace Maiordomus.Agent.Infrastructure.Claude;
 
 /// <summary>
-/// Reads the single result object printed by <c>claude -p --output-format json</c>
-/// (<c>{"type":"result","is_error":false,"result":"...","session_id":"..."}</c>).
+/// Reads the reply from the <c>result</c> event of <c>claude -p --output-format stream-json --verbose</c>
+/// (<c>{"type":"result","is_error":false,"result":"...","session_id":"..."}</c>): the last such line of the output. A single
+/// result object (the older <c>--output-format json</c>, also pretty-printed) is accepted too.
 /// </summary>
 internal static partial class ClaudeOutputParser
 {
     public static ClaudeRunResult Parse(string stdout)
     {
-        // Today the CLI prints one compact line, but accept a pretty-printed object too.
+        // A single result object, as --output-format json prints it, also pretty-printed.
         if (TryParseObject(stdout.Trim()) is { } whole)
         {
             return whole;
         }
 
-        // The CLI may print warnings before the JSON; the result object is the last line that parses.
+        // One event per line: the reply is in the last result line, whatever other events or warnings surround it.
         foreach (var line in stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Reverse())
         {
             if (TryParseObject(line) is { } result)
@@ -40,6 +41,11 @@ internal static partial class ClaudeOutputParser
         try
         {
             using var doc = JsonDocument.Parse(text);
+            if (!IsResult(doc.RootElement))
+            {
+                return null;
+            }
+
             return FromResult(doc.RootElement);
         }
         catch (JsonException)
@@ -47,6 +53,10 @@ internal static partial class ClaudeOutputParser
             return null;
         }
     }
+
+    private static bool IsResult(JsonElement root) =>
+        root.ValueKind == JsonValueKind.Object
+        && root.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String && type.GetString() == "result";
 
     public static string ParseVersion(string output)
     {

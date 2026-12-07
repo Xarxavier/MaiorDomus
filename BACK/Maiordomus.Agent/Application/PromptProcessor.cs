@@ -25,7 +25,15 @@ internal sealed class PromptProcessor(IClaudeRunner runner, TimeProvider time, T
     }
 
     /// <summary>Throws <see cref="OperationCanceledException"/> only when <paramref name="ct"/> (shutdown) is cancelled.</summary>
-    public async Task ProcessAsync(PromptFrame prompt, IAgentConnection connection, CancellationToken ct)
+    /// <param name="cancel">
+    /// The user stopped this turn (<see cref="CancelFrame"/>): the run is stopped and answered with
+    /// <see cref="ErrorFrame.ClaudeCancelled"/>. A run that already finished is answered as usual.
+    /// </param>
+    /// <remarks>
+    /// While Claude runs, each tool it starts is relayed as a <see cref="ProgressFrame"/> (valid names only), always before the
+    /// turn's reply or error and never after it.
+    /// </remarks>
+    public async Task ProcessAsync(PromptFrame prompt, IAgentConnection connection, CancellationToken ct, CancellationToken cancel = default)
     {
         string? sessionId;
         lock (_gate)
@@ -35,10 +43,11 @@ internal sealed class PromptProcessor(IClaudeRunner runner, TimeProvider time, T
 
         // A fresh session (reset, or none yet) has no mail in it, whatever the server said about the old one.
         var sessionTainted = sessionId is not null && prompt.SessionTainted;
-        var observer = new ClaudeRunObserver();
+        var progress = new ProgressRelay(prompt.Id, connection, ct, log);
+        var observer = new ClaudeRunObserver(progress.Report);
 
         using var timeoutCts = new CancellationTokenSource(timeout, time);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token, cancel);
 
         AgentFrame response;
         try
@@ -63,6 +72,12 @@ internal sealed class PromptProcessor(IClaudeRunner runner, TimeProvider time, T
         {
             throw;
         }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            log?.Invoke($"Claude was stopped by the user for prompt {prompt.Id}.");
+            // Like a timeout: the runner reported the run's taint to the observer before the exception left it.
+            response = new ErrorFrame(prompt.Id, ErrorFrame.ClaudeCancelled, sessionTainted || observer.Tainted);
+        }
         catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested)
         {
             log?.Invoke($"Claude timed out after {timeout} for prompt {prompt.Id}.");
@@ -75,6 +90,63 @@ internal sealed class PromptProcessor(IClaudeRunner runner, TimeProvider time, T
             response = new ErrorFrame(prompt.Id, ErrorFrame.ClaudeFailed, sessionTainted || observer.Tainted);
         }
 
+        finally
+        {
+            // Progress of this turn ends here, so none can follow its reply or error.
+            await progress.CloseAsync();
+        }
+
         await connection.SendAsync(response, ct);
+    }
+
+    /// <summary>
+    /// Sends one turn's progress frames in the order Claude used the tools, off the runner's reader thread. A frame that
+    /// cannot be sent is only logged: progress is a hint, and a broken socket fails the turn's own answer anyway.
+    /// </summary>
+    private sealed class ProgressRelay(string promptId, IAgentConnection connection, CancellationToken ct, Action<string>? log)
+    {
+        private readonly Lock _gate = new();
+        private Task _tail = Task.CompletedTask;
+        private bool _closed;
+
+        public void Report(string tool)
+        {
+            if (!ProgressFrame.IsRelayableTool(tool))
+            {
+                return;
+            }
+
+            lock (_gate)
+            {
+                if (_closed)
+                {
+                    return;
+                }
+
+                _tail = _tail.ContinueWith(_ => SendAsync(new ProgressFrame(promptId, tool)), CancellationToken.None,
+                    TaskContinuationOptions.None, TaskScheduler.Default).Unwrap();
+            }
+        }
+
+        public Task CloseAsync()
+        {
+            lock (_gate)
+            {
+                _closed = true;
+                return _tail;
+            }
+        }
+
+        private async Task SendAsync(ProgressFrame frame)
+        {
+            try
+            {
+                await connection.SendAsync(frame, ct);
+            }
+            catch (Exception ex)
+            {
+                log?.Invoke($"Progress for prompt {frame.Id} could not be sent: {ex.Message}");
+            }
+        }
     }
 }

@@ -135,6 +135,96 @@ public class AgentSessionTests
         Assert.Equal([new ReplyFrame("p-1", "again", "s-1")], next.Sent.OfType<ReplyFrame>());
     }
 
+    [Fact]
+    public async Task Cancel_stops_the_running_turn_answers_it_once_and_the_session_carries_on()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runner = new FakeClaudeRunner()
+            .Runs(async (_, ct) =>
+            {
+                started.SetResult();
+                await Task.Delay(Timeout.Infinite, ct);
+                return ClaudeRunResult.Success("never", "s-1");
+            })
+            .Returns(ClaudeRunResult.Success("next", "s-1"));
+        var connection = new ScriptedConnection(keepOpen: true, new PromptFrame("p-1", "c-1", "long task", "s-1"));
+        var session = new AgentSession(new PromptProcessor(runner, TimeProvider.System, TimeSpan.FromMinutes(1)));
+
+        var running = session.RunAsync(connection, new HelloFrame("0.5.0", "2"), CancellationToken.None);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        connection.Push(new CancelFrame("p-1"));
+        await connection.WaitForSentAsync(f => f is ErrorFrame);
+        // A second cancel, the same prompt again and a new prompt of the same conversation.
+        connection.Push(new CancelFrame("p-1"));
+        connection.Push(new PromptFrame("p-1", "c-1", "long task", "s-1"));
+        connection.Push(new PromptFrame("p-2", "c-1", "and now?", "s-1"));
+        connection.Push(new PingFrame());
+        await connection.WaitForSentAsync(f => f is ReplyFrame);
+        connection.Close();
+        var end = await running.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+        Assert.Equal(SessionEnd.Closed, end);
+        // The pong may overtake the reply (pings never wait for a turn); everything else is in order and sent once.
+        Assert.Equal(
+            [new HelloFrame("0.5.0", "2"), new ErrorFrame("p-1", "msnAgentClaudeCancelled"), new ReplyFrame("p-2", "next", "s-1")],
+            connection.Sent.Where(f => f is not PongFrame));
+        Assert.Single(connection.Sent, f => f is PongFrame);
+        Assert.Equal(["long task", "and now?"], runner.Requests.Select(r => r.Prompt));
+        // The cancelled turn did not reset the conversation: the next prompt resumes the same session.
+        Assert.Equal("s-1", runner.Requests[1].ResumeSessionId);
+    }
+
+    [Fact]
+    public async Task Cancel_drops_a_queued_prompt_at_once_and_it_never_runs()
+    {
+        var release = new TaskCompletionSource<ClaudeRunResult>();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runner = new FakeClaudeRunner().Runs((_, _) =>
+        {
+            started.SetResult();
+            return release.Task;
+        });
+        var connection = new ScriptedConnection(
+            keepOpen: true,
+            new PromptFrame("p-1", "c-1", "first", null),
+            new PromptFrame("p-2", "c-1", "second", null, SessionTainted: true));
+        var session = new AgentSession(new PromptProcessor(runner, TimeProvider.System, TimeSpan.FromMinutes(1)));
+
+        var running = session.RunAsync(connection, new HelloFrame("0.5.0", "2"), CancellationToken.None);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        connection.Push(new CancelFrame("p-2"));
+        // Answered while the first prompt is still running.
+        await connection.WaitForSentAsync(f => f is ErrorFrame);
+        connection.Push(new PromptFrame("p-2", "c-1", "second", null));
+        release.SetResult(ClaudeRunResult.Success("one", "s-1"));
+        await connection.WaitForSentAsync(f => f is ReplyFrame);
+        connection.Close();
+        await running.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            [new HelloFrame("0.5.0", "2"), new ErrorFrame("p-2", "msnAgentClaudeCancelled"), new ReplyFrame("p-1", "one", "s-1")],
+            connection.Sent);
+        Assert.Equal(["first"], runner.Requests.Select(r => r.Prompt));
+    }
+
+    [Fact]
+    public async Task Cancel_of_an_unknown_or_already_answered_prompt_is_ignored()
+    {
+        var runner = new FakeClaudeRunner().Returns(ClaudeRunResult.Success("one", "s-1"));
+        var connection = new ScriptedConnection(keepOpen: true, new CancelFrame("p-unknown"), new PromptFrame("p-1", "c-1", "first", null));
+        var session = new AgentSession(new PromptProcessor(runner, TimeProvider.System, TimeSpan.FromMinutes(1)));
+
+        var running = session.RunAsync(connection, new HelloFrame("0.5.0", "2"), CancellationToken.None);
+        await connection.WaitForSentAsync(f => f is ReplyFrame);
+        connection.Push(new CancelFrame("p-1"));
+        connection.Push(new PingFrame());
+        await connection.WaitForSentAsync(f => f is PongFrame);
+        connection.Close();
+        await running.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+        Assert.Equal([new HelloFrame("0.5.0", "2"), new ReplyFrame("p-1", "one", "s-1"), new PongFrame()], connection.Sent);
+    }
+
     private sealed class RecordingSwitch : IWorkSwitch
     {
         public List<bool> Applied { get; } = [];

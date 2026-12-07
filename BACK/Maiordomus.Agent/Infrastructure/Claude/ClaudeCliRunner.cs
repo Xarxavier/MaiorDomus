@@ -5,9 +5,18 @@ using Maiordomus.Agent.Infrastructure.Guard;
 
 namespace Maiordomus.Agent.Infrastructure.Claude;
 
-/// <summary>Starts the Claude CLI: program, arguments, working directory, extra environment. A seam so tests can play Claude.</summary>
+/// <summary>
+/// Starts the Claude CLI: program, arguments, working directory, extra environment, and the filter every stdout line goes
+/// through as it arrives (only the lines it accepts are captured, see <see cref="ProcessRunner.RunAsync"/>). A seam so tests
+/// can play Claude.
+/// </summary>
 internal delegate Task<ProcessResult> ClaudeProcess(
-    string claudePath, IReadOnlyList<string> arguments, string? workingDirectory, IReadOnlyDictionary<string, string> environment, CancellationToken ct);
+    string claudePath,
+    IReadOnlyList<string> arguments,
+    string? workingDirectory,
+    IReadOnlyDictionary<string, string> environment,
+    Func<string, bool> stdoutLines,
+    CancellationToken ct);
 
 /// <summary>Runs the locally installed, already logged-in Claude Code CLI in headless mode.</summary>
 /// <remarks>
@@ -27,8 +36,8 @@ internal sealed class ClaudeCliRunner(
     Func<CancellationToken, Task<bool>>? guardSelfTest = null) : IClaudeRunner
 {
     /// <summary>
-    /// Cap on Claude's stdout (characters, about 256 KiB of ASCII). A chat reply is far smaller; anything
-    /// larger is a runaway run that would bloat memory and the reply frame, so the run is killed instead.
+    /// Cap on Claude's kept stdout, its <c>result</c> lines (characters, about 256 KiB of ASCII). A chat reply is far smaller;
+    /// anything larger is a runaway run that would bloat memory and the reply frame, so the run is killed instead.
     /// </summary>
     public const int MaxOutputChars = 256 * 1024;
 
@@ -37,8 +46,8 @@ internal sealed class ClaudeCliRunner(
 
     private readonly TaintedSessions _tainted = taintedSessions ?? new TaintedSessions(Path.Combine(configDirectory, TaintedSessions.FileName));
 
-    private readonly ClaudeProcess _process = process ?? ((path, args, cwd, environment, ct) =>
-        ProcessRunner.RunAsync(path, args, cwd, timeout: null, ct, maxStdoutChars: MaxOutputChars, environment: environment));
+    private readonly ClaudeProcess _process = process ?? ((path, args, cwd, environment, stdoutLines, ct) =>
+        ProcessRunner.RunAsync(path, args, cwd, timeout: null, ct, maxStdoutChars: MaxOutputChars, environment: environment, stdoutLines: stdoutLines));
 
     private readonly Func<CancellationToken, Task<bool>> _selfTest = guardSelfTest ?? (ct => GuardSettings.SelfTestAsync(hooksCommand, ct));
 
@@ -116,7 +125,9 @@ internal sealed class ClaudeCliRunner(
             var args = ClaudeArgumentBuilder.Build(new ClaudeRunArguments(
                 request.Prompt, request.ResumeSessionId, sessionId, mcpConfigPath, settingsPath, config.Model, startsTainted));
             // The guard's paths reach the hook through Claude's environment, never through its command line.
-            var output = await _process(config.ClaudePath, args, config.WorkingDirectory, guard.Environment, ct);
+            // Tool uses are reported while Claude runs; only the result lines are kept for the reply.
+            var lines = new ClaudeStreamLines(tool => request.Observer?.ReportToolUse(tool));
+            var output = await _process(config.ClaudePath, args, config.WorkingDirectory, guard.Environment, lines.Accept, ct);
             if (output.OutputLimitExceeded)
             {
                 return ClaudeRunResult.OutputTooLarge($"Claude printed more than {MaxOutputChars} characters; the run was killed.");

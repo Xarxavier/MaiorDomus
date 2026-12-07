@@ -57,7 +57,7 @@ internal static class RunCommand
         // One client for the whole run: while asleep it makes the only request the agent sends, holding no socket between polls.
         using var http = AgentStateClient.CreateHttpClient();
         var dormant = new DormantWaiter(new AgentStateClient(http, AgentEndpoints.State(config.ServerUrl!), config.Token!), TimeProvider.System, ConsoleLog.Write);
-        var hello = new HelloFrame(AgentInfo.Version, claudeVersion, machine);
+        var hello = new HelloFrame(AgentInfo.Version, claudeVersion, machine, HelloFrame.AgentCapabilities);
         var uri = AgentEndpoints.WebSocket(config.ServerUrl!);
         var backoff = new ReconnectBackoff();
 

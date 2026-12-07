@@ -127,19 +127,22 @@ maiordomus-agent update --check    # only report whether there is one
 maiordomus-agent run
 ```
 
-The agent sends `hello`, answers `ping`, and processes prompts one at a time. If the connection drops it reconnects with exponential backoff (1 s up to 60 s, with jitter); the delay only starts short again after a connection stayed up 30 seconds. Ctrl+C (or SIGTERM) stops it gracefully and kills a Claude run in progress; a second Ctrl+C exits immediately.
+The agent sends `hello` (with `"capabilities": ["cancel", "progress"]`), answers `ping`, and processes prompts one at a time. If the connection drops it reconnects with exponential backoff (1 s up to 60 s, with jitter); the delay only starts short again after a connection stayed up 30 seconds. Ctrl+C (or SIGTERM) stops it gracefully and kills a Claude run in progress; a second Ctrl+C exits immediately.
 
 Each prompt runs:
 
 ```text
-claude -p --output-format json [--resume <sessionId>] --mcp-config <temp file> --strict-mcp-config
+claude -p --output-format stream-json --verbose [--resume <sessionId>] --mcp-config <temp file> --strict-mcp-config
        --permission-mode dontAsk --allowedTools mcp__maiordomus__* mcp__hooks__* [--model <model>] -- <text>
 ```
 
 - The temporary MCP config declares the remote `maiordomus` server (`<serverUrl>/api/mcp`, bearer token) and the local `hooks` server (this executable with `mcp-hooks`). It is deleted after the run.
 - `--strict-mcp-config` ignores your other MCP servers; `--permission-mode dontAsk` denies every tool that would ask for approval (Bash, file edits, web access), so Claude only acts through the two MCP servers. Tools that need no approval in Claude Code (such as reading files inside `workingDirectory`) remain available.
 - The prompt text is passed after `--` as a single argument, so chat text can never be read as a CLI option.
-- A run that exceeds 10 minutes is killed (whole process tree) and answered with `msnAgentClaudeTimeout`. A run whose output passes 256 KiB (262 144 characters) is killed the same way and answered with `msnAgentClaudeOutputTooLarge`, so a runaway run never fills memory or sends a giant frame. Any other failure is answered with `msnAgentClaudeFailed`.
+- Claude prints one JSON event per line while it works (`system`, `assistant`, `user`, `rate_limit_event`, then `result`); whole messages only, never partial text (no `--include-partial-messages`). The agent reads them as they arrive: the reply is taken from the last `result` line (`result`, `session_id`, `is_error`, `subtype`), and only `result` lines are kept.
+- Progress: each time an `assistant` message starts a tool (`tool_use` block, once per block), the agent sends the server `{ "type": "progress", "id": "<prompt id>", "tool": "<tool name>" }`, only for names of at most 128 characters matching `^[A-Za-z0-9_.:-]+$`. It carries the tool name only, never Claude's text nor the tool's input, and always comes before that prompt's reply or error.
+- Stop: a `{ "type": "cancel", "id": "<prompt id>" }` from the server (the user pressed Stop) is handled at once, even while a turn runs. A running turn has its Claude process tree killed; a prompt still queued is dropped without running. Either is answered with `msnAgentClaudeCancelled` (with `"tainted": true` when the turn had email content, as for other errors). An unknown or already answered id is ignored. The conversation's Claude session is kept (the next message resumes it), and a cancelled prompt is never run again if the server resends it.
+- A run that exceeds 10 minutes is killed (whole process tree) and answered with `msnAgentClaudeTimeout`. A run whose kept output (its `result` lines) passes 256 KiB (262 144 characters) is killed the same way and answered with `msnAgentClaudeOutputTooLarge`, so a runaway run never fills memory or sends a giant frame. Any other failure is answered with `msnAgentClaudeFailed`.
 
 ### Terminal tabs (Work mode)
 

@@ -18,6 +18,8 @@ internal static class ProcessRunner
     /// kills the tree and produces <c>OutputLimitExceeded = true</c> (a runaway process must not fill memory
     /// or be relayed as a giant frame); cancelling <paramref name="ct"/> kills
     /// the process and throws <see cref="OperationCanceledException"/>.
+    /// <paramref name="stdoutLines"/>, when given, is called with every stdout line as it arrives (on a reader thread; it must
+    /// not block); only the lines it returns true for are captured and count toward <paramref name="maxStdoutChars"/>.
     /// </summary>
     /// <exception cref="ShellScriptCommandException"><paramref name="fileName"/> is a Windows batch script.</exception>
     public static async Task<ProcessResult> RunAsync(
@@ -29,7 +31,8 @@ internal static class ProcessRunner
         int? maxCapturedChars = null,
         int? maxStdoutChars = null,
         IReadOnlyDictionary<string, string>? environment = null,
-        string? standardInput = null)
+        string? standardInput = null,
+        Func<string, bool>? stdoutLines = null)
     {
         // Checked again here, not only when hooks.json is loaded: the file on disk can change, and this
         // is the one place every process start goes through. The resolved path is what gets started.
@@ -73,7 +76,13 @@ internal static class ProcessRunner
             }
         });
         var stderr = new BoundedBuffer(maxCapturedChars, killAfterChars: null, onOverflow: null);
-        process.OutputDataReceived += (_, e) => stdout.AppendLine(e.Data);
+        process.OutputDataReceived += (_, e) =>
+        {
+            if (e.Data is { } line && (stdoutLines is null || Keep(stdoutLines, line)))
+            {
+                stdout.AppendLine(line);
+            }
+        };
         process.ErrorDataReceived += (_, e) => stderr.AppendLine(e.Data);
 
         process.Start();
@@ -110,6 +119,19 @@ internal static class ProcessRunner
         process.WaitForExit();
         // The process may have exited on its own before the kill landed; the output was still too large.
         return new ProcessResult(process.ExitCode, stdout.ToString(), stderr.ToString(), TimedOut: false, OutputLimitExceeded: stdout.Overflowed);
+    }
+
+    /// <summary>A filter that throws drops the line: an exception on the reader thread would bring the whole agent down.</summary>
+    private static bool Keep(Func<string, bool> filter, string line)
+    {
+        try
+        {
+            return filter(line);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     private static void Kill(Process process)
