@@ -339,8 +339,9 @@ public class TelegramWorkingIndicatorProgressTests
         var first = await PromptAsync();
         _indicator.Start(Ana, AnaChat, first);
         Assert.True(await CallAsync());
-        _time.Advance(TimeSpan.FromMinutes(1));
-        Assert.True(await CallAsync()); // the first prompt's refresh
+        // Step the clock until the first prompt refreshes: a single jump could land before the loop
+        // has registered its delay, and then the refresh would never fire.
+        Assert.True(await NextCallAsync(TelegramWorkingIndicator.DraftRefresh * 2, step: TimeSpan.FromSeconds(5)));
 
         var second = await PromptAsync();
         _indicator.Start(Ana, AnaChat, second);
