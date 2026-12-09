@@ -243,6 +243,152 @@ public class PromptProcessorTests
     }
 
     [Fact]
+    public async Task A_resumed_session_missing_on_this_machine_is_retried_once_as_a_new_session()
+    {
+        var log = new List<string>();
+        _runner.Returns(ClaudeRunResult.SessionNotFound("No conversation found with session ID: s-gone"));
+        _runner.Returns(ClaudeRunResult.Success("fresh answer", "s-new"));
+
+        await new PromptProcessor(_runner, _time, TimeSpan.FromMinutes(10), log.Add)
+            .ProcessAsync(new PromptFrame("p-1", "c-1", "secret text", "s-gone"), _connection, CancellationToken.None);
+
+        Assert.Equal(2, _runner.Requests.Count);
+        Assert.Equal("s-gone", _runner.Requests[0].ResumeSessionId);
+        Assert.Null(_runner.Requests[1].ResumeSessionId);
+        Assert.Equal("secret text", _runner.Requests[1].Prompt);
+        Assert.Equal([new ReplyFrame("p-1", "fresh answer", "s-new")], _connection.Sent);
+        var line = Assert.Single(log);
+        Assert.Equal("Session s-gone not found on this machine; starting a new one for prompt p-1.", line);
+        Assert.DoesNotContain("secret text", line, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task The_new_session_after_a_missing_tainted_one_starts_clean()
+    {
+        _runner.Returns(ClaudeRunResult.SessionNotFound("missing") with { Tainted = true });
+        _runner.Returns(ClaudeRunResult.Success("fresh answer", "s-new"));
+
+        await CreateProcessor().ProcessAsync(new PromptFrame("p-1", "c-1", "hello", "s-gone", SessionTainted: true), _connection, CancellationToken.None);
+
+        Assert.True(_runner.Requests[0].SessionTainted);
+        Assert.False(_runner.Requests[1].SessionTainted);
+        Assert.Equal([new ReplyFrame("p-1", "fresh answer", "s-new", Tainted: false)], _connection.Sent);
+    }
+
+    [Fact]
+    public async Task A_new_session_that_also_fails_is_reported_without_another_retry()
+    {
+        _runner.Returns(ClaudeRunResult.SessionNotFound("missing"));
+        _runner.Returns(ClaudeRunResult.SessionNotFound("still missing"));
+
+        await CreateProcessor().ProcessAsync(new PromptFrame("p-1", "c-1", "hello", "s-gone"), _connection, CancellationToken.None);
+
+        Assert.Equal(2, _runner.Requests.Count);
+        Assert.Equal([new ErrorFrame("p-1", ErrorFrame.ClaudeFailed)], _connection.Sent);
+    }
+
+    [Fact]
+    public async Task A_failed_retry_after_a_missing_tainted_session_keeps_the_taint()
+    {
+        _runner.Returns(ClaudeRunResult.SessionNotFound("missing") with { Tainted = true });
+        _runner.Returns(ClaudeRunResult.Failure("API Error: 529 Overloaded"));
+
+        await CreateProcessor().ProcessAsync(new PromptFrame("p-1", "c-1", "hello", "s-gone", SessionTainted: true), _connection, CancellationToken.None);
+
+        Assert.Equal(2, _runner.Requests.Count);
+        Assert.Equal([new ErrorFrame("p-1", ErrorFrame.ClaudeFailed, Tainted: true)], _connection.Sent);
+    }
+
+    [Fact]
+    public async Task A_retry_after_a_missing_tainted_session_stopped_by_the_user_keeps_the_taint()
+    {
+        using var stop = new CancellationTokenSource();
+        _runner.Returns(ClaudeRunResult.SessionNotFound("missing") with { Tainted = true });
+        _runner.Runs(async (_, ct) =>
+        {
+            await stop.CancelAsync();
+            await Task.Delay(Timeout.Infinite, ct);
+            return ClaudeRunResult.Success("never", "s");
+        });
+
+        await CreateProcessor().ProcessAsync(
+            new PromptFrame("p-1", "c-1", "hello", "s-gone", SessionTainted: true), _connection, CancellationToken.None, stop.Token);
+
+        Assert.Equal(2, _runner.Requests.Count);
+        Assert.Equal([new ErrorFrame("p-1", ErrorFrame.ClaudeCancelled, Tainted: true)], _connection.Sent);
+    }
+
+    [Fact]
+    public async Task A_retry_after_a_missing_tainted_session_that_times_out_keeps_the_taint()
+    {
+        var retryStarted = new TaskCompletionSource();
+        _runner.Returns(ClaudeRunResult.SessionNotFound("missing") with { Tainted = true });
+        _runner.Runs(async (_, ct) =>
+        {
+            retryStarted.SetResult();
+            await Task.Delay(Timeout.Infinite, ct);
+            return ClaudeRunResult.Success("never", "s");
+        });
+
+        var processing = CreateProcessor(TimeSpan.FromMinutes(10))
+            .ProcessAsync(new PromptFrame("p-1", "c-1", "hello", "s-gone", SessionTainted: true), _connection, CancellationToken.None);
+        await retryStarted.Task;
+        _time.Advance(TimeSpan.FromMinutes(10));
+        await processing;
+
+        Assert.Equal(2, _runner.Requests.Count);
+        Assert.Equal([new ErrorFrame("p-1", ErrorFrame.ClaudeTimeout, Tainted: true)], _connection.Sent);
+    }
+
+    [Fact]
+    public async Task Session_not_found_without_a_resumed_session_is_not_retried()
+    {
+        _runner.Returns(ClaudeRunResult.SessionNotFound("missing"));
+
+        await CreateProcessor().ProcessAsync(new PromptFrame("p-1", "c-1", "hello", null), _connection, CancellationToken.None);
+
+        Assert.Single(_runner.Requests);
+        Assert.Equal([new ErrorFrame("p-1", ErrorFrame.ClaudeFailed)], _connection.Sent);
+    }
+
+    [Fact]
+    public async Task Other_failures_of_a_resumed_session_are_not_retried()
+    {
+        _runner.Returns(ClaudeRunResult.Failure("API Error: 529 Overloaded"));
+
+        await CreateProcessor().ProcessAsync(new PromptFrame("p-1", "c-1", "hello", "s-1"), _connection, CancellationToken.None);
+
+        Assert.Single(_runner.Requests);
+        Assert.Equal([new ErrorFrame("p-1", ErrorFrame.ClaudeFailed)], _connection.Sent);
+    }
+
+    [Fact]
+    public async Task The_retry_shares_the_turns_timeout()
+    {
+        var retryStarted = new TaskCompletionSource();
+        _runner.Runs((_, _) =>
+        {
+            _time.Advance(TimeSpan.FromMinutes(6));
+            return Task.FromResult(ClaudeRunResult.SessionNotFound("missing"));
+        });
+        _runner.Runs(async (_, ct) =>
+        {
+            retryStarted.SetResult();
+            await Task.Delay(Timeout.Infinite, ct);
+            return ClaudeRunResult.Success("never", "s");
+        });
+
+        var processing = CreateProcessor(TimeSpan.FromMinutes(10))
+            .ProcessAsync(new PromptFrame("p-1", "c-1", "hello", "s-gone"), _connection, CancellationToken.None);
+        await retryStarted.Task;
+        // Ten minutes after the turn started, not after the retry started.
+        _time.Advance(TimeSpan.FromMinutes(4));
+        await processing;
+
+        Assert.Equal([new ErrorFrame("p-1", ErrorFrame.ClaudeTimeout)], _connection.Sent);
+    }
+
+    [Fact]
     public async Task Reset_makes_the_next_prompt_of_that_conversation_start_a_new_session()
     {
         var processor = CreateProcessor();

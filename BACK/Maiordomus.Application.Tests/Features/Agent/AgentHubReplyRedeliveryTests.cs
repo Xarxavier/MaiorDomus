@@ -135,12 +135,18 @@ public class AgentHubReplyRedeliveryTests
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _channel.DeliveryGate = gate;
 
+        // The first tick returns while its delivery still hangs in the chat app.
         await _hub.TickAsync(Ct).WaitAsync(TimeSpan.FromSeconds(5), Ct);
+        // The redelivery runs in the background: wait until it is really inside the chat app before the second tick.
+        await _channel.GateReached.Task.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+        // The second tick also returns at once, and does not start another delivery for the same user.
         await _hub.TickAsync(Ct).WaitAsync(TimeSpan.FromSeconds(5), Ct);
 
         Assert.Equal(2, _channel.DeliveryAttempts.Count);
         gate.SetResult();
         await _hub.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(10), Ct);
+        // Any delivery the second tick had started would have run by now.
+        Assert.Equal(2, _channel.DeliveryAttempts.Count);
         Assert.Single(_channel.Sent);
     }
 

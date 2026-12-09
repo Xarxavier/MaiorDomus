@@ -33,6 +33,9 @@ public static class ServiceExtensions
         services.AddSingleton<TelegramTopics>();
         services.AddSingleton<TelegramBackgroundWork>();
         services.AddSingleton<TelegramWorkingIndicator>();
+        // Voice notes need an ISpeechTranscriber (Infrastructure.Transcription); without one they are answered "not set up".
+        services.AddSingleton(TelegramVoiceNoteLimits.FromConfiguration(configuration));
+        services.AddSingleton<TelegramVoiceNotes>();
         services.AddSingleton<TelegramChatChannel>();
         services.AddSingleton<IChatChannel>(sp => sp.GetRequiredService<TelegramChatChannel>());
         services.AddSingleton<IUserNotifier, TelegramUserNotifier>();
@@ -42,6 +45,8 @@ public static class ServiceExtensions
         services.AddHostedService<TerminalOutboxSweepService>();
         services.AddSingleton<ITerminalConfirmations, TelegramTerminalConfirmations>();
         services.AddScoped<TelegramUpdateHandler>();
+        // Before the polling service: hosted services stop in reverse order, so voice notes drain once polling has stopped.
+        services.AddHostedService<TelegramVoiceNotesShutdown>();
         services.AddHostedService<TelegramPollingService>();
         services.AddHostedService<TelegramCommandMenuService>();
         return services;

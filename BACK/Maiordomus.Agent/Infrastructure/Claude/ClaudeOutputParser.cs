@@ -58,6 +58,16 @@ internal static partial class ClaudeOutputParser
         root.ValueKind == JsonValueKind.Object
         && root.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String && type.GetString() == "result";
 
+    /// <summary>What Claude prints (on stderr, and in the error result's <c>errors</c>) for <c>--resume</c> of a missing session.</summary>
+    public const string SessionNotFoundMessage = "No conversation found with session ID";
+
+    /// <summary>True when <paramref name="text"/> carries Claude's missing-session message; nothing broader, so other failures are never taken for it.</summary>
+    public static bool IsSessionNotFound(string text) => text.Contains(SessionNotFoundMessage, StringComparison.Ordinal);
+
+    private static bool ErrorsMentionMissingSession(JsonElement root) =>
+        root.TryGetProperty("errors", out var errors) && errors.ValueKind == JsonValueKind.Array
+        && errors.EnumerateArray().Any(e => e.ValueKind == JsonValueKind.String && IsSessionNotFound(e.GetString()!));
+
     public static string ParseVersion(string output)
     {
         var match = VersionRegex().Match(output);
@@ -74,7 +84,8 @@ internal static partial class ClaudeOutputParser
         if (root.TryGetProperty("is_error", out var isError) && isError.ValueKind == JsonValueKind.True)
         {
             var subtype = root.TryGetProperty("subtype", out var s) && s.ValueKind == JsonValueKind.String ? s.GetString() : "unknown";
-            return ClaudeRunResult.Failure($"Claude reported an error (subtype {subtype}).");
+            var detail = $"Claude reported an error (subtype {subtype}).";
+            return ErrorsMentionMissingSession(root) ? ClaudeRunResult.SessionNotFound(detail) : ClaudeRunResult.Failure(detail);
         }
 
         if (!root.TryGetProperty("result", out var result) || result.ValueKind != JsonValueKind.String

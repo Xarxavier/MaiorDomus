@@ -11,6 +11,8 @@ using Maiordomus.Application.Features.Telegram.GetTelegramTopics;
 using Maiordomus.Application.Features.Telegram.LinkTelegramChat;
 using Maiordomus.Application.Features.Telegram.ResolveTelegramChat;
 using Maiordomus.Application.Features.Workspace;
+using Maiordomus.Application.Exceptions;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Telegram.Bot.Types.Enums;
@@ -23,9 +25,10 @@ namespace Maiordomus.Infrastructure.Telegram;
 /// speak for the linked user. <see cref="ThreadId"/> is the topic it was written in (topic mode), else null.
 /// <see cref="IsService"/> marks a service message (a topic created, renamed or closed, a message pinned...): nobody
 /// wrote it, so it gets no reply. <see cref="TopicClosed"/> marks the service message of a topic being closed.
+/// <see cref="Voice"/> is the voice note or audio file of a message that has one (its <see cref="Text"/> is null).
 /// </summary>
 public sealed record TelegramIncomingMessage(long ChatId, int MessageId, string? Text, bool IsPrivateChat, int? ThreadId = null, bool IsService = false,
-    bool TopicClosed = false)
+    bool TopicClosed = false, TelegramVoice? Voice = null)
 {
     /// <summary>Message types a person sends; everything else (topic and pin events, unknown types) is a service message.</summary>
     public static bool IsContent(MessageType type) => type is MessageType.Text or MessageType.Photo or MessageType.Audio or MessageType.Video
@@ -54,6 +57,8 @@ public sealed record TelegramGenerationStopped(long ChatId, int? ThreadId, long 
 /// is queued or relayed: every message but <c>/wake</c>, <c>/status</c> and <c>/help</c> gets the asleep reply.
 /// In topic mode (<see cref="TelegramTopics"/>) there are no modes: the topic a message is written in decides
 /// where it goes, the assistant's topic or a project's terminal tab, and replies stay in that topic.
+/// A voice note (or audio file) of a linked, awake user is transcribed by <see cref="TelegramVoiceNotes"/> off the
+/// update path and then handled as if the user had typed its prefixed transcript.
 /// </summary>
 public sealed class TelegramUpdateHandler(
     IResolveTelegramChatHandler resolveChat,
@@ -69,7 +74,9 @@ public sealed class TelegramUpdateHandler(
     TelegramTopics? topics = null,
     TelegramWorkingIndicator? working = null,
     TelegramChatChannel? replies = null,
-    TelegramBackgroundWork? background = null)
+    TelegramBackgroundWork? background = null,
+    TelegramVoiceNotes? voiceNotes = null,
+    IServiceScopeFactory? scopes = null)
 {
     /// <summary>The topic of the update being handled: the bot's replies go back to it. One handler per update.</summary>
     /// <summary>Reaction set on a message the assistant received (a standard Telegram reaction); Claude may replace it later.</summary>
@@ -141,13 +148,20 @@ public sealed class TelegramUpdateHandler(
         }
 
         // A sleeping user's updates create nothing; /wake creates the topic once the assistant is awake.
-        if (topics is not null && await workspace.TopicModeAsync(ct))
+        var topicMode = topics is not null && await workspace.TopicModeAsync(ct);
+        if (topicMode && !asleep)
         {
-            if (!asleep)
-            {
-                await EnsureAssistantTopicAsync(user, message.ChatId, ct);
-            }
+            await EnsureAssistantTopicAsync(user, message.ChatId, ct);
+        }
 
+        if (message.Voice is { } voice)
+        {
+            await VoiceAsync(message, voice, ct);
+            return;
+        }
+
+        if (topicMode)
+        {
             await HandleInTopicAsync(user, message, command, argument, ct);
             return;
         }
@@ -521,6 +535,50 @@ public sealed class TelegramUpdateHandler(
         }
 
         await RelayAsync(user, message, text, ct);
+    }
+
+    /// <summary>
+    /// A voice note of a linked, awake user. Refused at once when transcription is off, the note is over the caps, the
+    /// chat is over its rate limit or already has too many waiting, or the server's transcription queue is full. Otherwise it is transcribed off the update path (it takes seconds to minutes,
+    /// and updates are handled one at a time for every user), then its prompt goes through <see cref="HandleAsync"/>
+    /// in a fresh scope, as typed text would: stored and relayed (or queued while the agent is offline), or typed into a
+    /// tab in Work mode, with the link, sleep and topic checks made again at that moment.
+    /// </summary>
+    private async Task VoiceAsync(TelegramIncomingMessage message, TelegramVoice voice, CancellationToken ct)
+    {
+        if (voiceNotes is not { Enabled: true })
+        {
+            await ReplyAsync(message.ChatId, TelegramBotTexts.VoiceNotDelivered(ErrorCodes.TranscriptionDisabled), ct);
+            return;
+        }
+
+        if (TelegramVoiceNotes.Refusal(voice) is { } refusal)
+        {
+            await ReplyAsync(message.ChatId, TelegramBotTexts.VoiceNotDelivered(refusal), ct);
+            return;
+        }
+
+        // The turn is taken here, on the update path, so a chat's voice notes reach the assistant in the order they came.
+        // Refused here (rate limit, too many waiting, the server's queue full) before anything is downloaded.
+        if (voiceNotes.TryReserve(message.ChatId, out var refused) is not { } turn)
+        {
+            await ReplyAsync(message.ChatId, refused!, ct);
+            return;
+        }
+
+        var transcribed = message with { Voice = null };
+        if (background is not null && scopes is not null)
+        {
+            background.Run(() => voiceNotes.ProcessAsync(turn, message, voice, async (prompt, token) =>
+            {
+                // This handler's scope ends with the update: the prompt is handled by a handler of its own.
+                await using var scope = scopes.CreateAsyncScope();
+                await scope.ServiceProvider.GetRequiredService<TelegramUpdateHandler>().HandleAsync(transcribed with { Text = prompt }, token);
+            }, CancellationToken.None)); // Not the update's token: the voice notes stop with the host (TelegramVoiceNotes.StopAsync).
+            return;
+        }
+
+        await voiceNotes.ProcessAsync(turn, message, voice, (prompt, token) => HandleAsync(transcribed with { Text = prompt }, token), ct);
     }
 
     private async Task NewConversationAsync(Guid user, long? chatId, CancellationToken ct)

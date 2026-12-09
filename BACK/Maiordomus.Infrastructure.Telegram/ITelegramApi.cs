@@ -62,6 +62,12 @@ public interface ITelegramApi
 
     /// <summary>Shows "typing…" for about 5 s (<c>sendChatAction</c>), in a topic or the chat itself.</summary>
     Task SendTypingAsync(long chatId, int? threadId, CancellationToken ct);
+
+    /// <summary>
+    /// Downloads a file a user sent (<c>getFile</c>, then the file itself, at most 20 MB through the Bot API) into
+    /// <paramref name="destination"/>, which may refuse to grow past its own cap by throwing.
+    /// </summary>
+    Task DownloadFileAsync(string fileId, Stream destination, CancellationToken ct);
 }
 
 /// <summary>The topic a message was sent to no longer exists (the user deleted it).</summary>

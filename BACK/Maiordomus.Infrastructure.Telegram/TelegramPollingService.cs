@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Telegram.Bot.Types;
 using Telegram.Bot.Types.Enums;
 
 namespace Maiordomus.Infrastructure.Telegram;
@@ -18,6 +19,12 @@ public sealed class TelegramPollingService(
 {
     public static readonly TimeSpan LongPoll = TimeSpan.FromSeconds(30);
     public static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(5);
+
+    /// <summary>The voice note or audio file of a message (OGG/Opus voice, MP3/M4A audio), else null.</summary>
+    public static TelegramVoice? VoiceOf(Message message) =>
+        message.Voice is { } voice ? new TelegramVoice(voice.FileId, voice.Duration, voice.FileSize, voice.MimeType ?? "audio/ogg")
+        : message.Audio is { } audio ? new TelegramVoice(audio.FileId, audio.Duration, audio.FileSize, audio.MimeType ?? "audio/mpeg")
+        : null;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -39,7 +46,8 @@ public sealed class TelegramPollingService(
                         {
                             await handler.HandleAsync(
                                 new TelegramIncomingMessage(message.Chat.Id, message.Id, message.Text, message.Chat.Type == ChatType.Private, message.MessageThreadId,
-                                    IsService: !TelegramIncomingMessage.IsContent(message.Type), TopicClosed: message.Type == MessageType.ForumTopicClosed), stoppingToken);
+                                    IsService: !TelegramIncomingMessage.IsContent(message.Type), TopicClosed: message.Type == MessageType.ForumTopicClosed,
+                                    Voice: VoiceOf(message)), stoppingToken);
                         }
                         else if (update.CallbackQuery is { Message: { } pressedOn } callback)
                         {

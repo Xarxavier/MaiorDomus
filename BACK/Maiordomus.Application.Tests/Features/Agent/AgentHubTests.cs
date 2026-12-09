@@ -457,6 +457,9 @@ public class AgentHubTests
         /// <summary>When set, each delivery waits for it before it is decided.</summary>
         public TaskCompletionSource? DeliveryGate { get; set; }
 
+        /// <summary>Completed when a delivery (already recorded in <see cref="DeliveryAttempts"/>) starts waiting on <see cref="DeliveryGate"/>.</summary>
+        public TaskCompletionSource GateReached { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         public async Task<ChatDelivery> DeliverAsync(string externalChatId, string text, CancellationToken ct)
         {
             ChatDelivery outcome;
@@ -470,6 +473,7 @@ public class AgentHubTests
 
             if (gate is not null)
             {
+                GateReached.TrySetResult();
                 await gate.Task.WaitAsync(ct);
             }
 

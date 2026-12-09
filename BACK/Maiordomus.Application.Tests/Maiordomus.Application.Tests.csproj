@@ -23,6 +23,7 @@
         <ProjectReference Include="..\Maiordomus.Host\Maiordomus.Host.csproj" />
         <ProjectReference Include="..\Maiordomus.Infrastructure.Email\Maiordomus.Infrastructure.Email.csproj" />
         <ProjectReference Include="..\Maiordomus.Infrastructure.Telegram\Maiordomus.Infrastructure.Telegram.csproj" />
+        <ProjectReference Include="..\Maiordomus.Infrastructure.Transcription\Maiordomus.Infrastructure.Transcription.csproj" />
     </ItemGroup>
 
     <ItemGroup>

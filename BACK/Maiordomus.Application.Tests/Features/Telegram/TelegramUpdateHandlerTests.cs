@@ -750,6 +750,44 @@ public class TelegramUpdateHandlerTests
             }
         }
 
+        /// <summary>Files users sent, by file id, as <see cref="DownloadFileAsync"/> serves them.</summary>
+        public Dictionary<string, byte[]> Files { get; } = [];
+
+        /// <summary>Every download asked for, in order.</summary>
+        public List<string> Downloads { get; } = [];
+
+        /// <summary>When set, every download fails with it.</summary>
+        public Exception? DownloadFailure { get; set; }
+
+        /// <summary>Released each time a download starts.</summary>
+        public SemaphoreSlim DownloadStarted { get; } = new(0);
+
+        /// <summary>When set, every download waits for it (or its token) before writing.</summary>
+        public TaskCompletionSource? DownloadGate { get; set; }
+
+        public async Task DownloadFileAsync(string fileId, Stream destination, CancellationToken ct)
+        {
+            byte[]? bytes;
+            lock (Sent)
+            {
+                Downloads.Add(fileId);
+                if (DownloadFailure is { } failure)
+                {
+                    throw failure;
+                }
+
+                bytes = Files.GetValueOrDefault(fileId);
+            }
+
+            DownloadStarted.Release();
+            if (DownloadGate is { } gate)
+            {
+                await gate.Task.WaitAsync(ct);
+            }
+
+            await destination.WriteAsync(bytes ?? throw new InvalidOperationException("Unknown file."), ct);
+        }
+
         public Task SendTypingAsync(long chatId, int? threadId, CancellationToken ct)
         {
             try

@@ -134,10 +134,21 @@ internal sealed class ClaudeCliRunner(
             }
 
             var parsed = ClaudeOutputParser.Parse(output.StandardOutput);
-            if (parsed.Status == ClaudeRunStatus.Failed)
+            if (parsed.Status is ClaudeRunStatus.Failed or ClaudeRunStatus.SessionNotFound)
             {
+                // The missing-session message may come only on stderr (no result line, exit code 0). It means
+                // something only when a session was resumed; any other run with it stays a plain failure. Stderr is
+                // believed only when Claude printed no result line at all (only result lines are kept on stdout), so
+                // the phrase echoed by a hook or tool in a run that did get going can never discard the session.
+                var stderrSaysMissing = output.StandardOutput.Trim().Length == 0 && ClaudeOutputParser.IsSessionNotFound(output.StandardError);
+                var sessionNotFound = request.ResumeSessionId is not null
+                    && (parsed.Status == ClaudeRunStatus.SessionNotFound || stderrSaysMissing);
                 var stderr = output.StandardError.Length > 500 ? output.StandardError[..500] : output.StandardError;
-                return parsed with { Detail = $"{parsed.Detail} Exit code {output.ExitCode}. {stderr.Trim()}" };
+                return parsed with
+                {
+                    Status = sessionNotFound ? ClaudeRunStatus.SessionNotFound : ClaudeRunStatus.Failed,
+                    Detail = $"{parsed.Detail} Exit code {output.ExitCode}. {stderr.Trim()}",
+                };
             }
 
             return parsed;

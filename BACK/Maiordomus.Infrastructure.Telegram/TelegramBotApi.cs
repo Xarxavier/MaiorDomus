@@ -161,6 +161,17 @@ public sealed class TelegramBotApi(ITelegramBotClient client, TimeProvider time,
     public Task SendTypingAsync(long chatId, int? threadId, CancellationToken ct) =>
         client.SendChatAction(chatId, ChatAction.Typing, messageThreadId: threadId, cancellationToken: ct);
 
+    public async Task DownloadFileAsync(string fileId, Stream destination, CancellationToken ct)
+    {
+        var file = await client.GetFile(fileId, ct);
+        if (file.FilePath is not { } path)
+        {
+            throw new InvalidOperationException("Telegram returned no path for the file.");
+        }
+
+        await client.DownloadFile(path, destination, ct);
+    }
+
     public Task SetReactionAsync(long chatId, int messageId, string emoji, CancellationToken ct) =>
         client.SetMessageReaction(chatId, messageId, [new ReactionTypeEmoji { Emoji = emoji }], cancellationToken: ct);
 

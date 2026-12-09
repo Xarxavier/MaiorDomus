@@ -156,6 +156,77 @@ public sealed class ClaudeCliRunnerTaintTests : IDisposable
         Assert.True(_sessions.IsTainted("s-2"));
     }
 
+    private const string MissingSessionMessage = "No conversation found with session ID: s-gone";
+
+    [Fact]
+    public async Task Resuming_a_session_missing_on_this_machine_is_session_not_found_from_stderr()
+    {
+        // Seen in production: exit code 0, no result event on stdout, the message on stderr.
+        var result = await Runner((_, _) => Task.FromResult(new ProcessResult(0, "", MissingSessionMessage + "\n", TimedOut: false)))
+            .RunAsync(new ClaudeRunRequest("hi", "s-gone"), Ct);
+
+        Assert.Equal(ClaudeRunStatus.SessionNotFound, result.Status);
+        Assert.Null(result.SessionId);
+    }
+
+    [Fact]
+    public async Task Resuming_a_session_missing_on_this_machine_is_session_not_found_from_the_result_line()
+    {
+        // Claude Code 2.1.330: exit code 1, an error result line naming the missing session, the message also on stderr.
+        var line = $$"""{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"s-gone","errors":["{{MissingSessionMessage}}"]}""";
+        var result = await Runner((_, stdoutLines, _) =>
+                Task.FromResult(new ProcessResult(1, stdoutLines(line) ? line + "\n" : "", "", TimedOut: false)))
+            .RunAsync(new ClaudeRunRequest("hi", "s-gone"), Ct);
+
+        Assert.Equal(ClaudeRunStatus.SessionNotFound, result.Status);
+    }
+
+    [Fact]
+    public async Task The_missing_session_message_on_a_fresh_run_is_only_a_failure()
+    {
+        var result = await Runner((_, _) => Task.FromResult(new ProcessResult(0, "", MissingSessionMessage, TimedOut: false)))
+            .RunAsync(new ClaudeRunRequest("hi", null), Ct);
+
+        Assert.Equal(ClaudeRunStatus.Failed, result.Status);
+    }
+
+    [Fact]
+    public async Task The_missing_session_phrase_on_stderr_of_a_run_that_printed_a_result_is_not_session_not_found()
+    {
+        // A run that got going (it printed a result line) and failed; a hook or tool echoed the phrase on stderr.
+        const string line = """{"type":"result","subtype":"error_max_turns","is_error":true,"session_id":"s-1"}""";
+        var failed = await Runner((_, stdoutLines, _) =>
+                Task.FromResult(new ProcessResult(1, stdoutLines(line) ? line + "\n" : "", MissingSessionMessage, TimedOut: false)))
+            .RunAsync(new ClaudeRunRequest("hi", "s-1"), Ct);
+        var succeeded = await Runner((args, _) =>
+                Task.FromResult(Output(SessionOf(args)) with { StandardError = MissingSessionMessage }))
+            .RunAsync(new ClaudeRunRequest("hi", "s-1"), Ct);
+
+        Assert.Equal(ClaudeRunStatus.Failed, failed.Status);
+        Assert.Equal(ClaudeRunStatus.Succeeded, succeeded.Status);
+        Assert.Equal("s-1", succeeded.SessionId);
+    }
+
+    [Fact]
+    public async Task A_tainted_resumed_session_missing_on_this_machine_stays_recorded_as_tainted()
+    {
+        var result = await Runner((_, _) => Task.FromResult(new ProcessResult(0, "", MissingSessionMessage, TimedOut: false)))
+            .RunAsync(new ClaudeRunRequest("hi", "s-gone", SessionTainted: true), Ct);
+
+        Assert.Equal(ClaudeRunStatus.SessionNotFound, result.Status);
+        Assert.True(result.Tainted);
+        Assert.True(_sessions.IsTainted("s-gone"));
+    }
+
+    [Fact]
+    public async Task Other_failures_of_a_resumed_run_are_not_session_not_found()
+    {
+        var result = await Runner((_, _) => Task.FromResult(new ProcessResult(1, "", "API Error: 529 Overloaded", TimedOut: false)))
+            .RunAsync(new ClaudeRunRequest("hi", "s-1"), Ct);
+
+        Assert.Equal(ClaudeRunStatus.Failed, result.Status);
+    }
+
     [Fact]
     public async Task An_exception_after_reading_mail_still_taints_the_resumed_session()
     {

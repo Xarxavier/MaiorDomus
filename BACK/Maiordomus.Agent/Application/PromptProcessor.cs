@@ -45,7 +45,10 @@ internal sealed class PromptProcessor(IClaudeRunner runner, TimeProvider time, T
         var sessionTainted = sessionId is not null && prompt.SessionTainted;
         var progress = new ProgressRelay(prompt.Id, connection, ct, log);
         var observer = new ClaudeRunObserver(progress.Report);
+        // Taint of a resumed session that turned out to be missing: kept on an error of the retry, never on its reply.
+        var missingSessionTainted = false;
 
+        // One timeout and one stop for the whole turn, the retry of a missing session included.
         using var timeoutCts = new CancellationTokenSource(timeout, time);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token, cancel);
 
@@ -53,6 +56,17 @@ internal sealed class PromptProcessor(IClaudeRunner runner, TimeProvider time, T
         try
         {
             var result = await runner.RunAsync(new ClaudeRunRequest(prompt.Text, sessionId, sessionTainted, observer), linked.Token);
+            if (result.Status == ClaudeRunStatus.SessionNotFound && sessionId is not null)
+            {
+                // The session's files are gone from this machine: the server would send its id again with every message,
+                // so this prompt runs once more as a new session, whose id the reply carries. A new session has no mail in it.
+                log?.Invoke($"Session {sessionId} not found on this machine; starting a new one for prompt {prompt.Id}.");
+                missingSessionTainted = sessionTainted || result.Tainted;
+                sessionTainted = false;
+                observer = new ClaudeRunObserver(progress.Report);
+                result = await runner.RunAsync(new ClaudeRunRequest(prompt.Text, null, false, observer), linked.Token);
+            }
+
             if (result is { Status: ClaudeRunStatus.Succeeded, Text: not null, SessionId: not null })
             {
                 response = new ReplyFrame(prompt.Id, result.Text, result.SessionId, result.Tainted);
@@ -60,12 +74,12 @@ internal sealed class PromptProcessor(IClaudeRunner runner, TimeProvider time, T
             else if (result.Status == ClaudeRunStatus.OutputTooLarge)
             {
                 log?.Invoke($"Claude output too large for prompt {prompt.Id}: {result.Detail}");
-                response = new ErrorFrame(prompt.Id, ErrorFrame.ClaudeOutputTooLarge, result.Tainted);
+                response = new ErrorFrame(prompt.Id, ErrorFrame.ClaudeOutputTooLarge, result.Tainted || missingSessionTainted);
             }
             else
             {
                 log?.Invoke($"Claude failed for prompt {prompt.Id}: {result.Detail}");
-                response = new ErrorFrame(prompt.Id, ErrorFrame.ClaudeFailed, result.Tainted);
+                response = new ErrorFrame(prompt.Id, ErrorFrame.ClaudeFailed, result.Tainted || missingSessionTainted);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -76,18 +90,18 @@ internal sealed class PromptProcessor(IClaudeRunner runner, TimeProvider time, T
         {
             log?.Invoke($"Claude was stopped by the user for prompt {prompt.Id}.");
             // Like a timeout: the runner reported the run's taint to the observer before the exception left it.
-            response = new ErrorFrame(prompt.Id, ErrorFrame.ClaudeCancelled, sessionTainted || observer.Tainted);
+            response = new ErrorFrame(prompt.Id, ErrorFrame.ClaudeCancelled, sessionTainted || observer.Tainted || missingSessionTainted);
         }
         catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested)
         {
             log?.Invoke($"Claude timed out after {timeout} for prompt {prompt.Id}.");
             // The runner reported the run's taint to the observer before the exception left it.
-            response = new ErrorFrame(prompt.Id, ErrorFrame.ClaudeTimeout, sessionTainted || observer.Tainted);
+            response = new ErrorFrame(prompt.Id, ErrorFrame.ClaudeTimeout, sessionTainted || observer.Tainted || missingSessionTainted);
         }
         catch (Exception ex)
         {
             log?.Invoke($"Claude failed for prompt {prompt.Id}: {ex.Message}");
-            response = new ErrorFrame(prompt.Id, ErrorFrame.ClaudeFailed, sessionTainted || observer.Tainted);
+            response = new ErrorFrame(prompt.Id, ErrorFrame.ClaudeFailed, sessionTainted || observer.Tainted || missingSessionTainted);
         }
 
         finally

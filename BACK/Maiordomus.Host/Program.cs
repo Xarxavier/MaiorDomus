@@ -12,6 +12,7 @@ using Maiordomus.Host.Serialization;
 using Maiordomus.Host.StaticSite;
 using Maiordomus.Infrastructure.EntityFramework.Postgres;
 using Maiordomus.Infrastructure.Telegram;
+using Maiordomus.Infrastructure.Transcription;
 using Microsoft.AspNetCore.HttpOverrides;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -35,6 +36,7 @@ builder.Services.AddMaiordomusEmail(builder.Configuration, builder.Environment);
 builder.Services.AddMaiordomusSecurity();
 builder.Services.AddMaiordomusAgentRelay();
 builder.Services.AddMaiordomusTelegram(builder.Configuration);
+builder.Services.AddMaiordomusTranscription(builder.Configuration);
 builder.Services.AddMaiordomusMcp();
 if (inMemoryDatabase)
 {

@@ -32,7 +32,16 @@ public static class ConfigHandler
         ("SMTP_PASSWORD", "Smtp:Password"),
         ("SMTP_FROM", "Smtp:From"),
         // The central Telegram bot; without it no bot runs and chat linking is unavailable.
-        ("TELEGRAM_BOT_TOKEN", "Telegram:BotToken")
+        ("TELEGRAM_BOT_TOKEN", "Telegram:BotToken"),
+        // Local speech-to-text service (infra/transcription) for Telegram voice notes; without the URL they are refused.
+        ("TRANSCRIPTION_URL", "Transcription:Url"),
+        ("TRANSCRIPTION_LANGUAGE", "Transcription:Language"),
+        ("TRANSCRIPTION_TIMEOUT_SECONDS", "Transcription:TimeoutSeconds"),
+        ("TRANSCRIPTION_TOKEN", "Transcription:Token"),
+        ("TRANSCRIPTION_ALLOW_REMOTE", "Transcription:AllowRemote"),
+        ("TRANSCRIPTION_MAX_CONCURRENT", "Transcription:MaxConcurrent"),
+        ("TRANSCRIPTION_MAX_QUEUED", "Transcription:MaxQueued"),
+        ("TRANSCRIPTION_USER_LIMIT", "Transcription:UserLimit")
     ];
 
     public static IConfiguration AddMaiordomusEnvironmentVariables(this IConfiguration configuration) =>

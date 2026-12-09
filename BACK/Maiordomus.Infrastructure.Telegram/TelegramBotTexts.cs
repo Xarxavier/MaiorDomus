@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using Maiordomus.Application.Common.Abstractions;
 using Maiordomus.Application.Common.Workspace;
+using Maiordomus.Application.Exceptions;
 
 namespace Maiordomus.Infrastructure.Telegram;
 
@@ -22,7 +23,30 @@ public static class TelegramBotTexts
 
     public const string PrivateChatOnly = "Maiordomus only works in a private chat with this bot. Open a direct chat with me to use it.";
 
-    public const string OnlyText = "I can only read text messages for now.";
+    public const string OnlyText = "I can only read text messages and voice notes for now.";
+
+    /// <summary>The draft shown while a voice note is being transcribed, before it reaches the assistant.</summary>
+    public const string Transcribing = "🎙 Transcribing…";
+
+    public const string NothingUnderstood = "🎙 I couldn't make out any words in that voice note. Try again, or write it.";
+
+    public const string VoiceNotesBusy = "🎙 I'm still transcribing your previous voice notes. Send this one again once they're done.";
+
+    /// <summary>The server stopped (a restart or a deploy) while a voice note was waiting or being transcribed.</summary>
+    public const string VoiceInterrupted = "🎙 I was restarting and couldn't finish that voice note, so it did not reach the assistant. Please send it again.";
+
+    /// <summary>Why a voice note did not reach the assistant, by the <c>msn*</c> code of the refusal or failure.</summary>
+    public static string VoiceNotDelivered(string errorCode) => errorCode switch
+    {
+        ErrorCodes.TranscriptionDisabled => "🎙 Voice notes are not set up on this server, so I can't listen to them. Please write your message instead.",
+        ErrorCodes.VoiceTooLong => "🎙 That voice note is longer than 5 minutes, too long for me to transcribe. Send a shorter one, or write it.",
+        ErrorCodes.VoiceTooLarge => "🎙 That audio is over 20 MB, too big for me to download. Send a shorter one, or write it.",
+        ErrorCodes.TranscriptionTimeout => "🎙 Transcribing that voice note took too long, so it did not reach the assistant. Try a shorter one, or write it.",
+        ErrorCodes.TranscriptionBusy => "🎙 I'm transcribing a lot of voice notes right now, so I didn't take that one. Try again in a minute, or write it.",
+        ErrorCodes.VoiceRateLimited => "🎙 You've sent many voice notes in the last few minutes, so I didn't take that one. Try again in a few minutes, or write it.",
+        ErrorCodes.TranscriptionUnavailable => "🎙 The transcription service is not available right now, so that voice note did not reach the assistant. Try again later, or write it.",
+        _ => "🎙 I couldn't transcribe that voice note, so it did not reach the assistant. Try again, or write it.",
+    };
 
     public const string WorkUnavailable = "Work mode needs a terminal with the Maiordomus bridge on one of your PCs, and none is online.";
 

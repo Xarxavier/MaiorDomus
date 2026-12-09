@@ -103,4 +103,16 @@ public static class ErrorCodes
     public const string VaultBlobRequired = "msnVaultBlobRequired";
     public const string VaultBlobTooLarge = "msnVaultBlobTooLarge";
     public const string VaultRevisionConflict = "msnVaultRevisionConflict";
+
+    // Voice notes: the server transcribes them before they reach Claude. Not configured (TRANSCRIPTION_URL unset), the
+    // service unreachable or failing (5xx), too slow, or refusing the audio (4xx, unreadable answer); a note over the caps;
+    // the server's transcription queue full; a user over the rate limit of voice notes.
+    public const string TranscriptionDisabled = "msnTranscriptionDisabled";
+    public const string TranscriptionUnavailable = "msnTranscriptionUnavailable";
+    public const string TranscriptionTimeout = "msnTranscriptionTimeout";
+    public const string TranscriptionFailed = "msnTranscriptionFailed";
+    public const string VoiceTooLong = "msnVoiceTooLong";
+    public const string VoiceTooLarge = "msnVoiceTooLarge";
+    public const string TranscriptionBusy = "msnTranscriptionBusy";
+    public const string VoiceRateLimited = "msnVoiceRateLimited";
 }

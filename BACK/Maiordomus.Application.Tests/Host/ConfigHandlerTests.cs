@@ -61,6 +61,14 @@ public class ConfigHandlerTests
     [InlineData("SMTP_PASSWORD", "Smtp:Password", "s3cret")]
     [InlineData("SMTP_FROM", "Smtp:From", "noreply@example.com")]
     [InlineData("TELEGRAM_BOT_TOKEN", "Telegram:BotToken", "123456:test-bot-token")]
+    [InlineData("TRANSCRIPTION_URL", "Transcription:Url", "http://127.0.0.1:5190")]
+    [InlineData("TRANSCRIPTION_LANGUAGE", "Transcription:Language", "es")]
+    [InlineData("TRANSCRIPTION_TIMEOUT_SECONDS", "Transcription:TimeoutSeconds", "120")]
+    [InlineData("TRANSCRIPTION_TOKEN", "Transcription:Token", "test-token-0123456789abcdef0123456789")]
+    [InlineData("TRANSCRIPTION_ALLOW_REMOTE", "Transcription:AllowRemote", "true")]
+    [InlineData("TRANSCRIPTION_MAX_CONCURRENT", "Transcription:MaxConcurrent", "3")]
+    [InlineData("TRANSCRIPTION_MAX_QUEUED", "Transcription:MaxQueued", "12")]
+    [InlineData("TRANSCRIPTION_USER_LIMIT", "Transcription:UserLimit", "4")]
     public void Maps_auth_and_mail_variables_onto_their_keys(string variable, string key, string value)
     {
         var configuration = Apply(new() { [variable] = value }, new() { [key] = "" });

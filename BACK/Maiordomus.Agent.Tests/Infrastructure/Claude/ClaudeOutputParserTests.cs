@@ -84,6 +84,40 @@ public class ClaudeOutputParserTests
         Assert.Equal(ClaudeRunStatus.Failed, result.Status);
     }
 
+    /// <summary>What Claude Code 2.1.330 prints on stdout for <c>-p --resume</c> of a session missing on this machine.</summary>
+    private const string MissingSession = """
+        {"type":"result","subtype":"error_during_execution","duration_ms":0,"is_error":true,"num_turns":0,"session_id":"00000000-1111-2222-3333-444444444444","errors":["No conversation found with session ID: 00000000-1111-2222-3333-444444444444"]}
+        """;
+
+    [Fact]
+    public void A_result_whose_error_is_a_missing_session_is_session_not_found()
+    {
+        var result = ClaudeOutputParser.Parse(MissingSession);
+
+        Assert.Equal(ClaudeRunStatus.SessionNotFound, result.Status);
+        Assert.Null(result.Text);
+        Assert.Null(result.SessionId);
+    }
+
+    [Fact]
+    public void A_result_with_other_errors_is_only_a_failure()
+    {
+        const string stdout = """{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"abc","errors":["API Error: 529 Overloaded"]}""";
+
+        Assert.Equal(ClaudeRunStatus.Failed, ClaudeOutputParser.Parse(stdout).Status);
+    }
+
+    [Theory]
+    [InlineData("No conversation found with session ID: abc-123\n", true)]
+    [InlineData("warning: x\nNo conversation found with session ID: abc-123", true)]
+    [InlineData("No conversation found", false)]
+    [InlineData("API Error: session ID abc-123 rejected", false)]
+    [InlineData("", false)]
+    public void Only_the_missing_session_message_is_recognised(string text, bool expected)
+    {
+        Assert.Equal(expected, ClaudeOutputParser.IsSessionNotFound(text));
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("not json at all")]

@@ -77,6 +77,12 @@ internal enum ClaudeRunStatus
 
     /// <summary>Claude printed more than the agent accepts; the run was killed and no text is relayed.</summary>
     OutputTooLarge,
+
+    /// <summary>
+    /// The session to resume does not exist on this machine (its files were deleted): Claude said
+    /// <c>No conversation found with session ID</c>. Only reported for a run that resumed a session.
+    /// </summary>
+    SessionNotFound,
 }
 
 /// <summary>
@@ -93,4 +99,6 @@ internal sealed record ClaudeRunResult(ClaudeRunStatus Status, string? Text, str
     public static ClaudeRunResult Failure(string detail) => new(ClaudeRunStatus.Failed, null, null, detail);
 
     public static ClaudeRunResult OutputTooLarge(string detail) => new(ClaudeRunStatus.OutputTooLarge, null, null, detail);
+
+    public static ClaudeRunResult SessionNotFound(string detail) => new(ClaudeRunStatus.SessionNotFound, null, null, detail);
 }

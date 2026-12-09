@@ -1,0 +1,79 @@
+# /etc/systemd/system/maiordomus-transcription.service
+# Speech-to-text for Telegram voice notes (infra/transcription). Provision first with provision.sh (the only step that
+# needs the network). Listens on 127.0.0.1 only (IPv4) and may talk to nothing but the local host.
+[Unit]
+Description=Maiordomus transcription service (faster-whisper)
+After=network.target
+
+[Service]
+Type=exec
+User=maiordomus-stt
+Group=maiordomus-stt
+WorkingDirectory=/opt/maiordomus-transcription
+# TRANSCRIPTION_TOKEN=... (created by provision.sh; the server's TRANSCRIPTION_TOKEN must be the same). Root-owned, mode 600.
+EnvironmentFile=/etc/maiordomus/transcription.env
+Environment=TRANSCRIPTION_PORT=5190
+Environment=TRANSCRIPTION_QUEUE=4
+Environment=WHISPER_MODEL=/opt/maiordomus-transcription/models/faster-whisper-small
+Environment=WHISPER_CPU_THREADS=4
+Environment=WHISPER_COMPUTE_TYPE=int8
+Environment=WHISPER_LANGUAGE=es
+# Never reach the network at runtime; the model is loaded from the provisioned directory only.
+Environment=HF_HUB_OFFLINE=1
+# -I: no user site, no PYTHON* variables; -B: no bytecode written (the tree is read-only anyway).
+ExecStart=/opt/maiordomus-transcription/venv/bin/python -I -B /opt/maiordomus-transcription/transcribe_service.py
+Restart=always
+RestartSec=5
+TimeoutStartSec=120
+
+# Transcribing is CPU heavy: it yields to the web app, the database and everything else.
+Nice=19
+CPUWeight=20
+IOWeight=20
+MemoryHigh=1536M
+MemoryMax=2G
+MemorySwapMax=0
+TasksMax=64
+LimitCORE=0
+UMask=0077
+
+# Filesystem: everything read-only; the code and the model are root-owned (provision.sh). Nothing needs writing.
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ReadOnlyPaths=/opt/maiordomus-transcription
+ProtectProc=invisible
+ProcSubset=pid
+
+# Privileges and kernel.
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=true
+LockPersonality=true
+RemoveIPC=true
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictRealtime=true
+# Not MemoryDenyWriteExecute: CTranslate2's CPU kernels (oneDNN) may generate code at runtime.
+
+# Network: IPv4 TCP on the loopback only (AF_UNIX for the journal). The host runs with IPv6 disabled.
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+# System calls. @resources stays allowed: the OpenMP runtime behind CTranslate2 sets thread affinity and scheduling
+# (sched_setaffinity is in @resources), and denying it breaks or slows the model.
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @mount @debug @cpu-emulation @obsolete
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

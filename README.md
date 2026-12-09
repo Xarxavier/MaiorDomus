@@ -20,6 +20,8 @@ With topic mode on for the bot (@BotFather), every conversation gets its own top
 
 From Assistant mode you can also ask Maiordomus to clone a repository on one of your PCs (under the agent's `projectsRoot`, `%USERPROFILE%\dev` by default) and open a terminal tab with Claude there, starting with `/init` and a brief of what you discussed. Every such action waits for your `✅ Hacer` on a confirmation the bot sends you.
 
+Voice notes work too, when the server runs the optional transcription service ([infra/README.md](infra/README.md#voice-notes-transcription)): the server transcribes them (up to 5 minutes) on the same host, never storing the audio, and the assistant gets the text, marked as a transcription of the user's words. A hardened setup (pinned model, hashed dependencies, loopback only, shared token) is provisioned with one script.
+
 Local tools can ping your chat with `maiordomus-agent notify "<text>"`.
 
 The assistant can also read your email (IMAP, read-only) once you add accounts with `maiordomus-agent mail add`. They are stored in a vault encrypted on your PC with a passphrase the server never sees; on each other PC run `maiordomus-agent vault unlock` once. Once mail has been read in a conversation, the assistant can only use read-only tools until you send `/new`, and links in its answers are disabled. See [docs/AGENT.md](docs/AGENT.md#mail).

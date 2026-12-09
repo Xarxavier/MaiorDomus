@@ -1,0 +1,8 @@
+# Maiordomus transcription service (infra/transcription): the direct dependencies, pinned.
+# The lock that provision.sh installs (requirements.txt: every package, pinned, with hashes) is generated from this file
+# on the target Linux host, with the Python the service runs on:
+#   python3 -m venv /tmp/lock && /tmp/lock/bin/pip install pip-tools
+#   /tmp/lock/bin/pip-compile --generate-hashes --allow-unsafe -o requirements.txt requirements.in
+faster-whisper==1.2.1
+av==19.0.2
+numpy==2.5.5
