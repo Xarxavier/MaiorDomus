@@ -18,5 +18,6 @@ public sealed class PersonalAccessTokenConfiguration : IEntityTypeConfiguration<
         builder.Property(t => t.CreatedAt).HasColumnName("created_at");
         builder.Property(t => t.LastUsedAt).HasColumnName("last_used_at");
         builder.Property(t => t.RevokedAt).HasColumnName("revoked_at");
+        builder.HasOne<User>().WithMany().HasForeignKey(t => t.UserId).OnDelete(DeleteBehavior.Cascade);
     }
 }

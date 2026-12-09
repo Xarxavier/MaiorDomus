@@ -15,5 +15,6 @@ public sealed class ObservationVersionConfiguration : IEntityTypeConfiguration<O
         builder.Property(v => v.Title).HasColumnName("title").IsRequired();
         builder.Property(v => v.Content).HasColumnName("content").IsRequired();
         builder.Property(v => v.CreatedAt).HasColumnName("created_at");
+        builder.HasOne<Observation>().WithMany().HasForeignKey(v => v.ObservationId).OnDelete(DeleteBehavior.Cascade);
     }
 }

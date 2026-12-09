@@ -2,6 +2,7 @@ using Maiordomus.Application.Common.Entities;
 using Maiordomus.Application.Common.Options;
 using Maiordomus.Application.Common.Security;
 using Maiordomus.Application.Exceptions;
+using Maiordomus.Application.Features.Auth.RequestLoginCode;
 using Maiordomus.Application.Features.Auth.VerifyLoginCode;
 using Maiordomus.Application.Tests.Support;
 using Maiordomus.Infrastructure.EntityFramework.Postgres;
@@ -79,7 +80,7 @@ public class PostgresVerifyLoginCodeTests
         async Task<Exception?> VerifyOnce()
         {
             await using var db = open();
-            var handler = new VerifyLoginCodeHandler(db, new PostgresLoginCodeAttempts(db), Options.Create(new AuthOptions()), TimeProvider.System);
+            var handler = new VerifyLoginCodeHandler(db, new PostgresLoginCodeAttempts(db), Options.Create(new AuthOptions()), TimeProvider.System, NullLogger<VerifyLoginCodeHandler>.Instance);
             try
             {
                 await handler.ExecuteAsync(Ct, new VerifyLoginCodeRequest(email, code));
@@ -126,5 +127,53 @@ public class PostgresVerifyLoginCodeTests
         Assert.Single(results, r => r is null);
         Assert.All(results.Where(r => r is not null), r => Assert.Equal(ErrorCodes.InvalidCode, Assert.IsType<BusinessException>(r).Code));
         Assert.NotNull((await StoredCodeAsync(plain, email)).ConsumedAt);
+    }
+
+    [Fact]
+    public async Task Invited_new_address_signs_up_and_uses_the_invitation()
+    {
+        var cs = ConnectionString();
+        var plain = Opener(cs);
+        var now = DateTimeOffset.UtcNow;
+        var email = $"{Guid.NewGuid():N}@example.com";
+        var invitation = new Invitation
+        {
+            Id = Guid.NewGuid(),
+            Code = Guid.NewGuid().ToString("N").ToUpperInvariant(),
+            CreatedAt = now,
+            ExpiresAt = now.AddDays(7)
+        };
+        // Admin and invitation in one save on purpose: EF must insert the user before the row that references it.
+        await using (var db = plain())
+        {
+            var admin = new User { Id = Guid.NewGuid(), Email = $"{Guid.NewGuid():N}@example.com", IsAdmin = true, CreatedAt = now };
+            db.Add(admin);
+            invitation.CreatedByUserId = admin.Id;
+            db.Add(invitation);
+            await db.SaveChangesAsync(Ct);
+        }
+
+        await using (var db = plain())
+        {
+            var request = new RequestLoginCodeHandler(db, new FixedSecrets(), Options.Create(new AuthOptions()), Options.Create(new AppOptions()), TimeProvider.System);
+            await request.ExecuteAsync(Ct, new RequestLoginCodeRequest(email, invitation.Code.ToLowerInvariant(), null));
+        }
+
+        await using (var db = plain())
+        {
+            var verify = new VerifyLoginCodeHandler(db, new PostgresLoginCodeAttempts(db), Options.Create(new AuthOptions()), TimeProvider.System, NullLogger<VerifyLoginCodeHandler>.Instance);
+            var response = await verify.ExecuteAsync(Ct, new VerifyLoginCodeRequest(email, Code));
+            Assert.Equal(email, response.User.Email);
+        }
+
+        await using (var db = plain())
+        {
+            var user = await db.Set<User>().SingleAsync(u => u.Email == email, Ct);
+            Assert.False(user.IsAdmin);
+            var used = await db.Set<Invitation>().SingleAsync(i => i.Id == invitation.Id, Ct);
+            Assert.NotNull(used.UsedAt);
+            Assert.Equal(user.Id, used.UsedByUserId);
+            Assert.NotNull((await StoredCodeAsync(plain, email)).ConsumedAt);
+        }
     }
 }

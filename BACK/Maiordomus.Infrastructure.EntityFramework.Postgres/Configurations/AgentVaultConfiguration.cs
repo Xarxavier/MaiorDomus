@@ -15,5 +15,6 @@ public sealed class AgentVaultConfiguration : IEntityTypeConfiguration<AgentVaul
         // Updates carry "WHERE revision = <read value>": two machines writing at once cannot both win.
         builder.Property(v => v.Revision).HasColumnName("revision").IsConcurrencyToken();
         builder.Property(v => v.UpdatedAt).HasColumnName("updated_at");
+        builder.HasOne<User>().WithOne().HasForeignKey<AgentVault>(v => v.UserId).OnDelete(DeleteBehavior.Cascade);
     }
 }

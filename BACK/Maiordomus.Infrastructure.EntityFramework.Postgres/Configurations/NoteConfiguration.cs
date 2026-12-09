@@ -16,5 +16,6 @@ public sealed class NoteConfiguration : IEntityTypeConfiguration<Note>
         builder.Property(n => n.Content).HasColumnName("content").IsRequired();
         builder.Property(n => n.CreatedAt).HasColumnName("created_at");
         builder.Property(n => n.UpdatedAt).HasColumnName("updated_at");
+        builder.HasOne<User>().WithMany().HasForeignKey(n => n.UserId).OnDelete(DeleteBehavior.Cascade);
     }
 }

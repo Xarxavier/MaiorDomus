@@ -20,5 +20,6 @@ public sealed class LoginCodeConfiguration : IEntityTypeConfiguration<LoginCode>
         builder.Property(c => c.RequestedFromIp).HasColumnName("requested_from_ip");
         builder.Property(c => c.CreatedAt).HasColumnName("created_at");
         builder.Property(c => c.Version).HasColumnName("xmin").HasColumnType("xid").IsRowVersion();
+        builder.HasOne<Invitation>().WithMany().HasForeignKey(c => c.InvitationId).OnDelete(DeleteBehavior.Cascade);
     }
 }

@@ -18,5 +18,6 @@ public sealed class ReminderConfiguration : IEntityTypeConfiguration<Reminder>
         builder.Property(r => r.NotifiedAt).HasColumnName("notified_at");
         builder.Property(r => r.LastAttemptAt).HasColumnName("last_attempt_at");
         builder.Property(r => r.CompletedAt).HasColumnName("completed_at");
+        builder.HasOne<User>().WithMany().HasForeignKey(r => r.UserId).OnDelete(DeleteBehavior.Cascade);
     }
 }

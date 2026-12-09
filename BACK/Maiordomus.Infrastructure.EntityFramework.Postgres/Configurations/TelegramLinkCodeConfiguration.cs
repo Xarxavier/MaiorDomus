@@ -17,5 +17,6 @@ public sealed class TelegramLinkCodeConfiguration : IEntityTypeConfiguration<Tel
         builder.Property(c => c.CreatedAt).HasColumnName("created_at");
         builder.Property(c => c.ExpiresAt).HasColumnName("expires_at");
         builder.Property(c => c.UsedAt).HasColumnName("used_at");
+        builder.HasOne<User>().WithMany().HasForeignKey(c => c.UserId).OnDelete(DeleteBehavior.Cascade);
     }
 }

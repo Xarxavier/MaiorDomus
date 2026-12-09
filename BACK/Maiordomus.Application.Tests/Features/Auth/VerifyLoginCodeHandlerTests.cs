@@ -6,6 +6,7 @@ using Maiordomus.Application.Features.Auth.VerifyLoginCode;
 using Maiordomus.Application.Tests.Support;
 using Maiordomus.Infrastructure.EntityFramework.Postgres;
 using Maiordomus.Infrastructure.EntityFramework.Postgres.Auth;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 namespace Maiordomus.Application.Tests.Features.Auth;
@@ -22,7 +23,7 @@ public class VerifyLoginCodeHandlerTests
         Handler(_db.New()).ExecuteAsync(TestContext.Current.CancellationToken, new VerifyLoginCodeRequest(email, code));
 
     private VerifyLoginCodeHandler Handler(MaiordomusDbContext db) =>
-        new(db, new InMemoryLoginCodeAttempts(db), Options.Create(new AuthOptions { AdminEmail = Admin }), _clock);
+        new(db, new InMemoryLoginCodeAttempts(db), Options.Create(new AuthOptions { AdminEmail = Admin }), _clock, NullLogger<VerifyLoginCodeHandler>.Instance);
 
     private async Task<LoginCode> StoreCode(string email, Guid? invitationId = null, int attempts = 0)
     {

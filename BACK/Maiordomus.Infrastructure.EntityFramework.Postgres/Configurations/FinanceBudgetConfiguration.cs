@@ -18,5 +18,6 @@ public sealed class FinanceBudgetConfiguration : IEntityTypeConfiguration<Financ
         builder.Property(b => b.LimitMinor).HasColumnName("limit_minor");
         builder.Property(b => b.CreatedAt).HasColumnName("created_at");
         builder.Property(b => b.UpdatedAt).HasColumnName("updated_at");
+        builder.HasOne<User>().WithMany().HasForeignKey(b => b.UserId).OnDelete(DeleteBehavior.Cascade);
     }
 }

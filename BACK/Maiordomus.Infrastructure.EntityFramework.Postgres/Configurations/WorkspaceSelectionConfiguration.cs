@@ -19,5 +19,6 @@ public sealed class WorkspaceSelectionConfiguration : IEntityTypeConfiguration<W
         builder.Property(s => s.UpdatedAt).HasColumnName("updated_at");
         builder.Property(s => s.WorkEnabled).HasColumnName("work_enabled");
         builder.Property(s => s.Asleep).HasColumnName("asleep");
+        builder.HasOne<User>().WithOne().HasForeignKey<WorkspaceSelection>(s => s.UserId).OnDelete(DeleteBehavior.Cascade);
     }
 }

@@ -20,5 +20,6 @@ public sealed class TelegramTopicConfiguration : IEntityTypeConfiguration<Telegr
         builder.Property(t => t.TabId).HasColumnName("tab_id");
         builder.Property(t => t.CreatedAt).HasColumnName("created_at");
         builder.Property(t => t.UpdatedAt).HasColumnName("updated_at");
+        builder.HasOne<TelegramLink>().WithMany().HasForeignKey(t => t.UserId).OnDelete(DeleteBehavior.Cascade);
     }
 }

@@ -26,5 +26,6 @@ public sealed class TerminalDeliveryConfiguration : IEntityTypeConfiguration<Ter
         builder.Property(d => d.DeliveredAt).HasColumnName("delivered_at");
         builder.Property(d => d.NoticeRef).HasColumnName("notice_ref");
         builder.HasIndex(d => new { d.UserId, d.Machine, d.TabId, d.CreatedAt, d.Id });
+        builder.HasOne<User>().WithMany().HasForeignKey(d => d.UserId).OnDelete(DeleteBehavior.Cascade);
     }
 }

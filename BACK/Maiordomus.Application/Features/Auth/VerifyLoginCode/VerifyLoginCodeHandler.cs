@@ -6,7 +6,9 @@ using Maiordomus.Application.Common.Security;
 using Maiordomus.Application.Exceptions;
 using Maiordomus.Application.Features.Auth.GetMe;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using System.Data.Common;
 
 namespace Maiordomus.Application.Features.Auth.VerifyLoginCode;
 
@@ -14,8 +16,12 @@ public sealed class VerifyLoginCodeHandler(
     IMaiordomusDb db,
     ILoginCodeAttempts attempts,
     IOptions<AuthOptions> authOptions,
-    TimeProvider time) : IVerifyLoginCodeHandler
+    TimeProvider time,
+    ILogger<VerifyLoginCodeHandler> logger) : IVerifyLoginCodeHandler
 {
+    // Postgres unique_violation: a parallel sign-up of the same address won.
+    private const string UniqueViolation = "23505";
+
     // Codes are 6 digits; anything this long is not worth a database round trip.
     private const int MaxSubmittedCodeLength = 16;
 
@@ -126,8 +132,24 @@ public sealed class VerifyLoginCodeHandler(
         {
             await db.SaveChangesAsync(ct);
         }
-        catch (DbUpdateException)
+        catch (DbUpdateConcurrencyException)
         {
+            throw Rejected();
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is DbException { SqlState: UniqueViolation })
+        {
+            throw Rejected();
+        }
+        catch (DbUpdateException ex)
+        {
+            // Not a lost race: a bug or a broken database. The user still gets the same rejection, but it
+            // must not vanish silently. No address or code in the log: only the exception type and SQL state,
+            // never the exception itself, since its message can carry row values if provider error detail
+            // (e.g. Npgsql "Include Error Detail") is ever enabled. Keep that setting disabled.
+            logger.LogError(
+                "Sign-in save failed unexpectedly ({ExceptionType}, SQL state {SqlState}).",
+                (ex.InnerException ?? ex).GetType().Name,
+                (ex.InnerException as DbException)?.SqlState);
             throw Rejected();
         }
     }

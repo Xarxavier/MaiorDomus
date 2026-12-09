@@ -19,5 +19,11 @@ public sealed class FinanceTransactionConfiguration : IEntityTypeConfiguration<F
         builder.Property(t => t.Description).HasColumnName("description");
         builder.Property(t => t.OccurredOn).HasColumnName("occurred_on");
         builder.Property(t => t.CreatedAt).HasColumnName("created_at");
+        builder.HasOne<User>().WithMany().HasForeignKey(t => t.UserId).OnDelete(DeleteBehavior.Cascade);
+        // Composite key: a transaction can only point at an account of the same user (0.0.5.sql).
+        builder.HasOne<FinanceAccount>().WithMany()
+            .HasForeignKey(t => new { t.AccountId, t.UserId })
+            .HasPrincipalKey(a => new { a.Id, a.UserId })
+            .OnDelete(DeleteBehavior.Cascade);
     }
 }

@@ -20,5 +20,6 @@ public sealed class ConversationConfiguration : IEntityTypeConfiguration<Convers
         builder.Property(c => c.UpdatedAt).HasColumnName("updated_at");
         builder.Property(c => c.ResetAt).HasColumnName("reset_at");
         builder.HasIndex(c => new { c.UserId, c.Channel }).IsUnique();
+        builder.HasOne<User>().WithMany().HasForeignKey(c => c.UserId).OnDelete(DeleteBehavior.Cascade);
     }
 }

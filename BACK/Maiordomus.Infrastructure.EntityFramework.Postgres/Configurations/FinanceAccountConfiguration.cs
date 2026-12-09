@@ -18,5 +18,6 @@ public sealed class FinanceAccountConfiguration : IEntityTypeConfiguration<Finan
         builder.Property(a => a.Currency).HasColumnName("currency").IsRequired();
         builder.Property(a => a.CreatedAt).HasColumnName("created_at");
         builder.Property(a => a.UpdatedAt).HasColumnName("updated_at");
+        builder.HasOne<User>().WithMany().HasForeignKey(a => a.UserId).OnDelete(DeleteBehavior.Cascade);
     }
 }
