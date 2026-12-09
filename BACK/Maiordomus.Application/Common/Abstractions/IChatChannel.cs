@@ -12,6 +12,15 @@ public interface IChatChannel
     Task<bool> SendAsync(string externalChatId, string text, CancellationToken ct);
 
     /// <summary>
+    /// Sends text like <see cref="SendAsync"/>, telling apart a text that provably never reached the chat app
+    /// (<see cref="ChatDelivery.NotSent"/>: safe to send again later) from one that was refused or may have arrived
+    /// (<see cref="ChatDelivery.Failed"/>: never sent again, so the user never gets it twice). A channel that cannot tell
+    /// reports every failure as <see cref="ChatDelivery.Failed"/>.
+    /// </summary>
+    async Task<ChatDelivery> DeliverAsync(string externalChatId, string text, CancellationToken ct) =>
+        await SendAsync(externalChatId, text, ct) ? ChatDelivery.Delivered : ChatDelivery.Failed;
+
+    /// <summary>
     /// Sets one emoji reaction on a message the user wrote. <paramref name="channelMessageId"/> is the id
     /// stored with the message, in the channel's own format; the channel checks it belongs to
     /// <paramref name="externalChatId"/>. False when the reaction could not be set: a reaction is a
@@ -41,4 +50,12 @@ public interface IChatChannel
     /// returns no indicator update for that prompt is in flight or still to come. Never throws.
     /// </summary>
     Task StopWorkingAsync(string externalChatId, Guid promptId, CancellationToken ct);
+}
+
+/// <summary>How handing a text to a chat went; see <see cref="IChatChannel.DeliverAsync"/>.</summary>
+public enum ChatDelivery
+{
+    Delivered,
+    NotSent,
+    Failed,
 }

@@ -67,6 +67,71 @@ public class ConversationHandlersTests
     }
 
     [Fact]
+    public async Task A_message_with_nothing_waiting_has_nothing_ahead()
+    {
+        var result = await Receive(Ana, "100:1", "hello");
+
+        Assert.Equal(0, result.Ahead);
+    }
+
+    [Fact]
+    public async Task Ahead_counts_the_users_prompts_in_flight_or_waiting_before_it()
+    {
+        await Receive(Ana, "100:1", "one");
+        Assert.NotNull((await Next(Ana)).Prompt);
+        await Receive(Bob, "100:9", "someone else's");
+
+        var second = await Receive(Ana, "100:2", "two");
+        var third = await Receive(Ana, "100:3", "three");
+
+        Assert.Equal(1, second.Ahead);
+        Assert.Equal(2, third.Ahead);
+    }
+
+    [Fact]
+    public async Task A_prompt_in_flight_past_the_timeout_is_not_ahead_but_one_just_inside_is()
+    {
+        await Receive(Ana, "100:1", "one");
+        await Next(Ana);
+        _clock.Advance(GetNextPendingPromptHandler.InFlightTimeout - TimeSpan.FromMilliseconds(1));
+
+        // 1 ms before the timeout "one" is still ahead; Receive moves the clock 1 ms, so for "three" it has timed out
+        // (it is failed, never answered) and only "two" is ahead.
+        var inside = await Receive(Ana, "100:2", "two");
+        var atTimeout = await Receive(Ana, "100:3", "three");
+
+        Assert.Equal(1, inside.Ahead);
+        Assert.Equal(1, atTimeout.Ahead);
+    }
+
+    [Fact]
+    public async Task Answered_or_failed_prompts_are_not_ahead()
+    {
+        var first = await Receive(Ana, "100:1", "one");
+        await Next(Ana);
+        await Reply(Ana, first.MessageId, "done", "s1");
+        var second = await Receive(Ana, "100:2", "two");
+        await Next(Ana);
+        await Error(Ana, second.MessageId);
+
+        var third = await Receive(Ana, "100:3", "three");
+
+        Assert.Equal(0, third.Ahead);
+    }
+
+    [Fact]
+    public async Task A_duplicate_reports_nothing_ahead()
+    {
+        await Receive(Ana, "100:1", "one");
+        await Receive(Ana, "100:2", "two");
+
+        var again = await Receive(Ana, "100:2", "two");
+
+        Assert.True(again.Duplicate);
+        Assert.Equal(0, again.Ahead);
+    }
+
+    [Fact]
     public async Task The_same_channel_message_is_stored_once()
     {
         var first = await Receive(Ana, "100:1", "hello");
@@ -141,7 +206,8 @@ public class ConversationHandlersTests
         Assert.Equal("answer", outbound.Text);
         Assert.Equal(Ana, outbound.UserId);
         Assert.Equal(inbound.ConversationId, outbound.ConversationId);
-        Assert.Equal(ConversationMessageStatus.Delivered, outbound.Status);
+        // Undelivered until the hub records that the chat took it.
+        Assert.Equal(ConversationMessageStatus.Pending, outbound.Status);
         Assert.Null(outbound.ChannelMessageId);
         Assert.Equal("session-1", Assert.Single(await _db.AllAsync<Conversation>()).ClaudeSessionId);
     }

@@ -55,22 +55,28 @@ public sealed class RecordAgentReplyHandler(IMaiordomusDb db, TimeProvider time)
         }
 
         conversation.UpdatedAt = now;
-        db.Set<ConversationMessage>().Add(new ConversationMessage
+        // Replies reach the chat in order: behind an undelivered one (or one still being handed over), this one waits too.
+        var queued = await db.Set<ConversationMessage>()
+            .AnyAsync(m => m.UserId == request.UserId
+                && m.Direction == ConversationMessageDirection.Outbound
+                && m.Status == ConversationMessageStatus.Pending, ct);
+        var reply = new ConversationMessage
         {
             Id = Guid.CreateVersion7(now),
             ConversationId = conversation.Id,
             UserId = request.UserId,
             Direction = ConversationMessageDirection.Outbound,
             Text = request.Text,
-            // Handed to the channel right after this call; the queue only tracks inbound prompts.
-            Status = ConversationMessageStatus.Delivered,
-            CreatedAt = now,
-            DeliveredAt = now
-        });
+            // Undelivered (outbound "pending") until RecordReplyDelivery records the hand-over: a later reply can never
+            // overtake it, and one the server never got to send is still handed out by the heartbeat.
+            Status = ConversationMessageStatus.Pending,
+            CreatedAt = now
+        };
+        db.Set<ConversationMessage>().Add(reply);
 
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
 
-        return new RecordAgentReplyResponse(conversation.Id, conversation.Channel, conversation.ExternalChatId, request.Text);
+        return new RecordAgentReplyResponse(conversation.Id, conversation.Channel, conversation.ExternalChatId, request.Text, reply.Id, queued);
     }
 }

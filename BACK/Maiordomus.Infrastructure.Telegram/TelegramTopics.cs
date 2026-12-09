@@ -312,25 +312,29 @@ public sealed class TelegramTopics(ITelegramApi telegram, ITelegramBotInfo botIn
         SendAsync(userId, chatId, WorkspaceProjects.AssistantKey, AssistantTitle, text, keyboard, ct);
 
     /// <summary>
-    /// Sends into the assistant topic of the user this chat is linked to: for senders that only know the chat
-    /// (assistant replies, notices). False when the chat is linked to nobody, so the caller sends as before.
+    /// The user this chat is linked to, or null: senders that only know the chat (assistant replies, notices) use it to
+    /// find the assistant's topic.
     /// </summary>
-    public async Task<bool> TrySendToAssistantAsync(long chatId, string text, CancellationToken ct)
+    public async Task<Guid?> LinkedUserAsync(long chatId, CancellationToken ct)
     {
-        Guid? userId;
-        await using (var scope = scopes.CreateAsyncScope())
-        {
-            userId = (await scope.ServiceProvider.GetRequiredService<IResolveTelegramChatHandler>()
-                .ExecuteAsync(ct, new ResolveTelegramChatRequest(chatId))).UserId;
-        }
+        await using var scope = scopes.CreateAsyncScope();
+        return (await scope.ServiceProvider.GetRequiredService<IResolveTelegramChatHandler>()
+            .ExecuteAsync(ct, new ResolveTelegramChatRequest(chatId))).UserId;
+    }
 
-        if (userId is not { } user)
-        {
-            return false;
-        }
+    /// <summary>The user's assistant topic, created when there is none; null when it cannot be (send to the chat itself).</summary>
+    public Task<TelegramTopicItem?> EnsureAssistantTopicAsync(Guid userId, long chatId, CancellationToken ct) =>
+        EnsureAsync(userId, chatId, WorkspaceProjects.AssistantKey, AssistantTitle, ct);
 
-        await SendToAssistantAsync(user, chatId, text, null, ct);
-        return true;
+    /// <summary>
+    /// The assistant topic Telegram reported gone is forgotten and created again (once); null when it cannot be, and the
+    /// caller sends to the chat itself.
+    /// </summary>
+    public async Task<TelegramTopicItem?> ReplaceAssistantTopicAsync(Guid userId, long chatId, TelegramTopicItem gone, CancellationToken ct)
+    {
+        logger.LogInformation("The assistant topic of chat {ChatId} is gone; forgetting it and creating it again.", chatId);
+        await ForgetAsync(userId, gone, ct);
+        return (await CreateAsync(userId, chatId, WorkspaceProjects.AssistantKey, AssistantTitle, gone, ct)).Topic;
     }
 
     /// <summary>A link that opens the topic (<c>https://t.me/&lt;bot&gt;/&lt;thread&gt;</c>), or null when the bot name is unknown.</summary>

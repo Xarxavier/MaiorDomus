@@ -74,13 +74,14 @@ public class TelegramChannelTests
         await channel.ShowWorkingAsync(Ana, prompt.Id, "100", canStop: false, Ct);
         Assert.True(await _telegram.IndicatorCalls.WaitAsync(TimeSpan.FromSeconds(10), Ct));
 
+        time.Advance(TelegramWorkingIndicator.ProgressThrottle);
         await channel.ShowProgressAsync("100", prompt.Id, "🧠 Looking through memory…", Ct);
         await channel.ShowProgressAsync("not-a-chat", prompt.Id, "🔧 Working…", Ct);
         Assert.True(await _telegram.IndicatorCalls.WaitAsync(TimeSpan.FromSeconds(10), Ct));
         await channel.StopWorkingAsync("100", prompt.Id, Ct);
         await background.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(10), Ct);
 
-        Assert.Equal([(string.Empty, false), ("🧠 Looking through memory…", false)], _telegram.Drafts.Select(d => (d.Text, d.CanStop)));
+        Assert.Equal([(string.Empty, false), ("🧠 Looking through memory… · 0:02", false)], _telegram.Drafts.Select(d => (d.Text, d.CanStop)));
     }
 
     [Fact]

@@ -12,6 +12,12 @@ public static class TelegramBotTexts
 
     public const string Offline = "Your agent is offline; I'll deliver this when it reconnects.";
 
+    /// <summary>A message stored while another of the user's prompts is in flight or waiting ahead of it.</summary>
+    public const string Queued = "Queued — I'll answer when the current one finishes.";
+
+    /// <summary>The working indicator's text until the agent reports a tool (Telegram's own placeholder says the same).</summary>
+    public const string Thinking = "Thinking…";
+
     public const string NewConversation = "Started a new conversation. Your next message opens a fresh Claude session.";
 
     public const string PrivateChatOnly = "Maiordomus only works in a private chat with this bot. Open a direct chat with me to use it.";

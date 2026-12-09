@@ -67,7 +67,9 @@ public sealed class TelegramUpdateHandler(
     IOptions<AppOptions> appOptions,
     ILogger<TelegramUpdateHandler> logger,
     TelegramTopics? topics = null,
-    TelegramWorkingIndicator? working = null)
+    TelegramWorkingIndicator? working = null,
+    TelegramChatChannel? replies = null,
+    TelegramBackgroundWork? background = null)
 {
     /// <summary>The topic of the update being handled: the bot's replies go back to it. One handler per update.</summary>
     /// <summary>Reaction set on a message the assistant received (a standard Telegram reaction); Claude may replace it later.</summary>
@@ -553,8 +555,44 @@ public sealed class TelegramUpdateHandler(
         {
             await ReplyAsync(message.ChatId, TelegramBotTexts.Offline, ct);
         }
+        else if (received.Ahead > 0)
+        {
+            // It waits behind another prompt of the user: said once, where its reply will go. Off the update path, so a
+            // slow Telegram never holds the next update (or this message's reaction) up.
+            if (background is not null)
+            {
+                var chat = message.ChatId;
+                background.Run(() => NoticeQueuedAsync(chat, CancellationToken.None));
+            }
+            else
+            {
+                await NoticeQueuedAsync(message.ChatId, ct);
+            }
+        }
 
         await ReactReceivedAsync(message, ct);
+    }
+
+    /// <summary>
+    /// Tells the user the message waits its turn, through the same path as the assistant's replies (the assistant topic
+    /// in topic mode); a courtesy, so a failure is only logged.
+    /// </summary>
+    private async Task NoticeQueuedAsync(long chatId, CancellationToken ct)
+    {
+        try
+        {
+            if (replies is not null)
+            {
+                await replies.SendAsync(chatId.ToString(CultureInfo.InvariantCulture), TelegramBotTexts.Queued, ct);
+                return;
+            }
+
+            await ReplyAsync(chatId, TelegramBotTexts.Queued, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            logger.LogWarning(ex, "Telling Telegram chat {ChatId} that a message is queued failed.", chatId);
+        }
     }
 
     /// <summary>

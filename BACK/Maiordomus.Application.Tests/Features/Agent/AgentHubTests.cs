@@ -237,6 +237,8 @@ public class AgentHubTests
 
         _clock.Advance(GetNextPendingPromptHandler.InFlightTimeout);
         await _hub.TickAsync(Ct);
+        // The timeout notice goes out in the background, off the heartbeat.
+        await _hub.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(10), Ct);
 
         Assert.Equal(ConversationMessageStatus.Failed, (await MessageAsync(first.MessageId)).Status);
         Assert.Equal([("100", AgentHub.TimedOutText)], _channel.Sent);
@@ -300,6 +302,8 @@ public class AgentHubTests
 
         _clock.Advance(GetNextPendingPromptHandler.InFlightTimeout);
         await _hub.TickAsync(Ct);
+        // The timeout notice goes out in the background, off the heartbeat.
+        await _hub.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(10), Ct);
 
         Assert.Equal(["work:100", "stop:100", "send:100", "react:100"], _channel.Calls);
         Assert.Equal([("100", channelMessageId!, AgentHub.FailedReaction)], _channel.Reactions);
@@ -354,6 +358,7 @@ public class AgentHubTests
         Assert.Null(bobSocket.ClosedWith);
         Assert.False(_hub.GetPresence(Ana).Online);
         Assert.True(_hub.GetPresence(Bob).Online);
+        // Revoking is the user's own doing: no "I'll continue when it reconnects".
         Assert.Empty(_channel.Sent);
         Assert.Equal(ConversationMessageStatus.Delivered, (await MessageAsync(queued.MessageId)).Status);
         Assert.False(await _hub.PromptQueuedAsync(Ana, Ct));
@@ -443,6 +448,39 @@ public class AgentHubTests
             return Task.FromResult(true);
         }
 
+        /// <summary>Outcomes of the next deliveries, in order; once empty every delivery succeeds.</summary>
+        public Queue<ChatDelivery> Deliveries { get; } = new();
+
+        /// <summary>Every delivery attempt (failed ones included), in order.</summary>
+        public List<(string ChatId, string Text)> DeliveryAttempts { get; } = [];
+
+        /// <summary>When set, each delivery waits for it before it is decided.</summary>
+        public TaskCompletionSource? DeliveryGate { get; set; }
+
+        public async Task<ChatDelivery> DeliverAsync(string externalChatId, string text, CancellationToken ct)
+        {
+            ChatDelivery outcome;
+            TaskCompletionSource? gate;
+            lock (Sent)
+            {
+                DeliveryAttempts.Add((externalChatId, text));
+                outcome = Deliveries.TryDequeue(out var next) ? next : ChatDelivery.Delivered;
+                gate = DeliveryGate;
+            }
+
+            if (gate is not null)
+            {
+                await gate.Task.WaitAsync(ct);
+            }
+
+            if (outcome == ChatDelivery.Delivered)
+            {
+                await SendAsync(externalChatId, text, ct);
+            }
+
+            return outcome;
+        }
+
         public List<(string ChatId, string ChannelMessageId, string Emoji)> Reactions { get; } = [];
         public List<(Guid UserId, Guid PromptId, string ChatId, bool CanStop)> Working { get; } = [];
         public List<(string ChatId, Guid PromptId, string Label)> Progress { get; } = [];
@@ -492,20 +530,41 @@ public class AgentHubTests
             return Courtesy();
         }
 
-        public Task StopWorkingAsync(string externalChatId, Guid promptId, CancellationToken ct)
+        /// <summary>When set, each stop waits for it after being recorded (a stalled indicator).</summary>
+        public TaskCompletionSource? StopGate { get; set; }
+
+        public async Task StopWorkingAsync(string externalChatId, Guid promptId, CancellationToken ct)
         {
             lock (Sent)
             {
                 Calls.Add($"stop:{externalChatId}");
             }
 
-            return Courtesy();
+            if (StopGate is { } gate)
+            {
+                await gate.Task;
+            }
+
+            await Courtesy();
         }
     }
 
     public sealed class CapturingLogger : ILogger<AgentHub>
     {
         private readonly List<string> _messages = [];
+        private readonly List<(LogLevel Level, string Message, bool WithException)> _entries = [];
+
+        /// <summary>Every entry with its level and whether it carried an exception (a stack trace).</summary>
+        public IReadOnlyList<(LogLevel Level, string Message, bool WithException)> Entries
+        {
+            get
+            {
+                lock (_messages)
+                {
+                    return [.. _entries];
+                }
+            }
+        }
 
         public IReadOnlyList<string> Messages
         {
@@ -527,6 +586,7 @@ public class AgentHubTests
             lock (_messages)
             {
                 _messages.Add(formatter(state, exception));
+                _entries.Add((logLevel, formatter(state, exception), exception is not null));
             }
         }
     }

@@ -4,9 +4,11 @@ using Maiordomus.Application.Common.Workspace;
 using Maiordomus.Application.Features.Conversations;
 using Maiordomus.Application.Features.Conversations.CancelPendingPrompts;
 using Maiordomus.Application.Features.Conversations.GetNextPendingPrompt;
+using Maiordomus.Application.Features.Conversations.GetUndeliveredReplies;
 using Maiordomus.Application.Features.Conversations.IsPromptInFlight;
 using Maiordomus.Application.Features.Conversations.RecordAgentError;
 using Maiordomus.Application.Features.Conversations.RecordAgentReply;
+using Maiordomus.Application.Features.Conversations.RecordReplyDelivery;
 using Maiordomus.Application.Features.Conversations.ReleasePrompt;
 using Maiordomus.Application.Features.Workspace.GetSelection;
 
@@ -27,7 +29,8 @@ public sealed class AgentHub(
     IServiceScopeFactory scopes,
     IEnumerable<IChatChannel> channels,
     TimeProvider time,
-    ILogger<AgentHub> logger) : IAgentRelay
+    ILogger<AgentHub> logger,
+    IHostApplicationLifetime? lifetime = null) : IAgentRelay
 {
     public const string ReplacedReason = "Replaced by a newer agent connection";
     public const string RevokedReason = "Token revoked";
@@ -37,6 +40,30 @@ public sealed class AgentHub(
     public const int MaxErrorCodeLength = 64;
     public const int MaxLoggedErrorLength = 200;
     public const string AgentErrorText = "Your agent could not answer this message. Please try again.";
+
+    /// <summary>
+    /// Sent once per prompt when the agent carrying it disconnected, no agent of the user came back within
+    /// <see cref="DisconnectNoticeGrace"/>, and the prompt still waits; it is sent again when one connects.
+    /// </summary>
+    public const string DisconnectedText = "Your agent disconnected; I'll continue when it reconnects.";
+
+    /// <summary>
+    /// How long after the agent carrying a prompt dropped the user is told: a restart or a network blip reconnects within
+    /// it, and then nothing is said (and the chat's indicator keeps going).
+    /// </summary>
+    public static readonly TimeSpan DisconnectNoticeGrace = TimeSpan.FromSeconds(20);
+
+    /// <summary>Sent once, best-effort, when a reply is given up after <see cref="GetUndeliveredRepliesHandler.MaxAge"/>.</summary>
+    public const string GivenUpText = "I couldn't deliver one of my replies for 2 hours, so I dropped it. Ask again if you still need it.";
+
+    /// <summary>While replies wait undelivered, their number and the oldest age are logged this often.</summary>
+    public static readonly TimeSpan UndeliveredGaugeInterval = TimeSpan.FromMinutes(10);
+
+    /// <summary>How long recording a delivery outcome (or reading undelivered replies) may take.</summary>
+    public static readonly TimeSpan RecordTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>The longest a disconnect notice waits, under the queue lock, for the chat's indicator to stop.</summary>
+    public static readonly TimeSpan StopWorkingBound = TimeSpan.FromSeconds(3);
 
     /// <summary>The agent's error for a prompt the user stopped; it gets <see cref="CancelledText"/> and no sad reaction.</summary>
     public const string CancelledErrorCode = "msnAgentClaudeCancelled";
@@ -63,6 +90,19 @@ public sealed class AgentHub(
     private readonly ConcurrentDictionary<string, PendingCommand> _commands = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _pumpLocks = new();
     private readonly Dictionary<string, IChatChannel> _channels = channels.ToDictionary(c => c.Name);
+
+    /// <summary>Notices and redeliveries running off the frame, connection and heartbeat paths.</summary>
+    private readonly List<Task> _background = [];
+
+    /// <summary>Users whose reply is being handed out right now (at once or again): one attempt per user at a time.</summary>
+    private readonly ConcurrentDictionary<Guid, byte> _redelivering = new();
+
+    /// <summary>Undelivered replies whose failure was already logged as a Warning: later attempts log at Debug.</summary>
+    private readonly ConcurrentDictionary<Guid, byte> _warnedReplies = new();
+
+    private DateTimeOffset _lastGaugeAt = DateTimeOffset.MinValue;
+
+    private CancellationToken Stopping => lifetime?.ApplicationStopping ?? CancellationToken.None;
 
     /// <summary>Terminal commands still waiting for their result; exposed for tests and diagnostics.</summary>
     public int PendingCommandCount => _commands.Count;
@@ -156,6 +196,8 @@ public sealed class AgentHub(
                 // re-register a connection it already removed, and frames never miss a live connection.
                 _sockets[socket] = (userId, connection);
                 agents.Live.Add(connection);
+                // An agent is back: a disconnect notice still waiting out its grace is not needed any more.
+                CancelDisconnectNotice(agents);
             }
         }
 
@@ -185,9 +227,9 @@ public sealed class AgentHub(
             return;
         }
 
-        var resend = Remove(userId, entry.Connection);
+        var removal = Remove(userId, entry.Connection);
         logger.LogInformation("Agent of user {UserId} on machine {Machine} disconnected.", userId, entry.Connection.Machine);
-        await AfterRemovalAsync(userId, resend, CancellationToken.None);
+        await AfterRemovalAsync(userId, removal, notify: true, CancellationToken.None);
     }
 
     public async Task HandleFrameAsync(Guid userId, IAgentSocket socket, string json, CancellationToken ct)
@@ -355,10 +397,11 @@ public sealed class AgentHub(
                 continue;
             }
 
-            var resend = Remove(entry.UserId, entry.Connection);
+            var removal = Remove(entry.UserId, entry.Connection);
             logger.LogInformation("Agent of user {UserId} disconnected: its token was revoked.", entry.UserId);
             await CloseQuietlyAsync(socket, AgentCloseStatus.Normal, RevokedReason, ct);
-            await AfterRemovalAsync(entry.UserId, resend, ct);
+            // A revoked token is the user's own doing: no "I'll continue when it reconnects".
+            await AfterRemovalAsync(entry.UserId, removal, notify: false, ct);
         }
     }
 
@@ -399,6 +442,7 @@ public sealed class AgentHub(
             // From here on no connect of the user is accepted, whatever it read before.
             agents.Asleep = true;
             agents.SwitchStamp++;
+            CancelDisconnectNotice(agents);
         }
 
         foreach (var (socket, entry) in _sockets.ToArray())
@@ -536,6 +580,9 @@ public sealed class AgentHub(
                 command.Waiter?.TrySetResult(BridgeCommandResult.Failed("timeout"));
             }
         }
+
+        // Last: a slow database here never delays the pings.
+        await RedeliverRepliesAsync(ct);
     }
 
     private async Task RenameAsync(Guid userId, Connection connection, string machine, CancellationToken ct)
@@ -610,43 +657,154 @@ public sealed class AgentHub(
         }
     }
 
-    /// <summary>Takes a connection out of the live set; true when it carried the in-flight prompt and another machine can take it.</summary>
-    private bool Remove(Guid userId, Connection connection)
+    /// <summary>
+    /// Takes a connection out of the live set. When it carried the in-flight prompt, another machine takes it
+    /// (<see cref="Removal.Resend"/>) or, with none connected, the prompt is stranded until one connects
+    /// (<see cref="Removal.Stranded"/>).
+    /// </summary>
+    private Removal Remove(Guid userId, Connection connection)
     {
         if (!_users.TryGetValue(userId, out var agents))
         {
-            return false;
+            return Removal.None;
         }
 
         lock (agents.Gate)
         {
             if (!agents.Live.Remove(connection))
             {
-                return false;
+                return Removal.None;
             }
 
             ForgetCommands(connection);
             agents.Known[connection.Machine] = new KnownMachine(time.GetUtcNow(), connection.AgentVersion);
             if (!ReferenceEquals(agents.Carrier, connection))
             {
-                return false;
+                return Removal.None;
             }
 
             agents.Carrier = null;
-            return agents.Live.Count > 0;
+            if (agents.Live.Count > 0)
+            {
+                return new Removal(Resend: true, Stranded: null);
+            }
+
+            return agents.InFlight is { } stranded && agents.DisconnectNoticeFor != stranded.Id
+                ? new Removal(Resend: false, stranded)
+                : Removal.None;
         }
     }
 
-    private async Task AfterRemovalAsync(Guid userId, bool resend, CancellationToken ct)
+    private async Task AfterRemovalAsync(Guid userId, Removal removal, bool notify, CancellationToken ct)
     {
-        if (resend)
+        if (removal.Resend)
         {
             await PumpAsync(userId, ct);
+        }
+
+        if (removal.Stranded is { } stranded && notify)
+        {
+            ScheduleDisconnectNotice(userId, stranded);
         }
 
         await RaiseAsync(e => e.MachinesChangedAsync(userId, ct));
     }
 
+    /// <summary>
+    /// After <see cref="DisconnectNoticeGrace"/>, unless an agent of the user connected, the assistant was put to sleep or
+    /// the server is stopping meanwhile: when the prompt is still stranded (in flight, no agent connected) its indicator stops
+    /// and the user gets <see cref="DisconnectedText"/>, once per prompt. Checked and stopped under the queue lock, so a
+    /// reconnect's resend (which restarts the indicator under that lock) is never undone by a stale stop; the stop is
+    /// bounded by <see cref="StopWorkingBound"/>, so the lock is never held for a slow chat app.
+    /// </summary>
+    private void ScheduleDisconnectNotice(Guid userId, PendingPrompt stranded)
+    {
+        if (Stopping.IsCancellationRequested || !_users.TryGetValue(userId, out var agents))
+        {
+            return;
+        }
+
+        CancellationTokenSource pending;
+        lock (agents.Gate)
+        {
+            if (agents.Asleep)
+            {
+                return;
+            }
+
+            CancelDisconnectNotice(agents);
+            pending = CancellationTokenSource.CreateLinkedTokenSource(Stopping);
+            agents.PendingDisconnectNotice = pending;
+        }
+
+        var token = pending.Token;
+        var grace = Task.Delay(DisconnectNoticeGrace, time, token);
+        RunInBackground(async () =>
+        {
+            try
+            {
+                try
+                {
+                    await grace;
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+
+                var tell = await UnderQueueLockAsync(userId, async () =>
+                {
+                    lock (agents.Gate)
+                    {
+                        if (token.IsCancellationRequested || agents.Asleep || agents.Live.Count > 0 || agents.Carrier is not null
+                            || agents.InFlight?.Id != stranded.Id || agents.DisconnectNoticeFor == stranded.Id)
+                        {
+                            return false;
+                        }
+
+                        agents.DisconnectNoticeFor = stranded.Id;
+                    }
+
+                    // Nothing works on it until an agent connects: the indicator stops (it restarts when the prompt is sent again).
+                    await StopWorkingBoundedAsync(stranded.Channel, stranded.ExternalChatId, stranded.Id);
+                    return true;
+                }, CancellationToken.None);
+
+                if (tell)
+                {
+                    logger.LogInformation("Prompt {PromptId} of user {UserId} waits for an agent: the one carrying it disconnected.", stranded.Id, userId);
+                    await NoticeAsync(userId, stranded.Channel, stranded.ExternalChatId, DisconnectedText, Stopping);
+                }
+            }
+            finally
+            {
+                // Done or cancelled: forgotten here (only while still the user's current one), then disposed. A cancel only
+                // ever reaches it through PendingDisconnectNotice under the gate, so nothing cancels it once it is disposed.
+                lock (agents.Gate)
+                {
+                    if (ReferenceEquals(agents.PendingDisconnectNotice, pending))
+                    {
+                        agents.PendingDisconnectNotice = null;
+                    }
+                }
+
+                pending.Dispose();
+            }
+        });
+    }
+
+    /// <summary>Drops a disconnect notice waiting out its grace; the caller holds the user's gate.</summary>
+    private static void CancelDisconnectNotice(UserAgents agents)
+    {
+        agents.PendingDisconnectNotice?.Cancel();
+        agents.PendingDisconnectNotice = null;
+    }
+
+    /// <summary>
+    /// The reply is stored undelivered before it is sent, so a later reply never overtakes it. It is sent at once unless an
+    /// earlier reply is still undelivered (then the heartbeat sends it after that one) or the heartbeat is already handing
+    /// out this user's oldest one (it may be this very reply).
+    /// </summary>
     private async Task HandleReplyAsync(Guid userId, AgentReplyFrame reply, CancellationToken ct)
     {
         // Under the queue lock, so two sockets answering the same prompt are recorded one after the other
@@ -671,7 +829,173 @@ public sealed class AgentHub(
         }
 
         await StopWorkingAsync(recorded.Channel, recorded.ExternalChatId, reply.Id, ct);
-        await DeliverAsync(recorded.Channel, recorded.ExternalChatId, recorded.Text, ct);
+        if (recorded.Queued || !_redelivering.TryAdd(userId, 0))
+        {
+            // An earlier reply of the user is still undelivered, or being handed out: this one goes out after it, from the heartbeat.
+            logger.LogInformation("Reply to prompt {PromptId} of user {UserId} waits behind an undelivered one.", reply.Id, userId);
+            return;
+        }
+
+        try
+        {
+            var delivery = await DeliverAsync(userId, recorded.Channel, recorded.ExternalChatId, recorded.Text, quiet: false, ct);
+            if (delivery == ChatDelivery.NotSent)
+            {
+                // Its failure was logged as a Warning just now; the heartbeat's attempts log at Debug.
+                _warnedReplies.TryAdd(recorded.ReplyId, 0);
+            }
+
+            await RecordReplyDeliveryAsync(userId, recorded.ReplyId, recorded.ExternalChatId, delivery);
+        }
+        finally
+        {
+            _redelivering.TryRemove(userId, out _);
+        }
+    }
+
+    /// <summary>
+    /// Records how handing out a reply went: delivered; kept for <see cref="TickAsync"/> when it provably did not reach the
+    /// chat; given up when it may have arrived (never twice: a reply cut off by cancellation or shutdown mid-request may be
+    /// lost, but is never sent again). Recorded with its own short timeout, whatever the caller's cancellation.
+    /// </summary>
+    private async Task RecordReplyDeliveryAsync(Guid userId, Guid replyId, string externalChatId, ChatDelivery delivery)
+    {
+        var result = delivery switch
+        {
+            ChatDelivery.Delivered => ReplyDeliveryResult.Delivered,
+            ChatDelivery.NotSent => ReplyDeliveryResult.NotSent,
+            _ => ReplyDeliveryResult.Failed,
+        };
+        if (delivery == ChatDelivery.Delivered && _warnedReplies.TryRemove(replyId, out _))
+        {
+            logger.LogInformation("Reply {ReplyId} of user {UserId} reached chat {ChatId} after earlier failures.", replyId, userId, externalChatId);
+        }
+        else if (delivery == ChatDelivery.Failed)
+        {
+            _warnedReplies.TryRemove(replyId, out _);
+        }
+
+        try
+        {
+            using var timeout = new CancellationTokenSource(RecordTimeout, time);
+            await using var scope = scopes.CreateAsyncScope();
+            await scope.ServiceProvider.GetRequiredService<IRecordReplyDeliveryHandler>()
+                .ExecuteAsync(timeout.Token, new RecordReplyDeliveryRequest(userId, replyId, result));
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Recording the delivery of reply {ReplyId} of user {UserId} failed.", replyId, userId);
+        }
+    }
+
+    /// <summary>
+    /// Hands out, per user, the oldest undelivered reply (one attempt per user per tick, never two at once), in the
+    /// background so a slow chat app never holds the heartbeat; replies too old are given up, logged, and their user told.
+    /// While replies wait, their number and the oldest age are logged every <see cref="UndeliveredGaugeInterval"/>.
+    /// </summary>
+    private async Task RedeliverRepliesAsync(CancellationToken ct)
+    {
+        if (await UndeliveredAsync(userId: null, ct) is not { } undelivered)
+        {
+            return;
+        }
+
+        GiveUp(undelivered.Expired);
+        var now = time.GetUtcNow();
+        if (undelivered.Count == 0)
+        {
+            _lastGaugeAt = DateTimeOffset.MinValue;
+        }
+        else if (now - _lastGaugeAt >= UndeliveredGaugeInterval)
+        {
+            _lastGaugeAt = now;
+            logger.LogInformation("{Count} undelivered repl(ies) waiting; the oldest for {Age}.", undelivered.Count, now - undelivered.OldestCreatedAt);
+        }
+
+        foreach (var user in undelivered.Next.Select(r => r.UserId).Distinct())
+        {
+            if (!_redelivering.TryAdd(user, 0))
+            {
+                continue;
+            }
+
+            RunInBackground(async () =>
+            {
+                try
+                {
+                    // Read again now the user is claimed: a reply sent at once meanwhile is not sent a second time.
+                    if (await UndeliveredAsync(user, CancellationToken.None) is not { } fresh)
+                    {
+                        return;
+                    }
+
+                    GiveUp(fresh.Expired);
+                    if (fresh.Next.FirstOrDefault() is not { } reply)
+                    {
+                        return;
+                    }
+
+                    // One warning per reply (on its first failure); later attempts during an outage are debug lines.
+                    var warned = _warnedReplies.ContainsKey(reply.ReplyId);
+                    var delivery = await DeliverAsync(reply.UserId, reply.Channel, reply.ExternalChatId, reply.Text, quiet: warned, Stopping);
+                    if (delivery == ChatDelivery.NotSent)
+                    {
+                        _warnedReplies.TryAdd(reply.ReplyId, 0);
+                    }
+
+                    await RecordReplyDeliveryAsync(reply.UserId, reply.ReplyId, reply.ExternalChatId, delivery);
+                }
+                finally
+                {
+                    _redelivering.TryRemove(user, out _);
+                }
+            });
+        }
+    }
+
+    private async Task<GetUndeliveredRepliesResponse?> UndeliveredAsync(Guid? userId, CancellationToken ct)
+    {
+        try
+        {
+            using var timeout = new CancellationTokenSource(RecordTimeout, time);
+            using var bounded = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
+            await using var scope = scopes.CreateAsyncScope();
+            return await scope.ServiceProvider.GetRequiredService<IGetUndeliveredRepliesHandler>()
+                .ExecuteAsync(bounded.Token, new GetUndeliveredRepliesRequest(userId));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            logger.LogWarning(ex, "Reading undelivered replies failed.");
+            return null;
+        }
+    }
+
+    /// <summary>Replies given up for age: a warning each (no text), and one short best-effort notice to their user.</summary>
+    private void GiveUp(IReadOnlyList<ExpiredReply> expired)
+    {
+        foreach (var reply in expired)
+        {
+            _warnedReplies.TryRemove(reply.ReplyId, out _);
+            logger.LogWarning("Reply {ReplyId} of user {UserId} to chat {ChatId} on channel '{Channel}' could not be delivered for {MaxAge}; given up.",
+                reply.ReplyId, reply.UserId, reply.ExternalChatId, reply.Channel, GetUndeliveredRepliesHandler.MaxAge);
+            RunInBackground(() => DeliverAsync(reply.UserId, reply.Channel, reply.ExternalChatId, GivenUpText, quiet: true, Stopping));
+        }
+    }
+
+    /// <summary>
+    /// A server notice (stopped, failed, timed out, agent dropped): best-effort, sent once and never kept. It never overtakes
+    /// a reply: while the user has an undelivered reply the notice is skipped (logged), since sending it now would show it
+    /// before an answer the user has not seen yet.
+    /// </summary>
+    private async Task NoticeAsync(Guid userId, string channelName, string externalChatId, string text, CancellationToken ct)
+    {
+        if (await UndeliveredAsync(userId, CancellationToken.None) is { Count: > 0 })
+        {
+            logger.LogInformation("A notice to user {UserId} in chat {ChatId} was skipped: a reply to them is still undelivered.", userId, externalChatId);
+            return;
+        }
+
+        await DeliverAsync(userId, channelName, externalChatId, text, quiet: false, ct);
     }
 
     private async Task HandleErrorAsync(Guid userId, AgentErrorFrame error, CancellationToken ct)
@@ -707,11 +1031,11 @@ public sealed class AgentHub(
         if (code == CancelledErrorCode)
         {
             // The user stopped it: not a failure to apologize for.
-            await DeliverAsync(recorded.Channel, recorded.ExternalChatId, CancelledText, ct);
+            await NoticeAsync(userId, recorded.Channel, recorded.ExternalChatId, CancelledText, ct);
             return;
         }
 
-        await DeliverAsync(recorded.Channel, recorded.ExternalChatId, AgentErrorText, ct);
+        await NoticeAsync(userId, recorded.Channel, recorded.ExternalChatId, AgentErrorText, ct);
         await ReactFailedAsync(recorded.Channel, recorded.ExternalChatId, recorded.ChannelMessageId, ct);
     }
 
@@ -859,9 +1183,13 @@ public sealed class AgentHub(
             {
                 ForgetInFlight(userId, failed.Id);
                 logger.LogWarning("Prompt {PromptId} of user {UserId} timed out in flight.", failed.Id, userId);
-                await StopWorkingAsync(failed.Channel, failed.ExternalChatId, failed.Id, ct);
-                await DeliverAsync(failed.Channel, failed.ExternalChatId, TimedOutText, ct);
-                await ReactFailedAsync(failed.Channel, failed.ExternalChatId, failed.ChannelMessageId, ct);
+                // A notice: off the queue lock and the heartbeat, so a slow chat app holds up nobody.
+                RunInBackground(async () =>
+                {
+                    await StopWorkingAsync(failed.Channel, failed.ExternalChatId, failed.Id, Stopping);
+                    await NoticeAsync(userId, failed.Channel, failed.ExternalChatId, TimedOutText, Stopping);
+                    await ReactFailedAsync(failed.Channel, failed.ExternalChatId, failed.ChannelMessageId, Stopping);
+                });
             }
 
             if (next.Prompt is not { } prompt)
@@ -965,17 +1293,85 @@ public sealed class AgentHub(
         }
     }
 
-    private async Task DeliverAsync(string channelName, string externalChatId, string text, CancellationToken ct)
+    /// <summary>
+    /// Hands a text to its chat; a failure is logged with the user and chat (never the text), as a Warning unless
+    /// <paramref name="quiet"/> (then Debug). Never throws: anything thrown (the caller's cancellation included) counts as
+    /// <see cref="ChatDelivery.Failed"/>, since the text may have arrived.
+    /// </summary>
+    private async Task<ChatDelivery> DeliverAsync(Guid userId, string channelName, string externalChatId, string text, bool quiet, CancellationToken ct)
     {
         if (!_channels.TryGetValue(channelName, out var channel))
         {
-            logger.LogWarning("No chat channel '{Channel}' is configured; a message could not be delivered.", channelName);
-            return;
+            logger.LogWarning("No chat channel '{Channel}' is configured; a message to user {UserId} could not be delivered.", channelName, userId);
+            return ChatDelivery.Failed;
         }
 
-        if (!await channel.SendAsync(externalChatId, text, ct))
+        ChatDelivery delivery;
+        try
         {
-            logger.LogWarning("Delivering a message on channel '{Channel}' failed.", channelName);
+            delivery = await channel.DeliverAsync(externalChatId, text, ct);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Delivering a message to user {UserId} in chat {ChatId} on channel '{Channel}' failed.", userId, externalChatId, channelName);
+            return ChatDelivery.Failed;
+        }
+
+        if (delivery != ChatDelivery.Delivered)
+        {
+            logger.Log(quiet ? LogLevel.Debug : LogLevel.Warning,
+                "Delivering a message to user {UserId} in chat {ChatId} on channel '{Channel}' failed ({Outcome}).", userId, externalChatId, channelName, delivery);
+        }
+
+        return delivery;
+    }
+
+    /// <summary>Ends the chat's indicator, waiting at most <see cref="StopWorkingBound"/> (callers hold the queue lock).</summary>
+    private async Task StopWorkingBoundedAsync(string channelName, string externalChatId, Guid promptId)
+    {
+        try
+        {
+            await StopWorkingAsync(channelName, externalChatId, promptId, CancellationToken.None).WaitAsync(StopWorkingBound, time);
+        }
+        catch (TimeoutException)
+        {
+            logger.LogWarning("Stopping the working indicator on channel '{Channel}' took longer than {Bound}; moving on.", channelName, StopWorkingBound);
+        }
+    }
+
+    /// <summary>
+    /// Runs a notice or redelivery off the caller's path, tracked for <see cref="WhenIdleAsync"/>; its failures are logged.
+    /// </summary>
+    private void RunInBackground(Func<Task> work)
+    {
+        var task = Task.Run(async () =>
+        {
+            try
+            {
+                await work();
+            }
+            catch (OperationCanceledException) when (Stopping.IsCancellationRequested)
+            {
+                // The server is stopping.
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "A background chat notice or redelivery failed.");
+            }
+        });
+        lock (_background)
+        {
+            _background.RemoveAll(t => t.IsCompleted);
+            _background.Add(task);
+        }
+    }
+
+    /// <summary>Completes once every notice and redelivery started so far has finished; for tests and shutdown.</summary>
+    public Task WhenIdleAsync()
+    {
+        lock (_background)
+        {
+            return Task.WhenAll(_background.ToArray());
         }
     }
 
@@ -1135,6 +1531,12 @@ public sealed class AgentHub(
         /// </summary>
         public PendingPrompt? InFlight { get; set; }
 
+        /// <summary>The prompt the user was last told is waiting for a reconnect, so a flapping agent never repeats the notice.</summary>
+        public Guid? DisconnectNoticeFor { get; set; }
+
+        /// <summary>A disconnect notice waiting out its grace; cancelled when an agent connects or the assistant sleeps.</summary>
+        public CancellationTokenSource? PendingDisconnectNotice { get; set; }
+
         /// <summary>The user's Work switch as last read on a connect or set by <see cref="SetWorkEnabledAsync"/>.</summary>
         public bool WorkEnabled { get; set; } = true;
 
@@ -1146,6 +1548,13 @@ public sealed class AgentHub(
     }
 
     private sealed record KnownMachine(DateTimeOffset LastSeenAt, string? AgentVersion);
+
+    /// <param name="Resend">The removed connection carried the in-flight prompt and another live one can take it.</param>
+    /// <param name="Stranded">The in-flight prompt that no live connection can take, when the user is to be told so.</param>
+    private sealed record Removal(bool Resend, PendingPrompt? Stranded)
+    {
+        public static Removal None { get; } = new(false, null);
+    }
 
     /// <param name="Waiter">Set when a caller waits for the answer (<see cref="RequestAsync"/>); then the result goes to it instead of the chat.</param>
     private sealed record PendingCommand(

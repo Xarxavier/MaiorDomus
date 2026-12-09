@@ -33,7 +33,8 @@ public class TelegramUpdateHandlerTests
     private TelegramWorkspace? _workspace;
     private TerminalActions? _terminal;
 
-    private TelegramUpdateHandler Handler(string? publicBaseUrl = "https://maiordomus.example.com") =>
+    private TelegramUpdateHandler Handler(string? publicBaseUrl = "https://maiordomus.example.com", TelegramChatChannel? replies = null,
+        TelegramBackgroundWork? background = null) =>
         new(
             new ResolveTelegramChatHandler(_db.New()),
             new LinkTelegramChatHandler(_db.New(), _clock),
@@ -44,7 +45,9 @@ public class TelegramUpdateHandlerTests
             _workspace ??= Workspace(_db, _clock, _telegram, _relay),
             _terminal ??= Terminal(_db, _clock, _telegram, _relay),
             Options.Create(new AppOptions { PublicBaseUrl = publicBaseUrl }),
-            NullLogger<TelegramUpdateHandler>.Instance);
+            NullLogger<TelegramUpdateHandler>.Instance,
+            replies: replies,
+            background: background);
 
     /// <summary>The real workspace service over the test database, with the given fakes.</summary>
     public static TelegramWorkspace Workspace(TestDb db, TimeProvider clock, ITelegramApi telegram, IAgentRelay relay, TelegramBackgroundWork? background = null)
@@ -255,6 +258,96 @@ public class TelegramUpdateHandlerTests
     }
 
     [Fact]
+    public async Task A_message_behind_another_prompt_gets_one_queued_notice()
+    {
+        await LinkAnaAsync();
+        _relay.Online = true;
+        await Send(AnaChat, 7, "first");
+        Assert.Empty(_telegram.Sent);
+
+        await Send(AnaChat, 8, "second");
+
+        Assert.Equal([(AnaChat, TelegramBotTexts.Queued)], _telegram.Sent);
+        Assert.Equal(2, _relay.Queued.Count);
+        Assert.Equal(2, _telegram.Reactions.Count);
+    }
+
+    [Fact]
+    public async Task The_queued_notice_goes_out_the_way_replies_do()
+    {
+        await LinkAnaAsync();
+        _relay.Online = true;
+        var replies = new TelegramChatChannel(_telegram, NullLogger<TelegramChatChannel>.Instance);
+        await Handler(replies: replies).HandleAsync(new TelegramIncomingMessage(AnaChat, 7, "first", IsPrivateChat: true), Ct);
+        // A transient failure of the notice is retried like a reply.
+        _telegram.SendFailures.Enqueue(new TelegramRateLimitedException(TimeSpan.Zero));
+        var attempts = _telegram.SendAttempts;
+
+        await Handler(replies: replies).HandleAsync(new TelegramIncomingMessage(AnaChat, 8, "second", IsPrivateChat: true), Ct);
+
+        Assert.Equal([(AnaChat, TelegramBotTexts.Queued)], _telegram.Sent);
+        Assert.Equal(attempts + 2, _telegram.SendAttempts);
+    }
+
+    [Fact]
+    public async Task A_slow_queued_notice_never_holds_the_update_or_its_reaction()
+    {
+        await LinkAnaAsync();
+        _relay.Online = true;
+        var background = new TelegramBackgroundWork();
+        await Send(AnaChat, 7, "first");
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _telegram.SendGate = gate;
+
+        await Handler(background: background).HandleAsync(new TelegramIncomingMessage(AnaChat, 8, "second", IsPrivateChat: true), Ct)
+            .WaitAsync(TimeSpan.FromSeconds(5), Ct);
+
+        Assert.Equal(2, _telegram.Reactions.Count);
+        Assert.Empty(_telegram.Sent);
+        gate.SetResult();
+        await background.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(5), Ct);
+        Assert.Equal([(AnaChat, TelegramBotTexts.Queued)], _telegram.Sent);
+    }
+
+    [Fact]
+    public async Task A_redelivered_queued_message_gets_no_second_notice()
+    {
+        await LinkAnaAsync();
+        _relay.Online = true;
+        await Send(AnaChat, 7, "first");
+        await Send(AnaChat, 8, "second");
+
+        await Send(AnaChat, 8, "second");
+
+        Assert.Single(_telegram.Sent, s => s.Text == TelegramBotTexts.Queued);
+    }
+
+    [Fact]
+    public async Task A_message_while_the_agent_is_offline_gets_only_the_offline_notice()
+    {
+        await LinkAnaAsync();
+        _relay.Online = false;
+        await Send(AnaChat, 7, "first");
+
+        await Send(AnaChat, 8, "second");
+
+        Assert.Equal([TelegramBotTexts.Offline, TelegramBotTexts.Offline], _telegram.Sent.Select(s => s.Text));
+    }
+
+    [Fact]
+    public async Task A_failing_queued_notice_still_reacts_to_the_message()
+    {
+        await LinkAnaAsync();
+        _relay.Online = true;
+        await Send(AnaChat, 7, "first");
+        _telegram.SendFailures.Enqueue(new InvalidOperationException("blocked"));
+
+        await Send(AnaChat, 8, "second");
+
+        Assert.Equal(2, _telegram.Reactions.Count);
+    }
+
+    [Fact]
     public async Task New_resets_the_conversation_and_tells_the_agent()
     {
         await LinkAnaAsync();
@@ -371,10 +464,43 @@ public class TelegramUpdateHandlerTests
         public List<(long ChatId, int MessageId, string Emoji)> Reactions { get; } = [];
         public Exception? ReactionFailure { get; set; }
 
-        public Task SendMessageAsync(long chatId, string text, CancellationToken ct)
+        /// <summary>
+        /// Outcomes of the next plain or topic sends, in order (one each): an exception fails that send, null lets it through.
+        /// Once empty, sends succeed.
+        /// </summary>
+        public Queue<Exception?> SendFailures { get; } = new();
+
+        /// <summary>When set, each plain send waits for it (after counting the attempt), honoring the caller's cancellation.</summary>
+        public TaskCompletionSource? SendGate { get; set; }
+
+        /// <summary>Every plain or topic send, failed ones included.</summary>
+        public int SendAttempts { get; private set; }
+
+        private Exception? NextSendFailure()
         {
-            Sent.Add((chatId, text));
-            return Task.CompletedTask;
+            lock (Sent)
+            {
+                SendAttempts++;
+                return SendFailures.TryDequeue(out var failure) ? failure : null;
+            }
+        }
+
+        public async Task SendMessageAsync(long chatId, string text, CancellationToken ct)
+        {
+            if (NextSendFailure() is { } failure)
+            {
+                throw failure;
+            }
+
+            if (SendGate is { } gate)
+            {
+                await gate.Task.WaitAsync(ct);
+            }
+
+            lock (Sent)
+            {
+                Sent.Add((chatId, text));
+            }
         }
 
         public Task SetReactionAsync(long chatId, int messageId, string emoji, CancellationToken ct)
@@ -458,6 +584,11 @@ public class TelegramUpdateHandlerTests
 
         public Task<int> SendMessageAsync(long chatId, int? threadId, string text, TelegramKeyboard? keyboard, CancellationToken ct)
         {
+            if (NextSendFailure() is { } sendFailure)
+            {
+                return Task.FromException<int>(sendFailure);
+            }
+
             lock (Sent)
             {
                 if (threadId is { } thread && GoneTopics.Contains(thread))
@@ -509,7 +640,24 @@ public class TelegramUpdateHandlerTests
             }
         }
 
-        public Task<bool> TopicsEnabledAsync(CancellationToken ct) => Task.FromResult(TopicsEnabled);
+        /// <summary>Failures thrown, in order, by the next topic-mode reads before they succeed again.</summary>
+        public Queue<Exception> TopicsEnabledFailures { get; } = new();
+
+        /// <summary>When set, each topic-mode read waits for it, honoring the caller's cancellation.</summary>
+        public TaskCompletionSource? TopicsEnabledGate { get; set; }
+
+        public async Task<bool> TopicsEnabledAsync(CancellationToken ct)
+        {
+            if (TopicsEnabledGate is { } gate)
+            {
+                await gate.Task.WaitAsync(ct);
+            }
+
+            lock (Sent)
+            {
+                return TopicsEnabledFailures.TryDequeue(out var failure) ? throw failure : TopicsEnabled;
+            }
+        }
 
         /// <summary>Every deleteForumTopic call, in order, failed ones included.</summary>
         public List<(long ChatId, int ThreadId)> DeleteTopicCalls { get; } = [];
@@ -548,7 +696,13 @@ public class TelegramUpdateHandlerTests
         /// <summary>Every draft sent, in order, failed ones excluded; empty text is the "Thinking…" placeholder.</summary>
         public List<(long ChatId, int? ThreadId, int DraftId, string Text, bool CanStop)> Drafts { get; } = [];
         public Exception? DraftFailure { get; set; }
+
+        /// <summary>Failures thrown, in order, by the next draft calls (one each) before <see cref="DraftFailure"/> applies.</summary>
+        public Queue<Exception> DraftFailures { get; } = new();
         public int DraftAttempts { get; private set; }
+
+        /// <summary>Failures thrown, in order, by the next typing calls (one each).</summary>
+        public Queue<Exception> TypingFailures { get; } = new();
 
         /// <summary>Every "typing" chat action sent, in order.</summary>
         public List<(long ChatId, int? ThreadId)> Typing { get; } = [];
@@ -577,6 +731,11 @@ public class TelegramUpdateHandlerTests
 
                 lock (Sent)
                 {
+                    if (DraftFailures.TryDequeue(out var once))
+                    {
+                        throw once;
+                    }
+
                     if (DraftFailure is { } failure)
                     {
                         throw failure;
@@ -593,13 +752,24 @@ public class TelegramUpdateHandlerTests
 
         public Task SendTypingAsync(long chatId, int? threadId, CancellationToken ct)
         {
-            lock (Sent)
+            try
             {
-                Typing.Add((chatId, threadId));
-            }
+                lock (Sent)
+                {
+                    if (TypingFailures.TryDequeue(out var failure))
+                    {
+                        return Task.FromException(failure);
+                    }
 
-            IndicatorCalls.Release();
-            return Task.CompletedTask;
+                    Typing.Add((chatId, threadId));
+                }
+
+                return Task.CompletedTask;
+            }
+            finally
+            {
+                IndicatorCalls.Release();
+            }
         }
     }
 

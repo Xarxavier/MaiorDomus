@@ -25,10 +25,11 @@ public static class ServiceExtensions
             return services;
         }
 
-        services.AddSingleton<ITelegramBotClient>(_ => new TelegramBotClient(token));
+        services.AddSingleton<ITelegramBotClient>(_ => new TelegramBotClient(token, TelegramHttp.CreateClient()));
         services.AddSingleton<TelegramBotApi>();
         services.AddSingleton<ITelegramApi>(sp => sp.GetRequiredService<TelegramBotApi>());
         services.AddSingleton<ITelegramBotInfo>(sp => sp.GetRequiredService<TelegramBotApi>());
+        services.AddSingleton<TelegramHealth>();
         services.AddSingleton<TelegramTopics>();
         services.AddSingleton<TelegramBackgroundWork>();
         services.AddSingleton<TelegramWorkingIndicator>();

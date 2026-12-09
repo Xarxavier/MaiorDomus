@@ -42,6 +42,15 @@ public sealed class ReceiveInboundMessageHandler(IMaiordomusDb db, TimeProvider 
             db.Set<Conversation>().Add(conversation);
         }
 
+        // The queue is per user, across conversations: whatever is still pending or in flight goes first. A prompt in
+        // flight past the timeout is about to be failed, never answered, so it holds nothing up.
+        var timedOutBefore = now - GetNextPendingPrompt.GetNextPendingPromptHandler.InFlightTimeout;
+        var ahead = await db.Set<ConversationMessage>()
+            .CountAsync(m => m.UserId == request.UserId
+                && m.Direction == ConversationMessageDirection.Inbound
+                && (m.Status == ConversationMessageStatus.Pending
+                    || (m.Status == ConversationMessageStatus.Delivered && m.DeliveredAt > timedOutBefore)), ct);
+
         var message = new ConversationMessage
         {
             Id = Guid.CreateVersion7(now),
@@ -56,6 +65,6 @@ public sealed class ReceiveInboundMessageHandler(IMaiordomusDb db, TimeProvider 
         db.Set<ConversationMessage>().Add(message);
         await db.SaveChangesAsync(ct);
 
-        return new ReceiveInboundMessageResponse(message.Id, conversation.Id, Duplicate: false);
+        return new ReceiveInboundMessageResponse(message.Id, conversation.Id, Duplicate: false, ahead);
     }
 }

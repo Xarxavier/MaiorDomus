@@ -257,7 +257,7 @@ public class TelegramWorkingIndicatorTests
 
         Assert.Equal(2, _telegram.Drafts.Count);
         Assert.All(_telegram.Drafts, d => Assert.True(d.CanStop));
-        Assert.All(_telegram.Drafts, d => Assert.Equal(string.Empty, d.Text));
+        Assert.Equal([string.Empty, "Thinking… · 0:20"], _telegram.Drafts.Select(d => d.Text));
         await _indicator.StopAsync(AnaChat);
     }
 
@@ -283,12 +283,13 @@ public class TelegramWorkingIndicatorTests
         _indicator.Start(Ana, AnaChat, prompt, canStop: true);
         Assert.True(await CallAsync());
 
+        _time.Advance(TelegramWorkingIndicator.ProgressThrottle);
         await _indicator.ShowProgressAsync(AnaChat, prompt, "💰 Checking your finances…");
         Assert.True(await CallAsync());
         Assert.True(await NextCallAsync(TelegramWorkingIndicator.DraftRefresh));
 
         Assert.Equal(
-            [(string.Empty, true), ("💰 Checking your finances…", true), ("💰 Checking your finances…", true)],
+            [(string.Empty, true), ("💰 Checking your finances… · 0:02", true), ("💰 Checking your finances… · 0:20", true)],
             _telegram.Drafts.Select(d => (d.Text, d.CanStop)));
         Assert.Single(_telegram.Drafts.Select(d => d.DraftId).Distinct());
         Assert.Empty(_telegram.Typing);
@@ -306,7 +307,7 @@ public class TelegramWorkingIndicatorTests
         await _indicator.ShowProgressAsync(AnaChat + 1, prompt, "🔧 Working…");
         Assert.True(await NextCallAsync(TelegramWorkingIndicator.DraftRefresh));
 
-        Assert.Equal([string.Empty, string.Empty], _telegram.Drafts.Select(d => d.Text));
+        Assert.Equal([string.Empty, "Thinking… · 0:20"], _telegram.Drafts.Select(d => d.Text));
         await _indicator.StopAsync(AnaChat);
     }
 
@@ -333,6 +334,7 @@ public class TelegramWorkingIndicatorTests
         Assert.True(await CallAsync());
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _telegram.DraftGate = gate;
+        _time.Advance(TelegramWorkingIndicator.ProgressThrottle);
 
         var progress = _indicator.ShowProgressAsync(AnaChat, prompt, "🔧 Working…");
         var stop = _indicator.StopAsync(AnaChat, prompt);
@@ -353,11 +355,7 @@ public class TelegramWorkingIndicatorTests
     public async Task A_stalled_draft_never_holds_the_reply_beyond_the_stop_bound_and_nothing_follows_it()
     {
         Assert.Equal(TimeSpan.FromSeconds(2), _indicator.StopWait);
-        var indicator = new TelegramWorkingIndicator(_telegram, _scopes, _time, _background, NullLogger<TelegramWorkingIndicator>.Instance)
-        {
-            StopWait = TimeSpan.FromMilliseconds(200),
-        };
-        var channel = new TelegramChatChannel(_telegram, NullLogger<TelegramChatChannel>.Instance, working: indicator);
+        var channel = new TelegramChatChannel(_telegram, NullLogger<TelegramChatChannel>.Instance, working: _indicator);
         var prompt = await PromptAsync();
         // Telegram never answers the draft call (until it is aborted).
         _telegram.DraftGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -369,16 +367,21 @@ public class TelegramWorkingIndicatorTests
 
         Assert.Equal(1, _telegram.DraftAttempts);
 
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        await channel.StopWorkingAsync(AnaChat.ToString(), prompt, Ct).WaitAsync(TimeSpan.FromSeconds(5), Ct);
+        // The stop waits for the stalled call, on the indicator's clock, exactly as long as its bound.
+        var stop = channel.StopWorkingAsync(AnaChat.ToString(), prompt, Ct);
+        await Task.Delay(100, Ct);
+        Assert.False(stop.IsCompleted, "the stop gave up on the call in progress before its bound");
+        _time.Advance(_indicator.StopWait - TimeSpan.FromMilliseconds(1));
+        await Task.Delay(100, Ct);
+        Assert.False(stop.IsCompleted, "the stop gave up on the call in progress before its bound");
+        _time.Advance(TimeSpan.FromMilliseconds(1));
+        await stop.WaitAsync(TimeSpan.FromSeconds(5), Ct);
         Assert.True(await channel.SendAsync(AnaChat.ToString(), "the reply", Ct));
-        watch.Stop();
 
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(2), $"the reply waited {watch.Elapsed} for the indicator");
         Assert.Equal("the reply", Assert.Single(_telegram.Sent).Text);
         await IdleAsync();
         _time.Advance(TimeSpan.FromMinutes(1));
-        await indicator.ShowProgressAsync(AnaChat, prompt, "🔧 Working…");
+        await _indicator.ShowProgressAsync(AnaChat, prompt, "🔧 Working…");
         Assert.Equal(1, _telegram.DraftAttempts);
         Assert.Empty(_telegram.Drafts);
         Assert.Empty(_telegram.Typing);

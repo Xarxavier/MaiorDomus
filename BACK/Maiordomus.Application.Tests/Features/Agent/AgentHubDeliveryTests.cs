@@ -298,8 +298,10 @@ public class AgentHubDeliveryTests
         Assert.Equal(PromptCount, AnsweredCount());
         lock (_channel.Sent)
         {
-            Assert.Equal(PromptCount, _channel.Sent.Count);
-            Assert.Equal(PromptCount, _channel.Sent.Select(s => s.Text).Distinct().Count());
+            // Agents dropping while every other one is gone also tell the user the prompt waits for a reconnect.
+            var replies = _channel.Sent.Where(s => s.Text != AgentHub.DisconnectedText).ToList();
+            Assert.Equal(PromptCount, replies.Count);
+            Assert.Equal(PromptCount, replies.Select(s => s.Text).Distinct().Count());
         }
     }
 
