@@ -10,6 +10,7 @@ using Maiordomus.Application.Features.Conversations.RecordAgentError;
 using Maiordomus.Application.Features.Conversations.RecordAgentReply;
 using Maiordomus.Application.Features.Conversations.RecordReplyDelivery;
 using Maiordomus.Application.Features.Conversations.ReleasePrompt;
+using Maiordomus.Application.Features.Conversations.RequeueMissingSession;
 using Maiordomus.Application.Features.Workspace.GetSelection;
 
 namespace Maiordomus.Host.Agents;
@@ -68,6 +69,13 @@ public sealed class AgentHub(
     /// <summary>The agent's error for a prompt the user stopped; it gets <see cref="CancelledText"/> and no sad reaction.</summary>
     public const string CancelledErrorCode = "msnAgentClaudeCancelled";
     public const string CancelledText = "⏹ Stopped. Send a new message whenever you like.";
+
+    /// <summary>
+    /// The agent's error for a resumed session Claude did not find on its machine (only sent for prompts marked
+    /// <c>requeueOnMissingSession</c>): the prompt goes back to the queue and out again as a new session with context. The user
+    /// is told nothing.
+    /// </summary>
+    public const string SessionNotFoundErrorCode = "msnAgentClaudeSessionNotFound";
 
     /// <summary>Reaction set on the user's message when its prompt failed or timed out (a standard Telegram reaction).</summary>
     public const string FailedReaction = "😢";
@@ -134,7 +142,7 @@ public sealed class AgentHub(
 
         lock (agents.Gate)
         {
-            var live = agents.Live.Select(c => new MachinePresence(c.Machine, true, c.LastSeenAt, c.AgentVersion, c.Tabs is not null, c.Tabs ?? []));
+            var live = agents.Live.Select(c => new MachinePresence(c.Machine, true, c.LastSeenAt, c.AgentVersion, c.Tabs is not null, c.Tabs ?? [], c.CanUpdateTerminal));
             var offline = agents.Known
                 .Where(k => agents.Live.All(c => c.Machine != k.Key))
                 .Select(k => new MachinePresence(k.Key, false, k.Value.LastSeenAt, k.Value.AgentVersion, false, []));
@@ -167,16 +175,24 @@ public sealed class AgentHub(
         return new AgentSwitches(selection.Asleep, selection.WorkOn, stamp);
     }
 
+    /// <summary>Connects an agent that announced no capabilities on its upgrade (agents before 0.7.0).</summary>
+    public Task<bool> ConnectAsync(Guid userId, Guid tokenId, string? machine, IAgentSocket socket, AgentSwitches switches, CancellationToken ct) =>
+        ConnectAsync(userId, tokenId, machine, [], socket, switches, ct);
+
     /// <summary>
     /// Registers a new agent connection and tells it the user's Work switch. The switches read before take effect
     /// before the connection is live, unless a switch changed since that read (the hub's own values are then
     /// newer). Returns false when the user's assistant is asleep: the agent got <c>sleep</c>, its socket is
     /// closed and it never was live.
     /// </summary>
-    public async Task<bool> ConnectAsync(Guid userId, Guid tokenId, string? machine, IAgentSocket socket, AgentSwitches switches, CancellationToken ct)
+    /// <param name="capabilities">
+    /// The known capabilities of the upgrade's <see cref="AgentProtocol.CapabilitiesHeader"/>, in effect until the agent's
+    /// <c>hello</c> replaces them, so the prompt sent on connect already uses them.
+    /// </param>
+    public async Task<bool> ConnectAsync(Guid userId, Guid tokenId, string? machine, IReadOnlyList<string> capabilities, IAgentSocket socket, AgentSwitches switches, CancellationToken ct)
     {
         var agents = _users.GetOrAdd(userId, _ => new UserAgents());
-        var connection = new Connection(socket, tokenId, BridgeRules.MachineNameOrDefault(machine), time.GetUtcNow());
+        var connection = new Connection(socket, tokenId, BridgeRules.MachineNameOrDefault(machine), time.GetUtcNow()) { Capabilities = capabilities };
         List<Connection> replaced = [];
         bool asleep;
         bool workOn;
@@ -259,18 +275,20 @@ public sealed class AgentHub(
                 await RenameAsync(userId, connection, machine, ct);
                 break;
             case AgentReplyFrame reply:
-                await HandleReplyAsync(userId, reply, ct);
+                await HandleReplyAsync(userId, connection.Machine, reply, ct);
                 await PumpAsync(userId, ct);
                 break;
             case AgentErrorFrame error:
-                await HandleErrorAsync(userId, error, ct);
+                await HandleErrorAsync(userId, connection, error, ct);
                 await PumpAsync(userId, ct);
                 break;
             case AgentProgressFrame progress:
                 await HandleProgressAsync(userId, connection, progress, ct);
                 break;
-            case AgentBridgeTabsFrame or AgentBridgeTurnFinishedFrame or AgentBridgeNeedsYouFrame or AgentBridgeSendDroppedFrame when !IsWorkOn(userId):
-                // Work is off: whatever a terminal still reports (sent before the agent stopped it) is dropped.
+            case AgentBridgeTabsFrame or AgentBridgeTurnFinishedFrame or AgentBridgeNeedsYouFrame or AgentBridgeSendDroppedFrame or AgentBridgeTerminalUpdateFrame
+                when !IsWorkOn(userId):
+                // Work is off: whatever a terminal still reports (sent before the agent stopped it) is dropped. A confirmed
+                // update whose final news is dropped here is forgotten when its notice window expires.
                 break;
             case AgentBridgeTabsFrame tabs:
                 connection.Tabs = tabs.Available ? tabs.Tabs : null;
@@ -288,6 +306,24 @@ public sealed class AgentHub(
             case AgentBridgeResultFrame result:
                 await HandleBridgeResultAsync(userId, connection, result, ct);
                 break;
+            case AgentBridgeTerminalUpdateFrame update:
+                await NotifyTerminalUpdateAsync(userId, new BridgeTerminalUpdated(connection.Machine, update.Instance, update.Status, update.Version), ct);
+                break;
+        }
+    }
+
+    public InFlightRun? GetInFlightRun(Guid userId)
+    {
+        if (!_users.TryGetValue(userId, out var agents))
+        {
+            return null;
+        }
+
+        lock (agents.Gate)
+        {
+            return agents is { InFlight: { } prompt, InFlightMachine: { } machine }
+                ? new InFlightRun(prompt.Id, machine, prompt.SessionId is not null && prompt.SessionTainted)
+                : null;
         }
     }
 
@@ -805,7 +841,8 @@ public sealed class AgentHub(
     /// earlier reply is still undelivered (then the heartbeat sends it after that one) or the heartbeat is already handing
     /// out this user's oldest one (it may be this very reply).
     /// </summary>
-    private async Task HandleReplyAsync(Guid userId, AgentReplyFrame reply, CancellationToken ct)
+    /// <param name="machine">The machine of the connection that sent the reply: its Claude session is the one recorded.</param>
+    private async Task HandleReplyAsync(Guid userId, string machine, AgentReplyFrame reply, CancellationToken ct)
     {
         // Under the queue lock, so two sockets answering the same prompt are recorded one after the other
         // and the handler's conditional transition lets only the first through.
@@ -813,7 +850,7 @@ public sealed class AgentHub(
         {
             await using var scope = scopes.CreateAsyncScope();
             var answered = await scope.ServiceProvider.GetRequiredService<IRecordAgentReplyHandler>()
-                .ExecuteAsync(ct, new RecordAgentReplyRequest(userId, reply.Id, reply.Text, reply.SessionId, reply.Tainted));
+                .ExecuteAsync(ct, new RecordAgentReplyRequest(userId, reply.Id, reply.Text, reply.SessionId, reply.Tainted, machine));
             if (answered is not null)
             {
                 ForgetInFlight(userId, reply.Id);
@@ -998,13 +1035,21 @@ public sealed class AgentHub(
         await DeliverAsync(userId, channelName, externalChatId, text, quiet: false, ct);
     }
 
-    private async Task HandleErrorAsync(Guid userId, AgentErrorFrame error, CancellationToken ct)
+    private async Task HandleErrorAsync(Guid userId, Connection connection, AgentErrorFrame error, CancellationToken ct)
     {
+        if (error.Message == SessionNotFoundErrorCode && await RequeueMissingSessionAsync(userId, connection, error.Id, ct))
+        {
+            return;
+        }
+
+        // Like a reply, an error is recorded against the machine of the connection that sent it.
+        var machine = connection.Machine;
+
         var recorded = await UnderQueueLockAsync(userId, async () =>
         {
             await using var scope = scopes.CreateAsyncScope();
             var failed = await scope.ServiceProvider.GetRequiredService<IRecordAgentErrorHandler>()
-                .ExecuteAsync(ct, new RecordAgentErrorRequest(userId, error.Id, error.Tainted));
+                .ExecuteAsync(ct, new RecordAgentErrorRequest(userId, error.Id, error.Tainted, machine));
             if (failed is not null)
             {
                 ForgetInFlight(userId, error.Id);
@@ -1097,6 +1142,44 @@ public sealed class AgentHub(
         }
     }
 
+    /// <summary>
+    /// Requeues the in-flight prompt whose resumed session the agent did not find, but only one the hub sent with a session and
+    /// marked for it, and only when the code comes from the connection carrying it: anything else is handled as an ordinary
+    /// failure, so an agent can never make a prompt loop nor make the hub forget another machine's session. The session
+    /// forgotten is the one of the machine the prompt went to, even if its connection was renamed since.
+    /// </summary>
+    private async Task<bool> RequeueMissingSessionAsync(Guid userId, Connection connection, Guid promptId, CancellationToken ct) =>
+        await UnderQueueLockAsync(userId, async () =>
+        {
+            if (!_users.TryGetValue(userId, out var agents))
+            {
+                return false;
+            }
+
+            string machine;
+            lock (agents.Gate)
+            {
+                if (agents.InFlight is not { RequeueOnMissingSession: true, SessionId: not null } inFlight || inFlight.Id != promptId
+                    || !ReferenceEquals(agents.Carrier, connection) || agents.InFlightMachine is not { } inFlightMachine)
+                {
+                    return false;
+                }
+
+                machine = inFlightMachine;
+            }
+
+            await using var scope = scopes.CreateAsyncScope();
+            if (!await scope.ServiceProvider.GetRequiredService<IRequeueMissingSessionHandler>()
+                    .ExecuteAsync(ct, new RequeueMissingSessionRequest(userId, promptId, machine)))
+            {
+                return false;
+            }
+
+            ForgetInFlight(userId, promptId);
+            logger.LogInformation("The session of prompt {PromptId} of user {UserId} was missing on its machine; the prompt goes out again.", promptId, userId);
+            return true;
+        }, ct);
+
     /// <summary>The prompt was answered, failed or timed out: its progress frames and Stop no longer apply.</summary>
     private void ForgetInFlight(Guid userId, Guid promptId)
     {
@@ -1125,7 +1208,7 @@ public sealed class AgentHub(
 
         if (command.Waiter is { } waiter)
         {
-            waiter.TrySetResult(new BridgeCommandResult(BridgeCommandOutcome.Sent, result.Ok, result.Error, result.Path, result.TabId, result.Exists, result.Text));
+            waiter.TrySetResult(new BridgeCommandResult(BridgeCommandOutcome.Sent, result.Ok, result.Error, result.Path, result.TabId, result.Exists, result.Text, result.Update, result.Target));
             return;
         }
 
@@ -1140,7 +1223,9 @@ public sealed class AgentHub(
     /// Sends the next prompt if none is in flight. Runs under the user's queue lock (shared with reply and
     /// error recording) so two triggers never claim twice. Whether the in-flight prompt lost its
     /// connection is decided here, under that lock: deciding it before would race a pump that claimed a
-    /// prompt and has not set its carrier yet, and that prompt would go out twice.
+    /// prompt and has not set its carrier yet, and that prompt would go out twice. The target machine is
+    /// picked before the claim, because the prompt carries that machine's own Claude session (and, for an
+    /// agent that takes context, the conversation's context); a resend to another machine claims again.
     /// </summary>
     private async Task PumpAsync(Guid userId, CancellationToken ct)
     {
@@ -1153,80 +1238,109 @@ public sealed class AgentHub(
                 return;
             }
 
-            bool reconnected;
-            lock (agents.Gate)
+            // A target that leaves between the pick and the send gives its claim back; the next pick is among those still live.
+            for (var attempt = 0; attempt < MaxPumpAttempts && await PumpOnceAsync(userId, agents, ct); attempt++)
             {
-                if (agents.Live.Count == 0)
-                {
-                    return;
-                }
-
-                // Whatever was in flight went out on a connection that is gone; the agent expects it again.
-                reconnected = agents.Carrier is null || !agents.Live.Contains(agents.Carrier);
-                if (reconnected)
-                {
-                    agents.Carrier = null;
-                }
             }
-
-            GetNextPendingPromptResponse next;
-            string? selectedMachine;
-            await using (var scope = scopes.CreateAsyncScope())
-            {
-                selectedMachine = (await scope.ServiceProvider.GetRequiredService<IGetSelectionHandler>()
-                    .ExecuteAsync(ct, new GetSelectionRequest(userId))).Machine;
-                next = await scope.ServiceProvider.GetRequiredService<IGetNextPendingPromptHandler>()
-                    .ExecuteAsync(ct, new GetNextPendingPromptRequest(userId, reconnected));
-            }
-
-            foreach (var failed in next.TimedOut)
-            {
-                ForgetInFlight(userId, failed.Id);
-                logger.LogWarning("Prompt {PromptId} of user {UserId} timed out in flight.", failed.Id, userId);
-                // A notice: off the queue lock and the heartbeat, so a slow chat app holds up nobody.
-                RunInBackground(async () =>
-                {
-                    await StopWorkingAsync(failed.Channel, failed.ExternalChatId, failed.Id, Stopping);
-                    await NoticeAsync(userId, failed.Channel, failed.ExternalChatId, TimedOutText, Stopping);
-                    await ReactFailedAsync(failed.Channel, failed.ExternalChatId, failed.ChannelMessageId, Stopping);
-                });
-            }
-
-            if (next.Prompt is not { } prompt)
-            {
-                return;
-            }
-
-            // The target is picked among the live connections and made the carrier in one step, so it is
-            // live at that moment; if it leaves right after, its removal clears the carrier and triggers a
-            // pump that sends the prompt again.
-            Connection? target;
-            bool canStop;
-            lock (agents.Gate)
-            {
-                target = agents.Live.FirstOrDefault(c => c.Machine == selectedMachine) ?? agents.Live.FirstOrDefault();
-                agents.Carrier = target;
-                agents.InFlight = target is null ? null : prompt;
-                canStop = target?.CanCancel ?? false;
-            }
-
-            if (target is null)
-            {
-                // Every agent left meanwhile: the claim goes back to the queue for the next connection.
-                await using var scope = scopes.CreateAsyncScope();
-                await scope.ServiceProvider.GetRequiredService<IReleasePromptHandler>()
-                    .ExecuteAsync(ct, new ReleasePromptRequest(userId, prompt.Id));
-                return;
-            }
-
-            // A failed send leaves the prompt in flight; the next connection sends it again.
-            await SendQuietlyAsync(userId, target.Socket, AgentProtocol.Prompt(prompt.Id, prompt.ConversationId, prompt.Text, prompt.SessionId, prompt.SessionTainted), ct);
-            await ShowWorkingAsync(userId, prompt, canStop, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            // One user's failing queue (database, a bug) must never stop the heartbeat, a connect or another user's pump; the
+            // next trigger tries again. Only the type is logged: no message or prompt text.
+            logger.LogError("The queue of user {UserId} could not be pumped ({Error}).", userId, ex.GetType().Name);
         }
         finally
         {
             gate.Release();
         }
+    }
+
+    /// <summary>How many times one pump picks a target again after the picked one left before the send.</summary>
+    private const int MaxPumpAttempts = 3;
+
+    /// <summary>One pick, claim and send; true when the picked target left before the send and the claim was given back.</summary>
+    private async Task<bool> PumpOnceAsync(Guid userId, UserAgents agents, CancellationToken ct)
+    {
+        string? selectedMachine;
+        await using (var scope = scopes.CreateAsyncScope())
+        {
+            selectedMachine = (await scope.ServiceProvider.GetRequiredService<IGetSelectionHandler>()
+                .ExecuteAsync(ct, new GetSelectionRequest(userId))).Machine;
+        }
+
+        bool reconnected;
+        Connection target;
+        lock (agents.Gate)
+        {
+            if (agents.Live.Count == 0)
+            {
+                return false;
+            }
+
+            // Whatever was in flight went out on a connection that is gone; the agent expects it again.
+            reconnected = agents.Carrier is null || !agents.Live.Contains(agents.Carrier);
+            if (reconnected)
+            {
+                agents.Carrier = null;
+            }
+
+            target = agents.Live.FirstOrDefault(c => c.Machine == selectedMachine) ?? agents.Live[0];
+        }
+
+        GetNextPendingPromptResponse next;
+        await using (var scope = scopes.CreateAsyncScope())
+        {
+            next = await scope.ServiceProvider.GetRequiredService<IGetNextPendingPromptHandler>()
+                .ExecuteAsync(ct, new GetNextPendingPromptRequest(userId, reconnected, target.Machine, target.WantsContext));
+        }
+
+        foreach (var failed in next.TimedOut)
+        {
+            ForgetInFlight(userId, failed.Id);
+            logger.LogWarning("Prompt {PromptId} of user {UserId} timed out in flight.", failed.Id, userId);
+            // A notice: off the queue lock and the heartbeat, so a slow chat app holds up nobody.
+            RunInBackground(async () =>
+            {
+                await StopWorkingAsync(failed.Channel, failed.ExternalChatId, failed.Id, Stopping);
+                await NoticeAsync(userId, failed.Channel, failed.ExternalChatId, TimedOutText, Stopping);
+                await ReactFailedAsync(failed.Channel, failed.ExternalChatId, failed.ChannelMessageId, Stopping);
+            });
+        }
+
+        if (next.Prompt is not { } prompt)
+        {
+            return false;
+        }
+
+        // The target is made the carrier only while it is still live; if it leaves right after, its removal clears
+        // the carrier and triggers a pump that claims the prompt again for another machine.
+        bool stillLive;
+        bool canStop;
+        lock (agents.Gate)
+        {
+            stillLive = agents.Live.Contains(target);
+            agents.Carrier = stillLive ? target : null;
+            agents.InFlight = stillLive ? prompt : null;
+            agents.InFlightMachine = stillLive ? target.Machine : null;
+            canStop = stillLive && target.CanCancel;
+        }
+
+        if (!stillLive)
+        {
+            // The target left meanwhile: the claim goes back to the queue and is claimed again for a machine that is still
+            // live, with that machine's session.
+            await using var scope = scopes.CreateAsyncScope();
+            await scope.ServiceProvider.GetRequiredService<IReleasePromptHandler>()
+                .ExecuteAsync(ct, new ReleasePromptRequest(userId, prompt.Id));
+            return true;
+        }
+
+        // A failed send leaves the prompt in flight; the next connection sends it again. Context fields exist only for an
+        // agent that announced the capability (the handler builds none otherwise), so older agents get the frame as before.
+        await SendQuietlyAsync(userId, target.Socket, AgentProtocol.Prompt(prompt.Id, prompt.ConversationId, prompt.Text, prompt.SessionId,
+            prompt.SessionTainted, prompt.Context, prompt.CatchUp, prompt.SummaryDue, prompt.RequeueOnMissingSession), ct);
+        await ShowWorkingAsync(userId, prompt, canStop, ct);
+        return false;
     }
 
     private bool IsWorkOn(Guid userId)
@@ -1273,6 +1387,26 @@ public sealed class AgentHub(
         lock (agents.Gate)
         {
             return [.. agents.Live];
+        }
+    }
+
+    /// <summary>
+    /// Hands news of a terminal update to <see cref="ITerminalUpdateNotices"/>, which shows it only for an update the user confirmed
+    /// on that machine and terminal. Resolved per event, since its implementation depends on this relay.
+    /// </summary>
+    private async Task NotifyTerminalUpdateAsync(Guid userId, BridgeTerminalUpdated update, CancellationToken ct)
+    {
+        try
+        {
+            await using var scope = scopes.CreateAsyncScope();
+            if (scope.ServiceProvider.GetService<ITerminalUpdateNotices>() is { } notices)
+            {
+                await notices.TerminalUpdatedAsync(userId, update, ct);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Telling user {UserId} about a terminal update failed.", userId);
         }
     }
 
@@ -1510,6 +1644,12 @@ public sealed class AgentHub(
         public IReadOnlyList<string> Capabilities { get; set; } = [];
 
         public bool CanCancel => Capabilities.Contains(AgentProtocol.CancelCapability);
+
+        /// <summary>The agent takes the conversation's context with its prompts (agent 0.7.0).</summary>
+        public bool WantsContext => Capabilities.Contains(AgentProtocol.ContextCapability);
+
+        /// <summary>The agent can say which terminal an update goes to and ask it to update (agent 0.7.0).</summary>
+        public bool CanUpdateTerminal => Capabilities.Contains(AgentProtocol.TerminalUpdateCapability);
     }
 
     private sealed class UserAgents
@@ -1530,6 +1670,9 @@ public sealed class AgentHub(
         /// the queue lock. Only progress and Stop for this prompt are accepted.
         /// </summary>
         public PendingPrompt? InFlight { get; set; }
+
+        /// <summary>The machine <see cref="InFlight"/> went out to, as named when it was sent.</summary>
+        public string? InFlightMachine { get; set; }
 
         /// <summary>The prompt the user was last told is waiting for a reconnect, so a flapping agent never repeats the notice.</summary>
         public Guid? DisconnectNoticeFor { get; set; }

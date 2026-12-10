@@ -70,7 +70,16 @@ public interface IAgentRelay
     /// changes here: the agent's <c>msnAgentClaudeCancelled</c> error ends the prompt, else the in-flight timeout does.
     /// </summary>
     Task<bool> CancelPromptAsync(Guid userId, Guid promptId, CancellationToken ct);
+
+    /// <summary>
+    /// The run of the user's in-flight prompt as it was sent: which machine carries it and whether it resumed a session that
+    /// already had email content. Null when nothing is in flight or the relay does not know (e.g. after a server restart).
+    /// </summary>
+    InFlightRun? GetInFlightRun(Guid userId) => null;
 }
+
+/// <param name="StartedTainted">The prompt resumed a session that had email content (the agent restricts such a run).</param>
+public sealed record InFlightRun(Guid PromptId, string Machine, bool StartedTainted);
 
 /// <param name="LastSeenAt">Last frame or connection change of any of the user's agents; null when none connected since the server started.</param>
 public sealed record AgentPresence(bool Online, DateTimeOffset? LastSeenAt, string? AgentVersion);

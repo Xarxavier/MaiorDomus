@@ -9,8 +9,8 @@ namespace Maiordomus.Agent.Infrastructure.Guard;
 /// </summary>
 internal static class ReplyDefanger
 {
-    public const string Warning =
-        "\u26A0\uFE0F This answer includes email content. Links and addresses in it are disabled on purpose; do not open links or attachments from senders you do not trust.";
+    /// <summary>Shared with the server, which recognizes replies stored with it (<see cref="TaintedReplyWarning"/>).</summary>
+    public const string Warning = TaintedReplyWarning.Text;
 
     public static string Prepare(string reply) => Warning + "\n\n" + Defang(reply);
 

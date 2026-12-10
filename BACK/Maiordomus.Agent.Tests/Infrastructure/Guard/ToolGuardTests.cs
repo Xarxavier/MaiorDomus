@@ -57,6 +57,7 @@ public sealed class ToolGuardTests : IDisposable
     [InlineData("mcp__maiordomus__message_react")]
     [InlineData("mcp__maiordomus__terminal_send")]
     [InlineData("mcp__maiordomus__terminal_open_tab")]
+    [InlineData("mcp__maiordomus__terminal_update")]
     [InlineData("mcp__maiordomus__repo_clone")]
     [InlineData("mcp__hooks__deploy")]
     [InlineData("Bash")]

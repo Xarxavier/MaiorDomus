@@ -44,7 +44,11 @@ public static partial class BridgeRules
     {
         "unknown_tab", "remote_disabled", "no_claude", "busy", "invalid", "internal", "bridge_unavailable", "timeout",
         "not_found", "repo_exists", "clone_failed",
+        "update_check_failed", "install_unavailable", "update_unsupported", "target_changed",
     };
+
+    /// <summary>A terminal version as shown in chat: <c>1.12.0</c>, optionally with a short pre-release suffix.</summary>
+    public const int MaxVersionLength = 40;
 
     private static readonly SearchValues<char> RepoSegmentChars =
         SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-");
@@ -65,6 +69,31 @@ public static partial class BridgeRules
     /// </summary>
     public static bool IsValidProject(string? project) =>
         project is { Length: > 0 and <= MaxProjectLength } && ProjectPattern().IsMatch(project);
+
+    /// <summary>
+    /// A version a terminal reported, safe to show: 2-4 dot-separated numbers of at most 6 digits, optionally followed by
+    /// <c>-</c> and up to 20 ASCII letters, digits, dots or dashes, at most <see cref="MaxVersionLength"/> characters.
+    /// </summary>
+    public static bool IsValidVersion(string? version) =>
+        version is { Length: > 0 and <= MaxVersionLength } && VersionPattern().IsMatch(version);
+
+    /// <summary>A terminal app name as shown in the update confirmation.</summary>
+    public const int MaxAppLength = 40;
+
+    /// <summary>Shown instead of a terminal app name that is not <see cref="IsValidApp"/>.</summary>
+    public const string DefaultApp = "terminal";
+
+    /// <summary>A terminal instance: its process id in decimal (1-10 digits, not zero).</summary>
+    public static bool IsValidInstance(string? instance) =>
+        instance is { Length: > 0 and <= 10 } && instance.All(char.IsAsciiDigit)
+        && int.TryParse(instance, NumberStyles.None, CultureInfo.InvariantCulture, out var pid) && pid > 0;
+
+    /// <summary>A terminal app name: 1-40 ASCII letters, digits, spaces, <c>.</c>, <c>_</c> or <c>-</c>, starting with a letter or digit.</summary>
+    public static bool IsValidApp(string? app) =>
+        app is { Length: > 0 and <= MaxAppLength } && app == app.Trim() && AppPattern().IsMatch(app);
+
+    /// <summary><paramref name="version"/> when <see cref="IsValidVersion"/>, else null.</summary>
+    public static string? VersionOrNull(string? version) => IsValidVersion(version) ? version : null;
 
     public static bool IsValidTabId(string? tabId) =>
         tabId is { Length: > 0 and <= MaxTabIdLength } && !tabId.AsSpan().ContainsAnyExcept(TabIdChars);
@@ -180,6 +209,8 @@ public static partial class BridgeRules
         BridgeCommandKind.OpenTab => IsValidPath(command.Cwd) && IsValidOpenTabTitle(command.Title)
             && (command.Text is null || IsValidText(command.Text)),
         BridgeCommandKind.ResolveClone or BridgeCommandKind.Clone => IsValidCloneUrl(command.Url),
+        BridgeCommandKind.InstallUpdate => command.TabId.Length == 0 && IsValidInstance(command.Instance),
+        BridgeCommandKind.UpdateTarget => command.TabId.Length == 0,
         _ => false,
     };
 
@@ -289,4 +320,10 @@ public static partial class BridgeRules
 
     [GeneratedRegex(@"\A[a-z0-9.-]+(/[a-z0-9._~-]+)+\z", RegexOptions.CultureInvariant)]
     private static partial Regex ProjectPattern();
+
+    [GeneratedRegex(@"\A[0-9]{1,6}(\.[0-9]{1,6}){1,3}(-[0-9A-Za-z][0-9A-Za-z.-]{0,19})?\z", RegexOptions.CultureInvariant)]
+    private static partial Regex VersionPattern();
+
+    [GeneratedRegex(@"\A[A-Za-z0-9][A-Za-z0-9 ._-]*\z", RegexOptions.CultureInvariant)]
+    private static partial Regex AppPattern();
 }

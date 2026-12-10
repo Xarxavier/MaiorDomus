@@ -43,12 +43,14 @@ public static class AgentWebSocketEndpoint
 
                 // The name only tells this user's machines apart; an invalid one counts as "default".
                 var machine = context.Request.Headers[AgentHub.MachineHeader].ToString();
+                // Only names the server knows; hello confirms them. Lets the prompt sent on connect use them already.
+                var capabilities = AgentProtocol.ParseCapabilitiesHeader(context.Request.Headers[AgentProtocol.CapabilitiesHeader].ToString());
                 try
                 {
                     // Inside the try: a connect cancelled after registering must still be disconnected,
                     // or a ghost live connection could carry a prompt until the in-flight timeout.
                     // Put to sleep since the read above: the hub sends "sleep" and closes the socket at once.
-                    if (!await hub.ConnectAsync(userId, tokenId, string.IsNullOrEmpty(machine) ? null : machine, socket, switches, stop.Token))
+                    if (!await hub.ConnectAsync(userId, tokenId, string.IsNullOrEmpty(machine) ? null : machine, capabilities, socket, switches, stop.Token))
                     {
                         return TypedResults.Empty;
                     }

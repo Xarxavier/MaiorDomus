@@ -6,8 +6,8 @@ namespace Maiordomus.Agent.Infrastructure.Claude;
 /// <param name="SessionId">The run's session id: the resumed one, or the id assigned to the new session.</param>
 /// <param name="SettingsPath">The run's settings file with the guard hook (<see cref="GuardSettings"/>); mandatory.</param>
 /// <param name="StartsTainted">The resumed session already had email: only the read-only tools are allowed.</param>
+/// <remarks>No prompt: the chat text goes to Claude's standard input, never on its command line.</remarks>
 internal sealed record ClaudeRunArguments(
-    string Prompt,
     string? ResumeSessionId,
     string SessionId,
     string McpConfigPath,
@@ -87,10 +87,9 @@ internal static class ClaudeArgumentBuilder
             args.AddRange(["--model", run.Model]);
         }
 
-        // --mcp-config and --allowedTools are variadic, and chat text is untrusted: "--" ends option
-        // parsing so the prompt is always one positional argument, even if it starts with "-".
-        args.Add("--");
-        args.Add(run.Prompt);
+        // No positional prompt: claude -p reads it from standard input (verified with Claude Code 2.1 for new and resumed
+        // sessions, UTF-8 and text starting with "-"). The command line of a process is readable by other local users and
+        // limited to 32 767 characters on Windows; stdin is neither, and untrusted text can never be parsed as an option.
         return args;
     }
 }

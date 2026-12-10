@@ -6,7 +6,8 @@ using Maiordomus.Agent.Infrastructure.Guard;
 namespace Maiordomus.Agent.Infrastructure.Claude;
 
 /// <summary>
-/// Starts the Claude CLI: program, arguments, working directory, extra environment, and the filter every stdout line goes
+/// Starts the Claude CLI: program, arguments, working directory, extra environment, the prompt to write to its standard
+/// input (then closed), and the filter every stdout line goes
 /// through as it arrives (only the lines it accepts are captured, see <see cref="ProcessRunner.RunAsync"/>). A seam so tests
 /// can play Claude.
 /// </summary>
@@ -15,6 +16,7 @@ internal delegate Task<ProcessResult> ClaudeProcess(
     IReadOnlyList<string> arguments,
     string? workingDirectory,
     IReadOnlyDictionary<string, string> environment,
+    string standardInput,
     Func<string, bool> stdoutLines,
     CancellationToken ct);
 
@@ -46,14 +48,16 @@ internal sealed class ClaudeCliRunner(
 
     private readonly TaintedSessions _tainted = taintedSessions ?? new TaintedSessions(Path.Combine(configDirectory, TaintedSessions.FileName));
 
-    private readonly ClaudeProcess _process = process ?? ((path, args, cwd, environment, stdoutLines, ct) =>
-        ProcessRunner.RunAsync(path, args, cwd, timeout: null, ct, maxStdoutChars: MaxOutputChars, environment: environment, stdoutLines: stdoutLines));
+    private readonly ClaudeProcess _process = process ?? ((path, args, cwd, environment, standardInput, stdoutLines, ct) =>
+        ProcessRunner.RunAsync(path, args, cwd, timeout: null, ct, maxStdoutChars: MaxOutputChars, environment: environment,
+            standardInput: standardInput, stdoutLines: stdoutLines));
 
     private readonly Func<CancellationToken, Task<bool>> _selfTest = guardSelfTest ?? (ct => GuardSettings.SelfTestAsync(hooksCommand, ct));
 
     public async Task<ClaudeRunResult> RunAsync(ClaudeRunRequest request, CancellationToken ct)
     {
-        // Chat text is a process argument, so a cmd.exe shim would let a message inject shell commands.
+        // Chat text goes to stdin, but a cmd.exe shim would still parse the command line (paths, ids, flags) as a shell does:
+        // a batch file is never started.
         if (ShellScriptProblem(config.ClaudePath, resolver ?? CommandResolver.Current()) is { } problem)
         {
             return ClaudeRunResult.Failure(problem);
@@ -123,11 +127,12 @@ internal sealed class ClaudeCliRunner(
             PrivateFile.Write(mcpConfigPath, json);
 
             var args = ClaudeArgumentBuilder.Build(new ClaudeRunArguments(
-                request.Prompt, request.ResumeSessionId, sessionId, mcpConfigPath, settingsPath, config.Model, startsTainted));
+                request.ResumeSessionId, sessionId, mcpConfigPath, settingsPath, config.Model, startsTainted));
             // The guard's paths reach the hook through Claude's environment, never through its command line.
             // Tool uses are reported while Claude runs; only the result lines are kept for the reply.
             var lines = new ClaudeStreamLines(tool => request.Observer?.ReportToolUse(tool));
-            var output = await _process(config.ClaudePath, args, config.WorkingDirectory, guard.Environment, lines.Accept, ct);
+            // The chat text (and any context in front of it) goes on stdin, never on the command line.
+            var output = await _process(config.ClaudePath, args, config.WorkingDirectory, guard.Environment, request.Prompt, lines.Accept, ct);
             if (output.OutputLimitExceeded)
             {
                 return ClaudeRunResult.OutputTooLarge($"Claude printed more than {MaxOutputChars} characters; the run was killed.");

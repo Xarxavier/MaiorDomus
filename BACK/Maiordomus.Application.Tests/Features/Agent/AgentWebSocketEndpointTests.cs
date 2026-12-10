@@ -87,7 +87,7 @@ public class AgentWebSocketEndpointTests
         Assert.Equal([("100", "hello human")], channel.Sent);
         await using var check = factory.Db();
         Assert.Equal(ConversationMessageStatus.Answered, check.Set<ConversationMessage>().Single(m => m.Id == queued.MessageId).Status);
-        Assert.Equal("session-1", check.Set<Conversation>().Single().ClaudeSessionId);
+        Assert.Equal("session-1", check.Set<ConversationSession>().Single().ClaudeSessionId);
         Assert.Single(check.Set<ConversationMessage>(), m => m.Direction == ConversationMessageDirection.Outbound && m.Text == "hello human");
     }
 

@@ -26,6 +26,9 @@ public sealed class ConversationMessageConfiguration : IEntityTypeConfiguration<
         builder.Property(m => m.CreatedAt).HasColumnName("created_at");
         builder.Property(m => m.DeliveredAt).HasColumnName("delivered_at");
         builder.Property(m => m.AnsweredAt).HasColumnName("answered_at");
+        builder.Property(m => m.Tainted).HasColumnName("tainted");
+        // No foreign key: a plain reference to the prompt, used to tell pre-reset replies apart.
+        builder.Property(m => m.ReplyToId).HasColumnName("reply_to_id");
         builder.HasIndex(m => new { m.ConversationId, m.ChannelMessageId }).IsUnique();
         builder.HasOne<User>().WithMany().HasForeignKey(m => m.UserId).OnDelete(DeleteBehavior.Cascade);
         builder.HasOne<Conversation>().WithMany().HasForeignKey(m => m.ConversationId).OnDelete(DeleteBehavior.Cascade);

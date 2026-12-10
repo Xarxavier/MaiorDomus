@@ -34,15 +34,23 @@ internal sealed class WebSocketAgentConnection : IAgentDuplexConnection
     /// <summary>Upgrade header with the machine name, so the server knows which connection this one replaces before any frame.</summary>
     public const string MachineHeader = "X-Maiordomus-Machine";
 
+    /// <summary>
+    /// Upgrade header with this agent's capabilities, comma-separated (the same as <c>hello</c>), so the server already uses
+    /// them for the prompt it sends on connect, before the hello arrives.
+    /// </summary>
+    public const string CapabilitiesHeader = "X-Maiordomus-Capabilities";
+
     /// <summary>Response header of an upgrade refused while asleep, with the value <see cref="AsleepState"/>.</summary>
     public const string StateHeader = "X-Maiordomus-Agent-State";
     public const string AsleepState = "asleep";
 
-    public static async Task<WebSocketAgentConnection> ConnectAsync(Uri uri, string token, string machine, Action<string>? log, CancellationToken ct)
+    public static async Task<WebSocketAgentConnection> ConnectAsync(
+        Uri uri, string token, string machine, IReadOnlyList<string> capabilities, Action<string>? log, CancellationToken ct)
     {
         var socket = new ClientWebSocket();
         socket.Options.SetRequestHeader("Authorization", $"Bearer {token}");
         socket.Options.SetRequestHeader(MachineHeader, machine);
+        socket.Options.SetRequestHeader(CapabilitiesHeader, string.Join(',', capabilities));
         socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(30);
         socket.Options.CollectHttpResponseDetails = true;
         try

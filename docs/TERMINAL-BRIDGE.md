@@ -27,7 +27,7 @@ Each running terminal window that implements the bridge:
 ## Framing and authentication
 
 - One JSON object per line (UTF-8, `\n`). Maximum line length 1 MiB; longer lines close the connection.
-- The first line from the client must be `{"type":"hello","token":"<token>","client":"maiordomus-agent","protocol":1}`. A wrong token closes the connection without a reply. The server answers `{"type":"hello","app":"<name>","version":"<x.y.z>","protocol":1,"machine":"<host name>","features":["delivery_id"]}`. `features` is optional and lists the optional behaviors the terminal implements; today only `delivery_id` (see "Delivery ids"). Both sides ignore fields, features and event types they do not know.
+- The first line from the client must be `{"type":"hello","token":"<token>","client":"maiordomus-agent","protocol":1}`. A wrong token closes the connection without a reply. The server answers `{"type":"hello","app":"<name>","version":"<x.y.z>","protocol":1,"machine":"<host name>","features":["delivery_id","send_dropped","install_update"]}`. `features` is optional and lists the optional behaviors the terminal implements: `delivery_id` (see "Delivery ids"), `send_dropped` (it sends the `send_dropped` event) and `install_update` (see "Self-update"). `version` is the terminal's own version (e.g. `1.12.0`). Both sides ignore fields, features and event types they do not know.
 - Terminals must process bridge requests and send events whether or not the window is focused, visible, minimized or repainting: the user is usually away from the computer when Maiordomus drives it.
 - After hello, requests carry an `id` (integer) and get exactly one response with the same `id`: `{"id":7,"ok":true,"result":{...}}` or `{"id":7,"ok":false,"error":"<code>"}`. Events have no `id` and may arrive at any time.
 
@@ -59,9 +59,10 @@ Each running terminal window that implements the bridge:
 | `answer` | `tabId`, `choice`: `"1"`–`"9"` or `"escape"` | `{}` — answers the visible permission/selection prompt |
 | `focus` | `tabId` | `{}` — brings the tab to front (optional; may be a no-op) |
 | `last_reply` | `tabId` | `{ "text": "<last assistant text of the current Claude session, ≤ 16 000 chars>", "at": "<timestamp>" }` |
+| `install_update` | — (only to terminals listing `install_update` in `features`) | `{ "status": "installing" \| "up_to_date" \| "in_progress", ... }` — see "Self-update" |
 | `open_tab` | `cwd` (absolute path of an existing directory), `title` (optional, ≤ 64 chars), `claude` (bool: start Claude Code in the tab), `prompt` (optional, same rules as `send_text` text; only with `claude:true`) | `{ "tabId": "<new tab id>" }` — opens and focuses a new tab in `cwd`; with `claude:true` starts Claude Code there and, only once Claude is confirmed `idle` (never while a dialog such as the workspace-trust question is shown), types `prompt` followed by Enter (the prompt may be a slash command such as `/init` followed by context on the next lines) |
 
-Error codes: `unknown_tab`, `remote_disabled`, `no_claude`, `busy` (a permission or selection prompt is open, or the terminal refuses text while Claude is `working`; terminals should accept `send_text` while `working`, since Claude Code queues typed text for its next turn, and re-check that no prompt opened before pressing the delayed Enter), `invalid`, `not_found` (`open_tab` directory does not exist), `internal`.
+Error codes: `update_check_failed` and `install_unavailable` (`install_update` only, see "Self-update"), `unknown_tab`, `remote_disabled`, `no_claude`, `busy` (a permission or selection prompt is open, or the terminal refuses text while Claude is `working`; terminals should accept `send_text` while `working`, since Claude Code queues typed text for its next turn, and re-check that no prompt opened before pressing the delayed Enter), `invalid`, `not_found` (`open_tab` directory does not exist), `internal`.
 
 ### Delivery ids
 
@@ -74,6 +75,38 @@ Additive to protocol 1, for terminals whose hello lists `delivery_id` in `featur
 A terminal without the feature may simply ignore the field: the server then never retries a timed-out send on its own (the text may have been typed) and asks the user instead.
 
 `open_tab` is refused with `remote_disabled` when remote control is off for the whole window. The new tab follows the terminal's default `remote` setting.
+
+### Self-update
+
+Additive to protocol 1, for terminals whose hello lists `install_update` in `features` (the agent never sends the request to others; the user is told the installed terminal is too old to be updated remotely and must update it once by hand). The request has no parameters:
+
+```json
+{ "id": 42, "type": "install_update" }
+```
+
+The terminal checks for a newer version (a live network check: the agent waits up to 30 seconds) and answers one of:
+
+| Response | Meaning |
+|---|---|
+| `{"id":42,"ok":true,"result":{"status":"installing","from":"1.11.1","to":"1.12.0","restart":"auto"}}` | The install really started. `restart: "auto"`: the terminal swaps its executable and restarts by itself, resuming its tabs and sessions (it may still fall back to asking the user locally if something starts running meanwhile). `restart: "confirm"`: it installed but waits for the user to confirm the restart on that machine, because processes, unsent input or a Claude turn are running. |
+| `{"id":42,"ok":true,"result":{"status":"up_to_date","version":"1.11.1"}}` | Nothing newer (also when the offered version is not strictly newer). |
+| `{"id":42,"ok":true,"result":{"status":"in_progress","to":"1.12.0"}}` | An update is already running (also one started from the terminal's own UI, or one waiting for its restart). |
+| `{"id":42,"ok":false,"error":"update_check_failed"}` | The update check failed; the terminal window shows why. |
+| `{"id":42,"ok":false,"error":"install_unavailable"}` | The local install could not start; the terminal window shows why. |
+| `{"id":42,"ok":false,"error":"internal"}` | The terminal did not decide in time; nothing started, it is safe to ask again later. |
+
+Terminals may cache a result (failures included) for about a minute; clients do not retry on their own. Clients treat every field as untrusted: versions are shown only when they match `^[0-9]{1,6}(\.[0-9]{1,6}){1,3}(-[0-9A-Za-z][0-9A-Za-z.-]{0,19})?$` (at most 40 characters), an unknown `status` is an error, and any `restart` other than `"auto"` (missing included) is handled as `"confirm"`.
+
+After `installing` (and after a request that got no answer in time, or whose connection dropped before the answer: the terminal may be updating), the client follows that terminal instance (its process, i.e. its discovery file), one per instance, so updates of several terminals never replace each other:
+
+- the connection dropping is the expected restart, not an error; the restarted terminal is found through its new discovery file as usual;
+- the first terminal of the same `app` that says hello on the announced `to` version is reported once as updated ("updated to 1.12.0"); when no valid `to` was announced, a version other than the one before counts; when neither version is known, an update is never announced;
+- one that comes back on its old version after the drop is reported once as "restarted but still on 1.11.1; the update may have failed", which ends it;
+- with `restart: "auto"`, a connection that has not dropped within 5 minutes is reported once, gently: "it may be waiting for your confirmation on the PC, or the install failed; the terminal window shows which" (the terminal may fall back to asking locally). `"confirm"` and unanswered requests get no such warning;
+- a dropped terminal that has not come back within 5 minutes is reported once: "it may still be installing, or the install failed";
+- a followed update is dropped silently after 30 minutes (`auto`) or 24 hours (`confirm`, unanswered).
+
+These notices are best effort: they live in the agent's memory, so an agent restart (or turning Work off) forgets the updates it was following, and the server shows them only for an update the user confirmed on that machine and terminal, until its final notice or 25 hours.
 
 ## Events (terminal → client)
 
@@ -90,7 +123,9 @@ Clients ignore events whose `type` they do not know.
 
 - The agent rescans `<bridges dir>` on every change it sees and every 5 seconds, so a terminal that starts, restarts on a new port or exits is picked up without restarting the agent.
 - After hello it sends `list`, then relies on `tabs` events. It forwards `tabId`, `title`, `cwd`, `focused`, `remote`, `claude.state` and `claude.reason` to the server (the `cwd` lets the owner's Claude pick a tab by project; it is never shown on the chat dashboard); `sessionId` stays on the machine. It also forwards `project`, the normalized git remote of the repository containing the tab's `cwd` (`host/path`, lowercase, e.g. `github.com/owner/repo`; credentials and port never forwarded; path escapes such as `%20` decoded and any character outside `[a-z0-9._~-]` turned into `-`; the Azure DevOps ssh and `visualstudio.com` forms rewritten to `dev.azure.com/<org>/<project>/_git/<repo>`), which it reads from that repository's git config itself (`.git` folders and `gitdir:` files of worktrees and submodules, remote `origin` else the first remote), so the same repository open on several machines is the same project; it is omitted when the tab has no `cwd`, is not in a repository, or the remote is local or unrecognized. Terminals need not do anything for it.
-- A request without a response within 10 seconds is reported to the server as `timeout`.
+- A request without a response within 10 seconds (30 seconds for `install_update`) is reported to the server as `timeout`.
+- The machine's Maiordomus agent must be 0.7.0 or later (it announces the `terminal_update` capability to the server); with an older agent the server refuses at once, before sending anything, and tells the user to run `maiordomus-agent update`.
+- Before asking the user, the server learns from the agent which terminal an update would go to (`bridge_update_target`: the window with the focused tab, else the most recently started one; its app, version and process id), and the confirmation names it. A terminal without `install_update` is refused there, before any confirmation. `install_update` then goes only to that same instance: if it is gone (another window, a restart) nothing is sent and the user is asked again. Turning Work off forgets the updates being followed (no later notice).
 - `last_reply` is asked when the user switches to a tab from chat, to show where its conversation stands; a terminal that does not implement it answers an error (or nothing) and the chat simply shows nothing more.
 - When the user turns Work off (or puts the assistant to sleep) the agent closes every bridge connection and stops scanning the bridges directory until Work is turned back on; terminals need not do anything (they keep their discovery file and accept the agent again later).
 - `turn_finished` already reaches the user's chat; a terminal should not also call `maiordomus-agent notify` for the same turn.
@@ -101,4 +136,4 @@ Clients ignore events whose `type` they do not know.
 
 - Loopback only, per-process random token, discovery file readable only by the user: other OS users and remote hosts cannot connect.
 - The terminal never executes anything except typing text into a tab whose `remote` flag is on; it is the user's own interactive Claude session with the permissions the user gave it.
-- The agent forwards only text, `/clear`, prompt answers, focus and new-tab requests, and reads tab lists and last replies; it never asks the terminal to run shell commands.
+- The agent forwards only text, `/clear`, prompt answers, focus, new-tab and self-update requests, and reads tab lists and last replies; it never asks the terminal to run shell commands. A self-update installs the terminal's own published version, never a file or URL the client names.

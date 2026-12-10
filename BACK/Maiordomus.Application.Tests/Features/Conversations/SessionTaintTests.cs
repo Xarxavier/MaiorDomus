@@ -8,12 +8,14 @@ using Maiordomus.Application.Features.Conversations.RecordAgentReply;
 using Maiordomus.Application.Features.Conversations.ResetConversation;
 using Maiordomus.Application.Tests.Support;
 using Maiordomus.Host.Agents;
+using Maiordomus.Shared;
 
 namespace Maiordomus.Application.Tests.Features.Conversations;
 
 /// <summary>
-/// The server's copy of the agent's mail taint: kept per conversation with the Claude session, sent back with every prompt
-/// that resumes it, never cleared by a clean reply, and cleared only with the session (<c>/new</c>).
+/// The server's copy of the agent's mail taint: kept with each machine's Claude session, sent back with every prompt that
+/// resumes it, never cleared by a clean reply, and cleared only with the session (<c>/new</c>). Every reply records whether a
+/// tainted run wrote it.
 /// </summary>
 public class SessionTaintTests
 {
@@ -37,10 +39,13 @@ public class SessionTaintTests
         return next.Prompt!;
     }
 
-    private Task ReplyAsync(PendingPrompt prompt, string session, bool tainted) =>
-        new RecordAgentReplyHandler(_db.New(), _clock).ExecuteAsync(Ct, new RecordAgentReplyRequest(Ana, prompt.Id, "answer", session, tainted));
+    private Task ReplyAsync(PendingPrompt prompt, string session, bool tainted, string text = "answer") =>
+        new RecordAgentReplyHandler(_db.New(), _clock).ExecuteAsync(Ct, new RecordAgentReplyRequest(Ana, prompt.Id, text, session, tainted));
 
-    private async Task<Conversation> ConversationAsync() => Assert.Single(await _db.AllAsync<Conversation>());
+    private async Task<ConversationSession> SessionAsync() => Assert.Single(await _db.AllAsync<ConversationSession>());
+
+    private async Task<ConversationMessage> LastReplyAsync() =>
+        (await _db.AllAsync<ConversationMessage>()).Where(m => m.Direction == ConversationMessageDirection.Outbound).MaxBy(m => m.CreatedAt)!;
 
     [Fact]
     public async Task A_tainted_reply_marks_the_session_and_the_next_prompt_carries_the_flag()
@@ -49,7 +54,8 @@ public class SessionTaintTests
 
         var next = await PromptAsync("ok, and then?");
 
-        Assert.True((await ConversationAsync()).SessionTainted);
+        Assert.True((await SessionAsync()).Tainted);
+        Assert.True((await LastReplyAsync()).Tainted);
         Assert.Equal("s-1", next.SessionId);
         Assert.True(next.SessionTainted);
     }
@@ -61,7 +67,9 @@ public class SessionTaintTests
 
         await ReplyAsync(await PromptAsync(), "s-1", tainted: false);
 
-        Assert.True((await ConversationAsync()).SessionTainted);
+        Assert.True((await SessionAsync()).Tainted);
+        // Written in a session that had read mail, even if this run did not read any.
+        Assert.True((await LastReplyAsync()).Tainted);
     }
 
     [Fact]
@@ -71,9 +79,10 @@ public class SessionTaintTests
 
         await ReplyAsync(await PromptAsync(), "s-2", tainted: false);
 
-        var conversation = await ConversationAsync();
-        Assert.Equal("s-2", conversation.ClaudeSessionId);
-        Assert.False(conversation.SessionTainted);
+        var session = await SessionAsync();
+        Assert.Equal("s-2", session.ClaudeSessionId);
+        Assert.False(session.Tainted);
+        Assert.False((await LastReplyAsync()).Tainted);
     }
 
     [Fact]
@@ -82,9 +91,9 @@ public class SessionTaintTests
         await ReplyAsync(await PromptAsync(), "s-1", tainted: false);
         var failing = await PromptAsync("read that long mail");
 
-        await new RecordAgentErrorHandler(_db.New()).ExecuteAsync(Ct, new RecordAgentErrorRequest(Ana, failing.Id, Tainted: true));
+        await new RecordAgentErrorHandler(_db.New(), _clock).ExecuteAsync(Ct, new RecordAgentErrorRequest(Ana, failing.Id, Tainted: true));
 
-        Assert.True((await ConversationAsync()).SessionTainted);
+        Assert.True((await SessionAsync()).Tainted);
         Assert.True((await PromptAsync()).SessionTainted);
     }
 
@@ -96,7 +105,7 @@ public class SessionTaintTests
         await new ResetConversationHandler(_db.New(), _clock).ExecuteAsync(Ct, new ResetConversationRequest(Ana, Telegram));
         var next = await PromptAsync();
 
-        Assert.False((await ConversationAsync()).SessionTainted);
+        Assert.Empty(await _db.AllAsync<ConversationSession>());
         Assert.Null(next.SessionId);
         Assert.False(next.SessionTainted);
     }
@@ -109,9 +118,26 @@ public class SessionTaintTests
 
         await ReplyAsync(before, "s-old", tainted: true);
 
-        var conversation = await ConversationAsync();
-        Assert.Null(conversation.ClaudeSessionId);
-        Assert.False(conversation.SessionTainted);
+        Assert.Empty(await _db.AllAsync<ConversationSession>());
+        // The reply itself still says what wrote it.
+        Assert.True((await LastReplyAsync()).Tainted);
+    }
+
+    [Fact]
+    public async Task A_reply_carrying_the_mail_warning_is_stored_tainted_whatever_the_frame_says()
+    {
+        await ReplyAsync(await PromptAsync(), "s-1", tainted: false, text: TaintedReplyWarning.Text + "\n\nsee example[.]com");
+
+        Assert.True((await LastReplyAsync()).Tainted);
+        Assert.True((await SessionAsync()).Tainted);
+    }
+
+    [Fact]
+    public async Task User_messages_are_never_tainted()
+    {
+        await ReplyAsync(await PromptAsync("check my mail"), "s-1", tainted: true);
+
+        Assert.All((await _db.AllAsync<ConversationMessage>()).Where(m => m.Direction == ConversationMessageDirection.Inbound), m => Assert.False(m.Tainted));
     }
 
     [Fact]

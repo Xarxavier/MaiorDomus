@@ -222,9 +222,11 @@ internal sealed class AgentSession(
                         break;
                     }
 
+                    bool handedBack;
                     try
                     {
-                        await processor.ProcessAsync(prompt, connection, ct, turn.Token);
+                        // A prompt handed back for a missing session is forgotten before the server can resend it.
+                        handedBack = await processor.ProcessAsync(prompt, connection, ct, turn.Token, () => _recent.Forget(prompt.Id));
                     }
                     finally
                     {
@@ -232,7 +234,11 @@ internal sealed class AgentSession(
                         turn.Dispose();
                     }
 
-                    _recent.Answered(prompt.Id);
+                    if (!handedBack)
+                    {
+                        _recent.Answered(prompt.Id);
+                    }
+
                     break;
             }
         }

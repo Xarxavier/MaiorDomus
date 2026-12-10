@@ -40,6 +40,18 @@ internal sealed class RecentPrompts
         }
     }
 
+    /// <summary>
+    /// Forgets a running id that was not answered but handed back to the server (a missing session, see
+    /// <see cref="PromptProcessor"/>): the server sends it again, and that resend must run.
+    /// </summary>
+    public void Forget(string id)
+    {
+        lock (_gate)
+        {
+            _running.Remove(id);
+        }
+    }
+
     /// <summary>Forgets every id still running or queued: the session ended before answering them.</summary>
     public void ForgetUnanswered()
     {

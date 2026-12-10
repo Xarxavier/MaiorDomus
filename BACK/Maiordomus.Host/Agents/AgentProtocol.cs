@@ -42,7 +42,24 @@ public sealed record AgentBridgeSendDroppedFrame(string TabId, string Title, str
 /// <param name="TabId">A new tab's id (<c>result.tabId</c>), when valid.</param>
 /// <param name="Exists">Whether the clone folder is already taken (<c>result.exists</c>).</param>
 /// <param name="Text">A tab's last assistant text (<c>result.text</c>, answer to <c>bridge_last_reply</c>), cleaned and cut.</param>
-public sealed record AgentBridgeResultFrame(string Id, bool Ok, string? Error, string? Path = null, string? TabId = null, bool Exists = false, string? Text = null) : AgentFrame;
+/// <param name="Update">The terminal's answer to <c>bridge_install_update</c> (<c>result.status</c> and its versions), checked.</param>
+/// <param name="Target">The answer to <c>bridge_update_target</c> (<c>result.instance</c>, <c>app</c>, <c>version</c>, <c>focused</c>), checked.</param>
+public sealed record AgentBridgeResultFrame(
+    string Id,
+    bool Ok,
+    string? Error,
+    string? Path = null,
+    string? TabId = null,
+    bool Exists = false,
+    string? Text = null,
+    BridgeUpdate? Update = null,
+    BridgeUpdateTarget? Target = null) : AgentFrame;
+
+/// <summary>
+/// <c>bridge_terminal_update</c>: news of an update the agent asked terminal <paramref name="Instance"/> for (statuses in
+/// <see cref="BridgeTerminalUpdated"/>); <paramref name="Version"/> is null unless valid.
+/// </summary>
+public sealed record AgentBridgeTerminalUpdateFrame(string Instance, string Status, string? Version) : AgentFrame;
 
 /// <summary>
 /// The server side of the agent protocol. Hand-written JSON, mirroring the agent's serializer, so the
@@ -65,8 +82,26 @@ public static class AgentProtocol
     /// <summary>The agent sends <c>progress</c> frames while it runs a prompt.</summary>
     public const string ProgressCapability = "progress";
 
+    /// <summary>
+    /// The agent puts the server's conversation context in front of a prompt that starts a new Claude session and the catch-up
+    /// in front of a resumed one (<c>context</c>, <c>catchUp</c> and <c>summaryDue</c> prompt fields, agent 0.7.0).
+    /// </summary>
+    public const string ContextCapability = "context";
+
+    /// <summary>
+    /// The agent answers <c>bridge_update_target</c> and <c>bridge_install_update</c> (agent 0.7.0). An older agent ignores them,
+    /// so the <c>terminal_update</c> tool refuses at once instead of waiting for an answer that never comes.
+    /// </summary>
+    public const string TerminalUpdateCapability = "terminal_update";
+
     /// <summary>Capabilities the server knows; anything else in <c>hello</c> is dropped (not supported).</summary>
-    public static readonly IReadOnlyList<string> KnownCapabilities = [CancelCapability, ProgressCapability];
+    public static readonly IReadOnlyList<string> KnownCapabilities = [CancelCapability, ProgressCapability, ContextCapability, TerminalUpdateCapability];
+
+    /// <summary>
+    /// Upgrade header with the agent's capabilities, comma-separated, so the first prompt after a connect (sent before the
+    /// agent's <c>hello</c> arrives) already uses them. <c>hello.capabilities</c> stays the record; agents before 0.7.0 send no header.
+    /// </summary>
+    public const string CapabilitiesHeader = "X-Maiordomus-Capabilities";
 
     /// <summary>Only this many <c>capabilities</c> entries are looked at; a real agent sends a handful.</summary>
     private const int MaxCapabilityEntries = 16;
@@ -83,7 +118,15 @@ public static class AgentProtocol
     };
 
     /// <param name="sessionTainted">Adds <c>"sessionTainted": true</c> (only when true, so older agents see the frame as before).</param>
-    public static string Prompt(Guid id, Guid conversationId, string text, string? sessionId, bool sessionTainted = false)
+    /// <param name="context">The conversation so far, for a new session; only for <c>context</c> agents (absent when null).</param>
+    /// <param name="catchUp">Turns answered on other machines, for a resumed session; only for <c>context</c> agents.</param>
+    /// <param name="summaryDue">Adds <c>"summaryDue": true</c> (only when true); only for <c>context</c> agents.</param>
+    /// <param name="requeueOnMissingSession">
+    /// Adds <c>"requeueOnMissingSession": true</c> (only when true): a <c>context</c> agent that does not find the session
+    /// answers <c>msnAgentClaudeSessionNotFound</c> instead of retrying without context, and the server sends the prompt again.
+    /// </param>
+    public static string Prompt(Guid id, Guid conversationId, string text, string? sessionId, bool sessionTainted = false,
+        string? context = null, string? catchUp = null, bool summaryDue = false, bool requeueOnMissingSession = false)
     {
         var frame = new JsonObject
         {
@@ -98,7 +141,47 @@ public static class AgentProtocol
             frame["sessionTainted"] = true;
         }
 
+        if (context is not null)
+        {
+            frame["context"] = context;
+        }
+
+        if (catchUp is not null)
+        {
+            frame["catchUp"] = catchUp;
+        }
+
+        if (summaryDue)
+        {
+            frame["summaryDue"] = true;
+        }
+
+        if (requeueOnMissingSession)
+        {
+            frame["requeueOnMissingSession"] = true;
+        }
+
         return frame.ToJsonString(Options);
+    }
+
+    /// <summary>The known capabilities in a <see cref="CapabilitiesHeader"/> value, each once; empty when absent.</summary>
+    public static IReadOnlyList<string> ParseCapabilitiesHeader(string? header)
+    {
+        var result = new List<string>();
+        if (string.IsNullOrEmpty(header))
+        {
+            return result;
+        }
+
+        foreach (var name in header.Split(',', MaxCapabilityEntries + 1, StringSplitOptions.TrimEntries).Take(MaxCapabilityEntries))
+        {
+            if (KnownCapabilities.Contains(name) && !result.Contains(name))
+            {
+                result.Add(name);
+            }
+        }
+
+        return result;
     }
 
     public static string Reset(Guid conversationId) =>
@@ -136,6 +219,10 @@ public static class AgentProtocol
                 }
 
                 return open.ToJsonString(Options);
+            case BridgeCommandKind.InstallUpdate:
+                return new JsonObject { ["type"] = "bridge_install_update", ["id"] = id, ["instance"] = command.Instance }.ToJsonString(Options);
+            case BridgeCommandKind.UpdateTarget:
+                return new JsonObject { ["type"] = "bridge_update_target", ["id"] = id }.ToJsonString(Options);
             case BridgeCommandKind.ResolveClone or BridgeCommandKind.Clone:
                 return new JsonObject
                 {
@@ -222,6 +309,10 @@ public static class AgentProtocol
                     ReadString(root, "deliveryId") is { } deliveryId && BridgeRules.IsValidTabId(deliveryId) ? deliveryId : null)
                 : null,
             "bridge_result" => ReadResult(root),
+            "bridge_terminal_update" => ReadString(root, "status") is { } updateStatus && BridgeTerminalUpdated.IsKnownStatus(updateStatus)
+                && ReadString(root, "instance") is { } instance && BridgeRules.IsValidInstance(instance)
+                ? new AgentBridgeTerminalUpdateFrame(instance, updateStatus, BridgeRules.VersionOrNull(ReadString(root, "version")))
+                : null,
             _ => null,
         };
     }
@@ -360,7 +451,39 @@ public static class AgentProtocol
             path.Length == 0 ? null : path,
             BridgeRules.IsValidTabId(tabId) ? tabId : null,
             result is not null && ReadBool(result, "exists"),
-            text.Length == 0 ? null : text);
+            text.Length == 0 ? null : text,
+            ok && result is not null ? ReadUpdate(result) : null,
+            ok && result is not null ? ReadTarget(result) : null);
+    }
+
+    /// <summary>A <c>bridge_update_target</c> answer: a valid instance, else null; an app name that is not valid is shown generically.</summary>
+    private static BridgeUpdateTarget? ReadTarget(JsonObject result) =>
+        ReadString(result, "instance") is { } instance && BridgeRules.IsValidInstance(instance)
+            ? new BridgeUpdateTarget(
+                instance,
+                ReadString(result, "app") is { } app && BridgeRules.IsValidApp(app) ? app : BridgeRules.DefaultApp,
+                BridgeRules.VersionOrNull(ReadString(result, "version")),
+                ReadBool(result, "focused"))
+            : null;
+
+    /// <summary>
+    /// An <c>install_update</c> answer: a known status with its checked versions, else null. Only <c>restart: "auto"</c>
+    /// means the terminal restarts by itself; anything else is taken as waiting for the user, so no false alarm is raised.
+    /// </summary>
+    private static BridgeUpdate? ReadUpdate(JsonObject result)
+    {
+        var status = ReadString(result, "status");
+        if (!BridgeUpdate.IsKnownStatus(status))
+        {
+            return null;
+        }
+
+        return new BridgeUpdate(
+            status!,
+            BridgeRules.VersionOrNull(ReadString(result, "from")),
+            BridgeRules.VersionOrNull(ReadString(result, "to")),
+            BridgeRules.VersionOrNull(ReadString(result, "version")),
+            status == BridgeUpdate.Installing && ReadString(result, "restart") == "auto");
     }
 
     private static string? Truncate(string? value) =>

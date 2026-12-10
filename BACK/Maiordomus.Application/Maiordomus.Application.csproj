@@ -14,4 +14,11 @@
         <PackageReference Include="Microsoft.EntityFrameworkCore" Version="10.0.13" />
     </ItemGroup>
 
+    <ItemGroup>
+        <!-- Shared source, see the header of each file. -->
+        <Compile Include="..\Shared\TextSafety.cs" Link="Shared\TextSafety.cs" />
+        <Compile Include="..\Shared\TaintedReplyWarning.cs" Link="Shared\TaintedReplyWarning.cs" />
+        <Compile Include="..\Shared\PromptPreamble.cs" Link="Shared\PromptPreamble.cs" />
+    </ItemGroup>
+
 </Project>

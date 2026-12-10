@@ -1,10 +1,11 @@
 using Maiordomus.Application.Common.Db;
 using Maiordomus.Application.Common.Entities;
+using Maiordomus.Application.Common.Workspace;
 using Microsoft.EntityFrameworkCore;
 
 namespace Maiordomus.Application.Features.Conversations.RecordAgentError;
 
-public sealed class RecordAgentErrorHandler(IMaiordomusDb db) : IRecordAgentErrorHandler
+public sealed class RecordAgentErrorHandler(IMaiordomusDb db, TimeProvider time) : IRecordAgentErrorHandler
 {
     public async Task<RecordAgentErrorResponse?> ExecuteAsync(CancellationToken ct, RecordAgentErrorRequest request)
     {
@@ -34,12 +35,26 @@ public sealed class RecordAgentErrorHandler(IMaiordomusDb db) : IRecordAgentErro
             .AsTracking()
             .SingleAsync(c => c.Id == prompt.ConversationId && c.UserId == request.UserId, ct);
 
-        // A failed run may still have put email into the resumed session (it is saved by Claude as it goes).
+        // A failed run may still have put email into the machine's resumed session (Claude saves it as it goes).
         var resetSinceSent = conversation.ResetAt is { } resetAt && resetAt >= prompt.DeliveredAt;
-        if (request.Tainted && !resetSinceSent && conversation.ClaudeSessionId is not null && !conversation.SessionTainted)
+        if (request.Tainted && !resetSinceSent)
         {
-            conversation.SessionTainted = true;
-            await db.SaveChangesAsync(ct);
+            var machine = BridgeRules.MachineNameOrDefault(request.Machine);
+            var session = await db.Set<ConversationSession>()
+                .AsTracking()
+                .SingleOrDefaultAsync(s => s.ConversationId == conversation.Id && s.Machine == machine && s.UserId == request.UserId, ct);
+            if (session is { Tainted: false })
+            {
+                session.Tainted = true;
+                session.UpdatedAt = time.GetUtcNow();
+                await db.SaveChangesAsync(ct);
+            }
+            else if (session is null && conversation is { ClaudeSessionId: not null, SessionTainted: false })
+            {
+                // The run may have resumed the offered legacy session (see the claim): it stays restricted for the next machine.
+                conversation.SessionTainted = true;
+                await db.SaveChangesAsync(ct);
+            }
         }
 
         return new RecordAgentErrorResponse(conversation.Channel, conversation.ExternalChatId, prompt.ChannelMessageId);

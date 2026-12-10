@@ -1,6 +1,6 @@
 {
   "name": "maiordomus",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Assistant behavior, memory protocol, finances, notes and reminders, local hooks, read-only mail and terminal tabs for Maiordomus.",
   "author": { "name": "Maiordomus contributors" },
   "license": "MIT",

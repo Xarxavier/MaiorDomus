@@ -36,6 +36,7 @@ public static class ServiceExtensions
             .UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking));
         services.AddScoped<IMaiordomusDb>(sp => sp.GetRequiredService<MaiordomusDbContext>());
         services.AddScoped<IObservationSearch, PostgresObservationSearch>();
+        services.AddScoped<IMessageSearch, PostgresMessageSearch>();
         services.AddScoped<ILoginCodeAttempts, PostgresLoginCodeAttempts>();
 
         services.AddSingleton(sp => new DataBaseInitializer(

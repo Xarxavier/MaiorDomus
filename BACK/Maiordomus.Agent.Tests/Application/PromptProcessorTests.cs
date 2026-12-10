@@ -319,6 +319,23 @@ public class PromptProcessorTests
     }
 
     [Fact]
+    public async Task A_missing_session_stopped_by_the_user_is_not_retried_and_keeps_the_taint()
+    {
+        using var stop = new CancellationTokenSource();
+        _runner.Runs(async (_, _) =>
+        {
+            await stop.CancelAsync();
+            return ClaudeRunResult.SessionNotFound("missing");
+        });
+
+        await CreateProcessor().ProcessAsync(
+            new PromptFrame("p-1", "c-1", "hello", "s-gone", SessionTainted: true), _connection, CancellationToken.None, stop.Token);
+
+        Assert.Single(_runner.Requests);
+        Assert.Equal([new ErrorFrame("p-1", ErrorFrame.ClaudeCancelled, Tainted: true)], _connection.Sent);
+    }
+
+    [Fact]
     public async Task A_retry_after_a_missing_tainted_session_that_times_out_keeps_the_taint()
     {
         var retryStarted = new TaskCompletionSource();

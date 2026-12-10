@@ -1,3 +1,4 @@
+using Maiordomus.Application.Common.Abstractions;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Maiordomus.Application.Features.Terminal;
@@ -12,6 +13,7 @@ public static class ServiceExtensions
     {
         services.AddSingleton<TerminalOutbox>();
         services.AddSingleton<TerminalActions>();
+        services.AddSingleton<ITerminalUpdateNotices>(sp => sp.GetRequiredService<TerminalActions>());
         return services;
     }
 }

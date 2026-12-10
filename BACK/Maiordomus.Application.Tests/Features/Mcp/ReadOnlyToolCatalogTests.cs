@@ -41,4 +41,14 @@ public class ReadOnlyToolCatalogTests
         Assert.True(unlisted.Count == 0,
             $"Annotated ReadOnly but not allowlisted for tainted runs: {string.Join(", ", unlisted)}. Add them to Shared/ReadOnlyMcpTools.cs if they really only read.");
     }
+
+    [Fact]
+    public void The_history_tools_are_read_only_and_the_summary_save_is_not()
+    {
+        Assert.True(Catalog["conversation_history"]);
+        Assert.True(Catalog["conversation_search"]);
+        // A tainted run must never write the summary every fresh session receives.
+        Assert.False(Catalog["conversation_summary_save"]);
+        Assert.DoesNotContain("conversation_summary_save", ReadOnlyMcpTools.Names);
+    }
 }

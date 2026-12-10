@@ -19,6 +19,7 @@ public static class InMemoryPersistence
             .ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning)));
         services.AddScoped<IMaiordomusDb>(sp => sp.GetRequiredService<MaiordomusDbContext>());
         services.AddScoped<IObservationSearch, InMemoryObservationSearch>();
+        services.AddScoped<IMessageSearch, InMemoryMessageSearch>();
         services.AddScoped<ILoginCodeAttempts, InMemoryLoginCodeAttempts>();
         return services;
     }

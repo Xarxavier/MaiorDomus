@@ -36,7 +36,7 @@ public class ConversationHandlersTests
         new RecordAgentReplyHandler(_db.New(), _clock).ExecuteAsync(Ct, new RecordAgentReplyRequest(user, promptId, text, session));
 
     private Task<RecordAgentErrorResponse?> Error(Guid user, Guid promptId) =>
-        new RecordAgentErrorHandler(_db.New()).ExecuteAsync(Ct, new RecordAgentErrorRequest(user, promptId));
+        new RecordAgentErrorHandler(_db.New(), _clock).ExecuteAsync(Ct, new RecordAgentErrorRequest(user, promptId));
 
     private Task<ResetConversationResponse> Reset(Guid user) =>
         new ResetConversationHandler(_db.New(), _clock).ExecuteAsync(Ct, new ResetConversationRequest(user, Telegram));
@@ -209,7 +209,8 @@ public class ConversationHandlersTests
         // Undelivered until the hub records that the chat took it.
         Assert.Equal(ConversationMessageStatus.Pending, outbound.Status);
         Assert.Null(outbound.ChannelMessageId);
-        Assert.Equal("session-1", Assert.Single(await _db.AllAsync<Conversation>()).ClaudeSessionId);
+        var session = Assert.Single(await _db.AllAsync<ConversationSession>());
+        Assert.Equal(("session-1", "default", inbound.ConversationId), (session.ClaudeSessionId, session.Machine, session.ConversationId));
     }
 
     [Fact]
@@ -237,7 +238,7 @@ public class ConversationHandlersTests
         Assert.Null(result);
         Assert.Single(await _db.AllAsync<ConversationMessage>());
         Assert.Equal(ConversationMessageStatus.Delivered, (await _db.AllAsync<ConversationMessage>()).Single().Status);
-        Assert.Null((await _db.AllAsync<Conversation>()).Single().ClaudeSessionId);
+        Assert.Empty(await _db.AllAsync<ConversationSession>());
     }
 
     [Fact]
@@ -268,7 +269,7 @@ public class ConversationHandlersTests
 
         Assert.Equal(first.ConversationId, reset.ConversationId);
         var conversation = Assert.Single(await _db.AllAsync<Conversation>());
-        Assert.Null(conversation.ClaudeSessionId);
+        Assert.Empty(await _db.AllAsync<ConversationSession>());
         Assert.Equal(_clock.GetUtcNow(), conversation.ResetAt);
     }
 

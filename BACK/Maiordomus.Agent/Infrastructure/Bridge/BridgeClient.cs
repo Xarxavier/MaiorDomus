@@ -49,6 +49,12 @@ internal sealed class BridgeClient : IAsyncDisposable
     /// <summary>The terminal's hello listed <c>delivery_id</c> in <c>features</c>: it never types the same delivery twice.</summary>
     public bool SupportsDeliveryIds { get; private set; }
 
+    /// <summary>The terminal's hello listed <c>install_update</c> in <c>features</c>: it can update itself on request.</summary>
+    public bool SupportsInstallUpdate { get; private set; }
+
+    /// <summary>The version the terminal's hello reported, when it passed <see cref="BridgeRules.IsValidVersion"/>.</summary>
+    public string? Version { get; private set; }
+
     /// <summary>Completes when the bridge closes the connection or sends something that breaks the protocol.</summary>
     public Task Completion => _reader;
 
@@ -71,8 +77,9 @@ internal sealed class BridgeClient : IAsyncDisposable
                 throw new IOException("The terminal refused the bridge hello.");
             }
 
-            client.SupportsDeliveryIds = hello["features"] is JsonArray features
-                && features.Any(f => f is JsonValue value && value.TryGetValue<string>(out var name) && name == "delivery_id");
+            client.SupportsDeliveryIds = HasFeature(hello, "delivery_id");
+            client.SupportsInstallUpdate = HasFeature(hello, "install_update");
+            client.Version = BridgeRules.VersionOrNull(Str(hello, "version"));
             client._reader = client.ReadLoopAsync();
             var list = await client.RequestAsync(new JsonObject { ["type"] = "list" }, HelloTimeout, ct);
             client.Tabs = list["ok"]?.GetValue<bool>() == true && list["result"]?["tabs"] is JsonArray tabs ? ParseTabs(tabs) : [];
@@ -218,6 +225,10 @@ internal sealed class BridgeClient : IAsyncDisposable
             _writeLock.Release();
         }
     }
+
+    private static bool HasFeature(JsonObject hello, string feature) =>
+        hello["features"] is JsonArray features
+        && features.Any(f => f is JsonValue value && value.TryGetValue<string>(out var name) && name == feature);
 
     private static bool Bool(JsonObject root, string name) =>
         root[name] is JsonValue value && value.TryGetValue<bool>(out var flag) && flag;

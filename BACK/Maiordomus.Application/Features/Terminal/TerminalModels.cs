@@ -34,6 +34,9 @@ public enum TerminalActionKind
     Clone,
     OpenTab,
     SendText,
+
+    /// <summary>Install the terminal's latest version; it restarts the user's terminal.</summary>
+    UpdateTerminal,
 }
 
 /// <summary>An action waiting for the user's button press. Everything shown and executed is fixed here, at request time.</summary>
@@ -50,7 +53,8 @@ public sealed record PendingTerminalAction(
     bool Open = false,
     string? TabId = null,
     string? TabTitle = null,
-    string? Text = null);
+    string? Text = null,
+    string? Instance = null);
 
 public enum TerminalDecisionOutcome
 {

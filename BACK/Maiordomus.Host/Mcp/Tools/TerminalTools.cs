@@ -68,6 +68,21 @@ public sealed class TerminalTools(TerminalActions actions, IHttpContextAccessor 
         CancellationToken ct = default) =>
         ToolErrors.Run(() => actions.RequestOpenTabAsync(UserId, path, prompt, machine, title, ct));
 
+    [McpServerTool(Name = "terminal_update")]
+    [Description("Update the terminal of one of the user's machines to its latest version, only when the user asks for it "
+        + "(e.g. \"update the terminal\"). The terminal restarts and resumes its tabs and Claude sessions; when processes are running "
+        + "it waits for the user to confirm the restart on that PC. The result is posted to the chat: updating (and later the new version), "
+        + "already up to date, an update already in progress, or the update check or the install failed. The confirmation names the terminal "
+        + "and window that will be updated. Fails with msnTerminalUpdateUnsupported when the installed terminal is too old to be updated "
+        + "from chat (tell the user to update it once by hand), msnTerminalUpdateAgentTooOld when that PC's Maiordomus agent is too old "
+        + "to update the terminal remotely (tell the user to run `maiordomus-agent update` on that PC) and msnTerminalNoTerminal when "
+        + "the machine has no running terminal."
+        + ConfirmNote + WorkNote)]
+    public Task<TerminalActionResponse> UpdateAsync(
+        [Description(MachineNote)] string? machine = null,
+        CancellationToken ct = default) =>
+        ToolErrors.Run(() => actions.RequestUpdateAsync(UserId, machine, ct));
+
     [McpServerTool(Name = "terminal_send")]
     [Description("Type text into an existing terminal tab of one of the user's machines and press Enter, as if the user typed it "
         + "(the same rules as Work mode). Fails with msnTerminalTabNotFound for an unknown tab."

@@ -869,12 +869,26 @@ public class TelegramUpdateHandlerTests
                 }
             }
 
+            return Hold is { } hold ? AnswerAfterAsync(hold(command), userId, machine, command) : Task.FromResult(Answer(userId, machine, command));
+        }
+
+        /// <summary>When set, each <see cref="RequestAsync"/> is answered (from <see cref="Results"/> as they are then) once its task completes.</summary>
+        public Func<BridgeCommand, Task>? Hold { get; set; }
+
+        private async Task<BridgeCommandResult> AnswerAfterAsync(Task held, Guid userId, string machine, BridgeCommand command)
+        {
+            await held;
+            return Answer(userId, machine, command);
+        }
+
+        private BridgeCommandResult Answer(Guid userId, string machine, BridgeCommand command)
+        {
             var known = GetMachines(userId).FirstOrDefault(m => m.Name == machine);
-            return Task.FromResult(!BridgeRules.IsValid(command) ? BridgeCommandResult.NotSent(BridgeCommandOutcome.Invalid)
+            return !BridgeRules.IsValid(command) ? BridgeCommandResult.NotSent(BridgeCommandOutcome.Invalid)
                 : known is not { Online: true } ? BridgeCommandResult.NotSent(BridgeCommandOutcome.MachineOffline)
                 : command.NeedsTerminal && !known.BridgeAvailable ? BridgeCommandResult.NotSent(BridgeCommandOutcome.NoBridge)
                 : Results.TryGetValue(command.Kind, out var result) ? result
-                : new BridgeCommandResult(BridgeCommandOutcome.Sent, true));
+                : new BridgeCommandResult(BridgeCommandOutcome.Sent, true);
         }
 
         /// <summary>Called on every <see cref="PromptQueuedAsync"/>, so tests can see what had happened by then.</summary>

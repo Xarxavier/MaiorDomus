@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json.Nodes;
 using Maiordomus.Agent.Application;
 using Maiordomus.Agent.Protocol;
@@ -13,6 +14,8 @@ namespace Maiordomus.Agent.Infrastructure.Bridge;
 /// so a terminal that starts, restarts on a new port or exits is picked up without restarting the agent.
 /// The user's Work switch starts and stops all of it (<see cref="StartAsync"/> / <see cref="StopAsync"/>):
 /// stopped, no terminal connection, directory watch or rescan is left, and commands get <c>bridge_unavailable</c>.
+/// Updates asked from chat (<c>install_update</c>) are followed per terminal instance by <see cref="TerminalUpdateWatches"/>
+/// (timed with <paramref name="time"/>): the dropped connection is the expected restart, and the server hears how it ended.
 /// </summary>
 internal sealed class BridgeManager(
     string directory,
@@ -21,10 +24,22 @@ internal sealed class BridgeManager(
     Action<string>? log = null,
     TimeSpan? requestTimeout = null,
     TimeSpan? rescanInterval = null,
-    Func<string, string?>? projectOf = null) : IBridgeCommands, IWorkSwitch, IAsyncDisposable
+    Func<string, string?>? projectOf = null,
+    TimeProvider? time = null,
+    TimeSpan? updateTimeout = null) : IBridgeCommands, IWorkSwitch, IAsyncDisposable
 {
     public static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(10);
     public static readonly TimeSpan DefaultRescanInterval = TimeSpan.FromSeconds(5);
+
+    /// <summary><c>install_update</c> makes the terminal check for a new version over the network first.</summary>
+    public static readonly TimeSpan DefaultUpdateTimeout = TimeSpan.FromSeconds(30);
+
+    private readonly TimeSpan _updateTimeout = updateTimeout ?? DefaultUpdateTimeout;
+    private TerminalUpdateWatches? _updates;
+
+    /// <summary>The updates being followed, one per terminal instance.</summary>
+    private TerminalUpdateWatches Updates =>
+        LazyInitializer.EnsureInitialized(ref _updates, () => new TerminalUpdateWatches(machine, time ?? TimeProvider.System, SendQuietlyAsync, TryLog));
 
     private readonly Func<string, string?>? _projectOf = projectOf;
     private readonly TimeSpan _requestTimeout = requestTimeout ?? DefaultRequestTimeout;
@@ -43,6 +58,9 @@ internal sealed class BridgeManager(
 
     /// <summary>Set by <see cref="StopAsync"/> (Work off) until the next <see cref="StartAsync"/>: scans and commands do nothing.</summary>
     private volatile bool _stopped;
+
+    /// <summary>How many updates started from chat are still being followed; exposed for tests and diagnostics.</summary>
+    public int FollowedUpdates => Updates.Count;
 
     /// <summary>Whether the scan loop started by <see cref="StartAsync"/> runs.</summary>
     public bool Running
@@ -136,6 +154,9 @@ internal sealed class BridgeManager(
         try
         {
             _stopped = true;
+
+            // Work off closes every terminal connection on purpose: updates being followed are forgotten.
+            Updates.Clear();
             CancellationTokenSource? stop;
             Task? loop;
             lock (_gate)
@@ -262,6 +283,7 @@ internal sealed class BridgeManager(
                 foreach (var client in stale)
                 {
                     _clients.Remove(client.Endpoint.FilePath);
+                    Updates.Dropped(client);
                 }
             }
 
@@ -329,6 +351,16 @@ internal sealed class BridgeManager(
         if (command.Kind == BridgeCommandKind.OpenTab)
         {
             return await OpenTabAsync(command, ct);
+        }
+
+        if (command.Kind == BridgeCommandKind.InstallUpdate)
+        {
+            return await InstallUpdateAsync(command, ct);
+        }
+
+        if (command.Kind == BridgeCommandKind.UpdateTarget)
+        {
+            return UpdateTarget(command);
         }
 
         // The server checks too, but the agent is the last stop before the user's terminal.
@@ -469,6 +501,119 @@ internal sealed class BridgeManager(
         }
     }
 
+    /// <summary>The terminal window an update goes to, as for <see cref="OpenTabAsync"/>: the one with the focused tab, else the most recent.</summary>
+    private BridgeClient? UpdateTargetClient()
+    {
+        lock (_gate)
+        {
+            return _clients.Values.FirstOrDefault(c => c.Tabs.Any(t => t.Focused)) ?? _clients.Values.MaxBy(c => c.Endpoint.Pid);
+        }
+    }
+
+    /// <summary>
+    /// Says which terminal an update would go to, so the user confirms that exact one: its instance (process id), app, version and
+    /// whether it is the focused window. Changes nothing. <c>update_unsupported</c> when it cannot update itself remotely.
+    /// </summary>
+    private BridgeResultFrame UpdateTarget(BridgeCommandFrame command)
+    {
+        var target = UpdateTargetClient();
+        if (target is null)
+        {
+            return new BridgeResultFrame(command.Id, false, "bridge_unavailable");
+        }
+
+        if (!target.SupportsInstallUpdate)
+        {
+            return new BridgeResultFrame(command.Id, false, "update_unsupported");
+        }
+
+        bool focused;
+        lock (_gate)
+        {
+            focused = target.Tabs.Any(t => t.Focused);
+        }
+
+        return new BridgeResultFrame(command.Id, true, null, Target: new TerminalUpdateTarget(
+            target.Endpoint.Pid.ToString(CultureInfo.InvariantCulture), BridgeRules.Clean(target.Endpoint.App, BridgeRules.MaxAppLength), target.Version, focused));
+    }
+
+    /// <summary>
+    /// Asks the terminal instance the user confirmed (<see cref="BridgeCommandFrame.Instance"/>) to install its latest version:
+    /// <c>target_changed</c> when that instance is gone (the user is asked again rather than another window being updated),
+    /// <c>update_unsupported</c> without a request when it cannot update itself remotely. Whatever the terminal answers is checked:
+    /// an unknown status is <c>internal</c>, a malformed version is dropped. An install that started, or an answer that never came
+    /// (it may be updating), is followed until the terminal comes back.
+    /// </summary>
+    private async Task<BridgeResultFrame> InstallUpdateAsync(BridgeCommandFrame command, CancellationToken ct)
+    {
+        if (!BridgeRules.IsValidInstance(command.Instance))
+        {
+            return new BridgeResultFrame(command.Id, false, "invalid");
+        }
+
+        var pid = int.Parse(command.Instance!, CultureInfo.InvariantCulture);
+        BridgeClient? target;
+        lock (_gate)
+        {
+            target = _clients.Values.FirstOrDefault(c => c.Endpoint.Pid == pid && !c.Completion.IsCompleted);
+        }
+
+        if (target is null)
+        {
+            return new BridgeResultFrame(command.Id, false, "target_changed");
+        }
+
+        if (!target.SupportsInstallUpdate)
+        {
+            return new BridgeResultFrame(command.Id, false, "update_unsupported");
+        }
+
+        JsonObject response;
+        try
+        {
+            response = await target.RequestAsync(new JsonObject { ["type"] = "install_update" }, _updateTimeout, ct);
+        }
+        catch (TimeoutException)
+        {
+            Updates.Follow(target, null, null, UpdateRestart.Unknown);
+            return new BridgeResultFrame(command.Id, false, "timeout");
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        {
+            // The connection dropped before the answer: it may be restarting into the new version.
+            Updates.Follow(target, null, null, UpdateRestart.Unknown);
+            return new BridgeResultFrame(command.Id, false, "bridge_unavailable");
+        }
+
+        if (response["ok"] is not JsonValue ok || !ok.TryGetValue<bool>(out var success) || !success)
+        {
+            return new BridgeResultFrame(command.Id, false, BridgeRules.ErrorCodeOf(BridgeClient.Str(response, "error")));
+        }
+
+        var result = response["result"] as JsonObject;
+        var status = result is null ? null : BridgeClient.Str(result, "status");
+        if (status is not ("installing" or "up_to_date" or "in_progress"))
+        {
+            return new BridgeResultFrame(command.Id, false, "internal");
+        }
+
+        // Only an explicit "auto" means the terminal restarts by itself; anything else must not raise a false alarm.
+        var restart = status == "installing" ? (BridgeClient.Str(result!, "restart") == "auto" ? "auto" : "confirm") : null;
+        var update = new TerminalUpdateResult(
+            status,
+            BridgeRules.VersionOrNull(BridgeClient.Str(result!, "from")),
+            BridgeRules.VersionOrNull(BridgeClient.Str(result!, "to")),
+            BridgeRules.VersionOrNull(BridgeClient.Str(result!, "version")),
+            restart);
+        if (restart is not null)
+        {
+            Updates.Follow(target, update.From, update.To, restart == "auto" ? UpdateRestart.Auto : UpdateRestart.Confirm);
+            TryLog($"The {target.Endpoint.App} terminal (pid {target.Endpoint.Pid}) is installing an update.");
+        }
+
+        return new BridgeResultFrame(command.Id, true, null, Update: update);
+    }
+
     private async Task ConnectAsync(BridgeEndpoint endpoint, CancellationToken ct)
     {
         BridgeClient client;
@@ -490,14 +635,21 @@ internal sealed class BridgeManager(
 
         log?.Invoke($"Connected to the {endpoint.App} terminal bridge (pid {endpoint.Pid}, {client.Tabs.Count} tab(s)).");
         _ = client.Completion.ContinueWith(_ => OnClosedAsync(client), TaskScheduler.Default).Unwrap();
+        Updates.Connected(client);
     }
 
     private async Task OnClosedAsync(BridgeClient client)
     {
         bool removed;
+        var updating = false;
         lock (_gate)
         {
             removed = _clients.TryGetValue(client.Endpoint.FilePath, out var current) && ReferenceEquals(current, client) && _clients.Remove(client.Endpoint.FilePath);
+            if (removed)
+            {
+                // Marked together with the removal, so whoever sees the client gone also sees the update's restart under way.
+                updating = Updates.Dropped(client);
+            }
         }
 
         if (!removed)
@@ -505,7 +657,9 @@ internal sealed class BridgeManager(
             return;
         }
 
-        log?.Invoke($"The {client.Endpoint.App} terminal bridge (pid {client.Endpoint.Pid}) disconnected.");
+        log?.Invoke(updating
+            ? $"The {client.Endpoint.App} terminal bridge (pid {client.Endpoint.Pid}) disconnected to restart on its update."
+            : $"The {client.Endpoint.App} terminal bridge (pid {client.Endpoint.Pid}) disconnected.");
         await client.DisposeAsync();
         // The next scan reconnects if the terminal is still there.
         _changed.Release();

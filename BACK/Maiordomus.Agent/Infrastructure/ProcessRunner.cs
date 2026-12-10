@@ -46,6 +46,8 @@ internal static class ProcessRunner
             CreateNoWindow = true,
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
+            // UTF-8 without a byte order mark: the default follows the console code page, which would mangle chat text.
+            StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
         };
         foreach (var argument in arguments)
         {
@@ -88,19 +90,21 @@ internal static class ProcessRunner
         process.Start();
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
-        // Only the guard probe is fed on stdin; closing it stops tools that would wait for input.
-        if (standardInput is not null)
-        {
-            await process.StandardInput.WriteAsync(standardInput.AsMemory(), ct);
-        }
-
-        process.StandardInput.Close();
 
         using var timeoutCts = timeout is { } t ? new CancellationTokenSource(t) : new CancellationTokenSource();
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token, overflowCts.Token);
         try
         {
+            // The Claude prompt and the guard probe are fed on stdin, under the same timeout and cancellation as the wait;
+            // closing it ends the input and stops tools that would wait for more.
+            await WriteInputAsync(process, standardInput, linked.Token);
             await process.WaitForExitAsync(linked.Token);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Never leave a child running behind a failure of ours.
+            Kill(process);
+            throw;
         }
         catch (OperationCanceledException)
         {
@@ -119,6 +123,40 @@ internal static class ProcessRunner
         process.WaitForExit();
         // The process may have exited on its own before the kill landed; the output was still too large.
         return new ProcessResult(process.ExitCode, stdout.ToString(), stderr.ToString(), TimedOut: false, OutputLimitExceeded: stdout.Overflowed);
+    }
+
+    /// <summary>
+    /// Writes <paramref name="input"/> (if any) and closes stdin. A process that exits without reading all of it (Claude
+    /// refusing a missing session, a tool that ignores its input) closes the pipe: that is not a failure of the run, whose exit
+    /// code, stdout and stderr still tell what happened, so the broken pipe is swallowed and the caller waits as usual.
+    /// </summary>
+    private static async Task WriteInputAsync(Process process, string? input, CancellationToken ct)
+    {
+        try
+        {
+            if (input is not null)
+            {
+                await process.StandardInput.WriteAsync(input.AsMemory(), ct);
+            }
+
+            process.StandardInput.Close();
+        }
+        catch (IOException)
+        {
+            CloseQuietly(process.StandardInput);
+        }
+    }
+
+    private static void CloseQuietly(StreamWriter input)
+    {
+        try
+        {
+            input.Close();
+        }
+        catch (IOException)
+        {
+            // The pipe is already broken; the unwritten rest is dropped with it.
+        }
     }
 
     /// <summary>A filter that throws drops the line: an exception on the reader thread would bring the whole agent down.</summary>

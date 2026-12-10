@@ -8,8 +8,8 @@ public class ClaudeArgumentBuilderTests
     private const string SettingsPath = "settings.json";
     private const string NewSession = "11111111-1111-1111-1111-111111111111";
 
-    private static List<string> Build(string prompt = "hello", string? resume = null, string? model = null, bool tainted = false) =>
-        [.. ClaudeArgumentBuilder.Build(new ClaudeRunArguments(prompt, resume, resume ?? NewSession, McpConfigPath, SettingsPath, model, tainted))];
+    private static List<string> Build(string? resume = null, string? model = null, bool tainted = false) =>
+        [.. ClaudeArgumentBuilder.Build(new ClaudeRunArguments(resume, resume ?? NewSession, McpConfigPath, SettingsPath, model, tainted))];
 
     private static string[] After(List<string> args, string flag) =>
         [.. args.Skip(args.IndexOf(flag) + 1).TakeWhile(a => !a.StartsWith('-'))];
@@ -30,8 +30,6 @@ public class ClaudeArgumentBuilderTests
                 "--tools", "Skill,ToolSearch",
                 "--disallowedTools", .. ClaudeArgumentBuilder.DisallowedTools,
                 "--settings", SettingsPath,
-                "--",
-                "hello",
             ],
             Build());
     }
@@ -102,19 +100,16 @@ public class ClaudeArgumentBuilderTests
     public void There_is_no_run_without_guard_settings()
     {
         Assert.ThrowsAny<ArgumentException>(() =>
-            ClaudeArgumentBuilder.Build(new ClaudeRunArguments("hi", null, NewSession, McpConfigPath, " ", null, false)));
+            ClaudeArgumentBuilder.Build(new ClaudeRunArguments(null, NewSession, McpConfigPath, " ", null, false)));
     }
 
-    [Theory]
-    [InlineData("--dangerously-skip-permissions")]
-    [InlineData("hi; rm -rf ~")]
-    [InlineData("\"quoted\" && echo $HOME")]
-    public void Prompt_text_is_a_single_argument_after_the_end_of_options_marker(string prompt)
+    [Fact]
+    public void The_prompt_is_never_on_the_command_line_it_goes_to_standard_input()
     {
-        var args = Build(prompt);
+        // Other local users can read a process's command line; the chat text travels on stdin (see ClaudeCliRunner).
+        var args = Build();
 
-        Assert.Equal("--", args[^2]);
-        Assert.Equal(prompt, args[^1]);
-        Assert.Single(args, a => a == prompt);
+        Assert.DoesNotContain("--", args);
+        Assert.Equal(SettingsPath, args[^1]);
     }
 }

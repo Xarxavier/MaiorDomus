@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Maiordomus.Agent.Infrastructure.Bridge;
 
@@ -9,7 +10,7 @@ namespace Maiordomus.Agent.Infrastructure.Bridge;
 /// project, so these mirror the server's rules: the agent checks what the server asks before it reaches
 /// a terminal, and cuts what a terminal reports before it reaches the server.
 /// </summary>
-internal static class BridgeRules
+internal static partial class BridgeRules
 {
     public const int MaxTextLength = 16_000;
     public const int MaxTitleLength = 100;
@@ -25,7 +26,28 @@ internal static class BridgeRules
     public static readonly IReadOnlySet<string> TerminalErrors = new HashSet<string>(StringComparer.Ordinal)
     {
         "unknown_tab", "remote_disabled", "no_claude", "busy", "invalid", "internal", "not_found",
+        "update_check_failed", "install_unavailable",
     };
+
+    /// <summary>A terminal version as forwarded to the server (the server checks it the same way).</summary>
+    public const int MaxVersionLength = 40;
+
+    /// <summary>
+    /// A version a terminal reported: 2-4 dot-separated numbers of at most 6 digits, optionally followed by <c>-</c> and up to
+    /// 20 ASCII letters, digits, dots or dashes, at most <see cref="MaxVersionLength"/> characters.
+    /// </summary>
+    public static bool IsValidVersion(string? version) =>
+        version is { Length: > 0 and <= MaxVersionLength } && VersionPattern().IsMatch(version);
+
+    /// <summary>A terminal app name as shown in the update confirmation (the server checks it again).</summary>
+    public const int MaxAppLength = 40;
+
+    /// <summary>A terminal instance: its process id, in decimal.</summary>
+    public static bool IsValidInstance(string? instance) =>
+        instance is { Length: > 0 and <= 10 } && instance.All(char.IsAsciiDigit) && int.TryParse(instance, System.Globalization.CultureInfo.InvariantCulture, out var pid) && pid > 0;
+
+    /// <summary><paramref name="version"/> when <see cref="IsValidVersion"/>, else null.</summary>
+    public static string? VersionOrNull(string? version) => IsValidVersion(version) ? version : null;
 
     /// <summary>Optional; when given, 1-64 characters, not blank, no control or format characters.</summary>
     public static bool IsValidOpenTabTitle(string? title) =>
@@ -148,4 +170,7 @@ internal static class BridgeRules
 
         return cleaned[..(char.IsHighSurrogate(cleaned[max - 1]) ? max - 1 : max)];
     }
+
+    [GeneratedRegex(@"\A[0-9]{1,6}(\.[0-9]{1,6}){1,3}(-[0-9A-Za-z][0-9A-Za-z.-]{0,19})?\z", RegexOptions.CultureInvariant)]
+    private static partial Regex VersionPattern();
 }

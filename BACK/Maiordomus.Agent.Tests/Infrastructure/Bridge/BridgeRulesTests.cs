@@ -38,4 +38,22 @@ public class BridgeRulesTests
         Assert.False(BridgeRules.IsValidText(text));
         Assert.False(BridgeRules.IsValidOpenTabTitle(text));
     }
+
+    [Theory]
+    [InlineData("1.12.0", true)]
+    [InlineData("1.12", true)]
+    [InlineData("2026.12.0.1234", true)]
+    [InlineData("1.12.0-beta.2", true)]
+    [InlineData("1", false)]
+    [InlineData("v1.12.0", false)]
+    [InlineData("1.12.0 ", false)]
+    [InlineData("1.12.0\n", false)]
+    [InlineData("1.1234567.0", false)]
+    [InlineData("1.2.3-abcdefghijklmnopqrstu", false)]
+    [InlineData("1.2.3-\u202Eexe", false)]
+    [InlineData(null, false)]
+    public void Versions_are_strict(string? version, bool valid)
+    {
+        Assert.Equal(valid, BridgeRules.IsValidVersion(version));
+    }
 }

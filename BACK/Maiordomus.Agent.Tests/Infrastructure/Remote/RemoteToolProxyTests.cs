@@ -28,7 +28,7 @@ public sealed class RemoteToolProxyTests : IDisposable
 
     private static string Text(CallToolResult result) => Assert.IsType<TextContentBlock>(Assert.Single(result.Content)).Text;
 
-    public static TheoryData<string> WriteTools => ["mem_save", "note_save", "reminder_create", "finance_transaction_add", "terminal_send", "repo_clone", "message_react", "a_tool_added_next_year"];
+    public static TheoryData<string> WriteTools => ["mem_save", "note_save", "reminder_create", "finance_transaction_add", "terminal_send", "terminal_update", "repo_clone", "message_react", "a_tool_added_next_year"];
 
     public static TheoryData<string> ReadTools => [.. ReadOnlyMcpTools.Names];
 

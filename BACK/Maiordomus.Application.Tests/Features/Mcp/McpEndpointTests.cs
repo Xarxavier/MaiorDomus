@@ -129,7 +129,7 @@ public class McpEndpointTests
         var tabs = JsonDocument.Parse(Text(await CallAsync(client, "terminal_tabs", new { }))).RootElement;
         var open = await CallAsync(client, "terminal_open_tab", new { path = "/srv/dev/x" });
 
-        Assert.Subset(new HashSet<string?>(tools), new HashSet<string?> { "terminal_tabs", "repo_clone", "terminal_open_tab", "terminal_send" });
+        Assert.Subset(new HashSet<string?>(tools), new HashSet<string?> { "terminal_tabs", "repo_clone", "terminal_open_tab", "terminal_send", "terminal_update" });
         Assert.Empty(tabs.GetProperty("machines").EnumerateArray());
         // No agent is online in the test host: nothing can be targeted, let alone run without a confirmation.
         Assert.True(open.GetProperty("isError").GetBoolean());

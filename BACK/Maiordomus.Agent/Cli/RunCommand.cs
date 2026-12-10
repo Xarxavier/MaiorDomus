@@ -75,7 +75,7 @@ internal static class RunCommand
             var asleep = false;
             try
             {
-                await using var connection = await WebSocketAgentConnection.ConnectAsync(uri, config.Token!, machine, ConsoleLog.Write, ct);
+                await using var connection = await WebSocketAgentConnection.ConnectAsync(uri, config.Token!, machine, HelloFrame.AgentCapabilities, ConsoleLog.Write, ct);
                 ConsoleLog.Write("Connected.");
                 var connectedAt = TimeProvider.System.GetTimestamp();
                 try

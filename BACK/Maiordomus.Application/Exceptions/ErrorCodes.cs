@@ -89,6 +89,10 @@ public static class ErrorCodes
     public const string TerminalConfirmationUnavailable = "msnTerminalConfirmationUnavailable";
     public const string TerminalTooManyPending = "msnTerminalTooManyPending";
     public const string TerminalRequestTooLong = "msnTerminalRequestTooLong";
+    public const string TerminalUpdateUnsupported = "msnTerminalUpdateUnsupported";
+
+    // terminal_update: the machine's Maiordomus agent is older than 0.7.0 and cannot update the terminal (maiordomus-agent update).
+    public const string TerminalUpdateAgentTooOld = "msnTerminalUpdateAgentTooOld";
     public const string RepoUrlInvalid = "msnRepoUrlInvalid";
     public const string RepoAlreadyExists = "msnRepoAlreadyExists";
 
@@ -115,4 +119,15 @@ public static class ErrorCodes
     public const string VoiceTooLarge = "msnVoiceTooLarge";
     public const string TranscriptionBusy = "msnTranscriptionBusy";
     public const string VoiceRateLimited = "msnVoiceRateLimited";
+
+    // Assistant conversation tools (MCP): no prompt in flight to attach a summary to; a summary from a run that read email;
+    // an empty or too long summary; a search query with no words or a history cursor that is not one of ours.
+    public const string ConversationNoCurrentPrompt = "msnConversationNoCurrentPrompt";
+    public const string ConversationSummaryTainted = "msnConversationSummaryTainted";
+    public const string ConversationSummaryRequired = "msnConversationSummaryRequired";
+    public const string ConversationSummaryTooLong = "msnConversationSummaryTooLong";
+    public const string ConversationQueryInvalid = "msnConversationQueryInvalid";
+
+    // conversation_search could not run (the database failed or the query hit its time limit); retry later.
+    public const string ConversationSearchUnavailable = "msnConversationSearchUnavailable";
 }

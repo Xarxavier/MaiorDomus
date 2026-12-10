@@ -32,6 +32,9 @@ public sealed class ClaudeCliRunnerTaintTests : IDisposable
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
+    /// <summary>What each run wrote to Claude's standard input.</summary>
+    private readonly List<string> _stdins = [];
+
     private ClaudeCliRunner Runner(Func<IReadOnlyList<string>, CancellationToken, Task<ProcessResult>> claude) =>
         Runner((args, _, ct) => claude(args, ct));
 
@@ -41,9 +44,10 @@ public sealed class ClaudeCliRunnerTaintTests : IDisposable
             _directory,
             new HooksServerCommand("maiordomus-agent", ["mcp-hooks"]),
             taintedSessions: _sessions,
-            process: (_, args, _, environment, stdoutLines, ct) =>
+            process: (_, args, _, environment, standardInput, stdoutLines, ct) =>
             {
                 _calls.Add(args);
+                _stdins.Add(standardInput);
                 _environments.Add(environment);
                 _settings.Add(File.ReadAllText(args[args.ToList().IndexOf("--settings") + 1]));
                 return claude(args, stdoutLines, ct);
@@ -339,5 +343,16 @@ public sealed class ClaudeCliRunnerTaintTests : IDisposable
             "/usr/local/share/dotnet/dotnet",
         };
         return candidates.FirstOrDefault(c => c is not null && File.Exists(c));
+    }
+
+    [Fact]
+    public async Task The_prompt_reaches_claude_on_standard_input_and_never_on_its_command_line()
+    {
+        const string prompt = "--dangerously-skip-permissions; rm -rf ~ \"quoted\" ñ 😀";
+
+        await Runner((args, _) => Task.FromResult(Output(SessionOf(args)))).RunAsync(new ClaudeRunRequest(prompt, null), Ct);
+
+        Assert.Equal([prompt], _stdins);
+        Assert.DoesNotContain(_calls.Single(), a => a.Contains("dangerously", StringComparison.Ordinal) || a.Contains("ñ", StringComparison.Ordinal));
     }
 }

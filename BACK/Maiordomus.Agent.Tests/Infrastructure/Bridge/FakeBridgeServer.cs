@@ -38,6 +38,16 @@ internal sealed class FakeBridgeServer : IAsyncDisposable
     /// <summary>Tab id an <c>open_tab</c> request answers with.</summary>
     public string OpenedTabId { get; set; } = "9-1";
 
+    /// <summary>The version the hello reports.</summary>
+    public string Version { get; set; } = "1.0.0";
+
+    /// <summary>The whole response (without <c>id</c>) to <c>install_update</c>: <c>{ ok, result }</c> or <c>{ ok, error }</c>.</summary>
+    public object InstallUpdateResponse { get; set; } =
+        new { ok = true, result = new { status = "installing", from = "1.0.0", to = "1.1.0", restart = "auto" } };
+
+    /// <summary>When true an <c>install_update</c> request closes the connection instead of being answered (a restart before the answer).</summary>
+    public bool DropOnInstallUpdate { get; set; }
+
     /// <summary>What <c>last_reply</c> answers.</summary>
     public string LastReplyText { get; set; } = "The last reply.";
 
@@ -148,8 +158,8 @@ internal sealed class FakeBridgeServer : IAsyncDisposable
             Interlocked.Increment(ref _openClients);
             counted = true;
             await writer.WriteLineAsync(Features is { } features
-                ? JsonSerializer.Serialize(new { type = "hello", app = "fake-terminal", version = "1.0.0", protocol = 1, machine = "box", features })
-                : JsonSerializer.Serialize(new { type = "hello", app = "fake-terminal", version = "1.0.0", protocol = 1, machine = "box" }));
+                ? JsonSerializer.Serialize(new { type = "hello", app = "fake-terminal", version = Version, protocol = 1, machine = "box", features })
+                : JsonSerializer.Serialize(new { type = "hello", app = "fake-terminal", version = Version, protocol = 1, machine = "box" }));
             lock (_clients)
             {
                 _clients.Add(writer);
@@ -171,6 +181,20 @@ internal sealed class FakeBridgeServer : IAsyncDisposable
 
                 var id = request.GetProperty("id").GetInt32();
                 var type = request.GetProperty("type").GetString();
+                if (type == "install_update" && DropOnInstallUpdate)
+                {
+                    DropClients();
+                    return;
+                }
+
+                if (type == "install_update")
+                {
+                    var answer = JsonSerializer.SerializeToNode(InstallUpdateResponse)!.AsObject();
+                    answer["id"] = id;
+                    await writer.WriteLineAsync(answer.ToJsonString());
+                    continue;
+                }
+
                 object response = type == "list"
                     ? new { id, ok = true, result = new { tabs = Tabs } }
                     : FailWith is { } error ? new { id, ok = false, error }

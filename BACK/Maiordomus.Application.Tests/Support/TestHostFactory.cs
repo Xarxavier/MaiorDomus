@@ -91,6 +91,8 @@ public sealed class TestHostFactory : WebApplicationFactory<Program>
             // The Postgres search needs real SQL; the in-memory one reads the same test database.
             services.RemoveAll<IObservationSearch>();
             services.AddScoped<IObservationSearch, InMemoryObservationSearch>();
+            services.RemoveAll<IMessageSearch>();
+            services.AddScoped<IMessageSearch, InMemoryMessageSearch>();
             // The atomic attempt counter uses ExecuteUpdate, which needs real SQL as well.
             services.RemoveAll<ILoginCodeAttempts>();
             services.AddScoped<ILoginCodeAttempts, InMemoryLoginCodeAttempts>();

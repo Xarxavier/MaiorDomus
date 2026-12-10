@@ -1,15 +1,24 @@
 using Maiordomus.Agent.Protocol;
+using Maiordomus.Shared;
 
 namespace Maiordomus.Agent.Application;
 
 /// <summary>
 /// Turns one <see cref="PromptFrame"/> into exactly one <see cref="ReplyFrame"/> or <see cref="ErrorFrame"/>.
 /// The timeout is owned here (not by the runner) so it is enforced the same way for every adapter
-/// and can be tested with a fake clock.
+/// and can be tested with a fake clock. A run that starts a new Claude session gets the server's record of the conversation
+/// (<see cref="PromptFrame.Context"/>) in front of the user's text, and a resumed one the turns other machines answered
+/// meanwhile (<see cref="PromptFrame.CatchUp"/>); both are untrusted data and never logged.
 /// </summary>
 internal sealed class PromptProcessor(IClaudeRunner runner, TimeProvider time, TimeSpan timeout, Action<string>? log = null)
 {
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromMinutes(10);
+
+    /// <summary>Protocol limit of <see cref="PromptFrame.Context"/> (the server sends at most 16 000); a longer one is ignored.</summary>
+    public const int MaxContextLength = 24_000;
+
+    /// <summary>Protocol limit of <see cref="PromptFrame.CatchUp"/> (the server sends at most 12 000); a longer one is ignored.</summary>
+    public const int MaxCatchUpLength = 16_000;
 
     // Conversations reset since their last prompt. A prompt can already be queued on the server with
     // the old session id when the user asks for a fresh start, so the next prompt ignores it.
@@ -33,8 +42,15 @@ internal sealed class PromptProcessor(IClaudeRunner runner, TimeProvider time, T
     /// While Claude runs, each tool it starts is relayed as a <see cref="ProgressFrame"/> (valid names only), always before the
     /// turn's reply or error and never after it.
     /// </remarks>
-    public async Task ProcessAsync(PromptFrame prompt, IAgentConnection connection, CancellationToken ct, CancellationToken cancel = default)
+    /// <param name="handingBack">
+    /// Called just before the prompt is handed back to the server (<see cref="ErrorFrame.ClaudeSessionNotFound"/>), so the caller
+    /// forgets it in time for the server's resend, which may arrive at once.
+    /// </param>
+    /// <returns>True when the prompt was handed back to the server instead of answered.</returns>
+    public async Task<bool> ProcessAsync(
+        PromptFrame prompt, IAgentConnection connection, CancellationToken ct, CancellationToken cancel = default, Action? handingBack = null)
     {
+        var requeue = false;
         string? sessionId;
         lock (_gate)
         {
@@ -43,6 +59,11 @@ internal sealed class PromptProcessor(IClaudeRunner runner, TimeProvider time, T
 
         // A fresh session (reset, or none yet) has no mail in it, whatever the server said about the old one.
         var sessionTainted = sessionId is not null && prompt.SessionTainted;
+        var context = WithinLimit(prompt.Context, MaxContextLength, "context", prompt.Id);
+        var catchUp = WithinLimit(prompt.CatchUp, MaxCatchUpLength, "catch-up", prompt.Id);
+        // A new session learns the conversation from the server's context, a resumed one only what it missed. A run that
+        // starts tainted could not save the summary anyway (it is a write tool), so it is not asked to.
+        var text = PromptPreamble.Compose(sessionId is null ? context : catchUp, prompt.Text, prompt.SummaryDue && !sessionTainted);
         var progress = new ProgressRelay(prompt.Id, connection, ct, log);
         var observer = new ClaudeRunObserver(progress.Report);
         // Taint of a resumed session that turned out to be missing: kept on an error of the retry, never on its reply.
@@ -55,19 +76,39 @@ internal sealed class PromptProcessor(IClaudeRunner runner, TimeProvider time, T
         AgentFrame response;
         try
         {
-            var result = await runner.RunAsync(new ClaudeRunRequest(prompt.Text, sessionId, sessionTainted, observer), linked.Token);
-            if (result.Status == ClaudeRunStatus.SessionNotFound && sessionId is not null)
+            var result = await runner.RunAsync(new ClaudeRunRequest(text, sessionId, sessionTainted, observer), linked.Token);
+            if (result.Status == ClaudeRunStatus.SessionNotFound && sessionId is not null && cancel.IsCancellationRequested)
+            {
+                // The user stopped this turn while the session turned out to be missing: it is neither handed back nor retried,
+                // but answered as stopped (below), keeping the missing session's taint.
+                missingSessionTainted = sessionTainted || result.Tainted;
+                cancel.ThrowIfCancellationRequested();
+            }
+
+            // Nothing to start a new session with: the server forgets this machine's session and sends the prompt again as a new
+            // session with the conversation's context.
+            requeue = result.Status == ClaudeRunStatus.SessionNotFound && sessionId is not null && context is null && prompt.RequeueOnMissingSession;
+            if (requeue)
+            {
+                log?.Invoke($"Session {sessionId} not found on this machine; asking the server to send prompt {prompt.Id} again.");
+            }
+            else if (result.Status == ClaudeRunStatus.SessionNotFound && sessionId is not null)
             {
                 // The session's files are gone from this machine: the server would send its id again with every message,
-                // so this prompt runs once more as a new session, whose id the reply carries. A new session has no mail in it.
+                // so this prompt runs once more as a new session, whose id the reply carries. A new session has no mail in it,
+                // and it learns the conversation from the server's context (a catch-up only fits the lost session).
                 log?.Invoke($"Session {sessionId} not found on this machine; starting a new one for prompt {prompt.Id}.");
                 missingSessionTainted = sessionTainted || result.Tainted;
                 sessionTainted = false;
                 observer = new ClaudeRunObserver(progress.Report);
-                result = await runner.RunAsync(new ClaudeRunRequest(prompt.Text, null, false, observer), linked.Token);
+                result = await runner.RunAsync(new ClaudeRunRequest(PromptPreamble.Compose(context, prompt.Text, prompt.SummaryDue), null, false, observer), linked.Token);
             }
 
-            if (result is { Status: ClaudeRunStatus.Succeeded, Text: not null, SessionId: not null })
+            if (requeue)
+            {
+                response = new ErrorFrame(prompt.Id, ErrorFrame.ClaudeSessionNotFound, sessionTainted || result.Tainted);
+            }
+            else if (result is { Status: ClaudeRunStatus.Succeeded, Text: not null, SessionId: not null })
             {
                 response = new ReplyFrame(prompt.Id, result.Text, result.SessionId, result.Tainted);
             }
@@ -110,7 +151,25 @@ internal sealed class PromptProcessor(IClaudeRunner runner, TimeProvider time, T
             await progress.CloseAsync();
         }
 
+        if (requeue)
+        {
+            handingBack?.Invoke();
+        }
+
         await connection.SendAsync(response, ct);
+        return requeue;
+    }
+
+    /// <summary>A server field over its protocol limit is ignored (the run goes on without it); only its length is logged.</summary>
+    private string? WithinLimit(string? field, int limit, string name, string promptId)
+    {
+        if (field is null || field.Length <= limit)
+        {
+            return field;
+        }
+
+        log?.Invoke($"Ignored the {name} of prompt {promptId}: {field.Length} characters, over the limit of {limit}.");
+        return null;
     }
 
     /// <summary>

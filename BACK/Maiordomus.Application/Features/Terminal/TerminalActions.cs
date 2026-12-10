@@ -31,7 +31,7 @@ public sealed class TerminalActions(
     IServiceScopeFactory scopes,
     TimeProvider time,
     ILogger<TerminalActions> logger,
-    TerminalOutbox outbox)
+    TerminalOutbox outbox) : ITerminalUpdateNotices
 {
     public static readonly TimeSpan ConfirmationWindow = TimeSpan.FromMinutes(10);
 
@@ -43,6 +43,12 @@ public sealed class TerminalActions(
 
     /// <summary>The agent gives the terminal 10 seconds to answer.</summary>
     public static readonly TimeSpan TerminalTimeout = TimeSpan.FromSeconds(30);
+
+    /// <summary>The agent gives the terminal 30 seconds to check for an update (a live network check); this leaves room for its answer.</summary>
+    public static readonly TimeSpan UpdateTimeout = TimeSpan.FromSeconds(45);
+
+    /// <summary>How long news of a confirmed update is accepted (the agent follows one for at most 24 hours).</summary>
+    public static readonly TimeSpan UpdateNoticeWindow = TimeSpan.FromHours(25);
 
     public const int MaxPendingPerUser = 10;
 
@@ -70,6 +76,12 @@ public sealed class TerminalActions(
     private const int NoteReserve = 100;
 
     private readonly ConcurrentDictionary<string, PendingTerminalAction> _pending = new(StringComparer.Ordinal);
+
+    /// <summary>Updates the users confirmed, by user, machine and terminal instance, until their final notice or expiry.</summary>
+    private readonly ConcurrentDictionary<(Guid UserId, string Machine, string Instance), ConfirmedUpdate> _updates = new();
+
+    /// <summary>Confirmed updates still awaiting news; for tests and diagnostics.</summary>
+    public int FollowedUpdateCount => _updates.Count;
 
     /// <summary>Pending actions of every user; for tests and diagnostics.</summary>
     public int PendingCount => _pending.Count;
@@ -179,11 +191,109 @@ public sealed class TerminalActions(
     }
 
     /// <summary>
+    /// Asks to update the terminal of a machine to its latest version. The agent first says which terminal that is (instance, app,
+    /// version, focused or most recent window; nothing changes), so the user confirms that exact one, and a terminal that cannot
+    /// update itself remotely is refused at once (<c>msnTerminalUpdateUnsupported</c>). A machine whose agent did not announce the
+    /// <c>terminal_update</c> capability (before 0.7.0) would never answer, so it is refused before anything is sent
+    /// (<c>msnTerminalUpdateAgentTooOld</c>). The terminal restarts and resumes its sessions, so, like every acting tool, nothing
+    /// happens until the user confirms it in chat.
+    /// </summary>
+    public async Task<TerminalActionResponse> RequestUpdateAsync(Guid userId, string? machine, CancellationToken ct)
+    {
+        await WorkSelectionAsync(userId, ct);
+        var target = await ResolveMachineAsync(userId, machine, needsTerminal: true, ct);
+        if (!target.CanUpdateTerminal)
+        {
+            throw new BusinessException(ErrorCodes.TerminalUpdateAgentTooOld);
+        }
+
+        var asked = await relay.RequestAsync(userId, target.Name, BridgeCommand.UpdateTarget(), ResolveTimeout, ct);
+        switch (asked.Outcome)
+        {
+            case BridgeCommandOutcome.MachineOffline:
+                throw new BusinessException(ErrorCodes.TerminalMachineOffline);
+            case BridgeCommandOutcome.NoBridge:
+                throw new BusinessException(ErrorCodes.TerminalNoTerminal);
+            case BridgeCommandOutcome.WorkDisabled:
+                throw new BusinessException(ErrorCodes.WorkDisabled);
+        }
+
+        if (!asked.Ok && asked.Error == "update_unsupported")
+        {
+            throw new BusinessException(ErrorCodes.TerminalUpdateUnsupported);
+        }
+
+        if (!asked.Ok || asked.Target is not { } terminal)
+        {
+            throw new BusinessException(ErrorCodes.TerminalAgentUnavailable);
+        }
+
+        var lines = new List<string>
+        {
+            "🤖 Your Claude asks to update the terminal.",
+            $"PC: {target.Name}",
+            $"Terminal: {terminal.App} {terminal.Version ?? "(version unknown)"}",
+            $"Window: {(terminal.Focused ? "the one with the focused tab" : "the most recently started one")}",
+            "It installs its latest version and restarts; its tabs and Claude sessions resume. "
+                + "If processes are running in it, it asks you on that PC before restarting.",
+        };
+        return await AskAsync(userId, lines, null, key => new PendingTerminalAction(
+            key, userId, TerminalActionKind.UpdateTerminal, target.Name, Expiry(), Instance: terminal.Instance), ct);
+    }
+
+    /// <summary>
+    /// News of a terminal update from the user's agent. Shown only for an update this user confirmed on that machine and terminal
+    /// instance that has not finished nor expired: a final notice (<c>updated</c>, <c>same_version</c>) ends it, each gentle one
+    /// (<c>not_restarted</c>, <c>not_returned</c>) is shown once. Everything else is dropped.
+    /// </summary>
+    public async Task TerminalUpdatedAsync(Guid userId, BridgeTerminalUpdated update, CancellationToken ct)
+    {
+        ForgetExpiredUpdates();
+        var key = (userId, update.Machine, update.Instance);
+        if (!_updates.TryGetValue(key, out var confirmed))
+        {
+            logger.LogInformation("Dropped news of a terminal update user {UserId} did not confirm on machine {Machine}.", userId, update.Machine);
+            return;
+        }
+
+        lock (confirmed)
+        {
+            if (confirmed.ExpiresAt <= time.GetUtcNow())
+            {
+                _updates.TryRemove(new KeyValuePair<(Guid, string, string), ConfirmedUpdate>(key, confirmed));
+                return;
+            }
+
+            if (update.IsFinal)
+            {
+                if (!_updates.TryRemove(new KeyValuePair<(Guid, string, string), ConfirmedUpdate>(key, confirmed)))
+                {
+                    return;
+                }
+            }
+            else if (!confirmed.Noticed.Add(update.Status))
+            {
+                return;
+            }
+        }
+
+        try
+        {
+            await notifier.NotifyAsync(userId, TerminalUpdateTexts.Finished(update), ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Telling user {UserId} about a terminal update failed.", userId);
+        }
+    }
+
+    /// <summary>
     /// The user pressed confirm or cancel. <paramref name="key"/> comes from the chat, so it is looked up only
     /// among <paramref name="userId"/>'s own pending actions; an action is decided once, and never after it expired.
     /// </summary>
     public TerminalDecision Decide(Guid userId, string key, bool confirm)
     {
+        ForgetExpiredUpdates();
         if (!_pending.TryGetValue(key, out var action) || action.UserId != userId
             || !_pending.TryRemove(new KeyValuePair<string, PendingTerminalAction>(key, action)))
         {
@@ -201,7 +311,15 @@ public sealed class TerminalActions(
         }
 
         logger.LogInformation("User {UserId} confirmed terminal action {Kind} on machine {Machine}.", userId, action.Kind, action.Machine);
-        return new TerminalDecision(TerminalDecisionOutcome.Started, "On it.", Task.Run(() => ExecuteAsync(action)));
+        ConfirmedUpdate? confirmed = null;
+        if (action.Kind == TerminalActionKind.UpdateTerminal)
+        {
+            // From now on the agent's news of this update may reach the chat.
+            confirmed = new ConfirmedUpdate(time.GetUtcNow() + UpdateNoticeWindow);
+            _updates[(userId, action.Machine, action.Instance!)] = confirmed;
+        }
+
+        return new TerminalDecision(TerminalDecisionOutcome.Started, "On it.", Task.Run(() => ExecuteAsync(action, confirmed)));
     }
 
     /// <summary>
@@ -243,7 +361,8 @@ public sealed class TerminalActions(
             ExpiresAt: action.ExpiresAt);
     }
 
-    private async Task ExecuteAsync(PendingTerminalAction action)
+    /// <param name="confirmed">The confirmation of an update (<see cref="TerminalActionKind.UpdateTerminal"/>) registered by this decision.</param>
+    private async Task ExecuteAsync(PendingTerminalAction action, ConfirmedUpdate? confirmed)
     {
         string? text;
         try
@@ -252,6 +371,7 @@ public sealed class TerminalActions(
             {
                 TerminalActionKind.Clone => await CloneAsync(action),
                 TerminalActionKind.OpenTab => await OpenAsync(action, action.Path!),
+                TerminalActionKind.UpdateTerminal => await UpdateAsync(action, confirmed!),
                 _ => await SendAsync(action),
             };
         }
@@ -298,6 +418,60 @@ public sealed class TerminalActions(
         return result.Ok
             ? $"✅ Opened a Claude tab in {path} on {action.Machine}."
             : $"❌ Could not open a tab in {path} on {action.Machine}: {Reason(action.Machine, result)}.";
+    }
+
+    /// <summary>
+    /// Asks the confirmed terminal instance to install its latest version. While it installs, or when no answer came (it may be
+    /// updating), the agent's later news is accepted (<see cref="TerminalUpdatedAsync"/>); otherwise the update is over. When that
+    /// instance is gone (another window, a restart) nothing is done and the user is asked again for the terminal they are on now.
+    /// Only this decision's own <paramref name="confirmed"/> entry is ended: a newer confirmation of the same terminal stays.
+    /// </summary>
+    private async Task<string> UpdateAsync(PendingTerminalAction action, ConfirmedUpdate confirmed)
+    {
+        var result = await relay.RequestAsync(action.UserId, action.Machine, BridgeCommand.InstallUpdate(action.Instance!), UpdateTimeout, CancellationToken.None);
+        var following = result.Ok
+            ? result.Update?.Status == BridgeUpdate.Installing
+            : result.Outcome == BridgeCommandOutcome.Sent && result.Error is "timeout" or "bridge_unavailable";
+        ForgetExpiredUpdates();
+        if (!following)
+        {
+            _updates.TryRemove(new KeyValuePair<(Guid, string, string), ConfirmedUpdate>((action.UserId, action.Machine, action.Instance!), confirmed));
+        }
+
+        if (result is { Ok: false, Outcome: BridgeCommandOutcome.Sent, Error: "target_changed" })
+        {
+            try
+            {
+                await RequestUpdateAsync(action.UserId, action.Machine, CancellationToken.None);
+                return TerminalUpdateTexts.TargetChanged(action.Machine, askedAgain: true);
+            }
+            catch (BusinessException ex)
+            {
+                logger.LogInformation("Asking user {UserId} again to update the terminal failed: {Code}.", action.UserId, ex.Message);
+                return TerminalUpdateTexts.TargetChanged(action.Machine, askedAgain: false);
+            }
+        }
+
+        return TerminalUpdateTexts.Result(action.Machine, result, r => Reason(action.Machine, r));
+    }
+
+    private void ForgetExpiredUpdates()
+    {
+        var now = time.GetUtcNow();
+        foreach (var (key, confirmed) in _updates.ToArray())
+        {
+            if (confirmed.ExpiresAt <= now)
+            {
+                _updates.TryRemove(new KeyValuePair<(Guid, string, string), ConfirmedUpdate>(key, confirmed));
+            }
+        }
+    }
+
+    /// <summary>An update the user confirmed: until when its news is accepted, and which gentle notices were already shown.</summary>
+    private sealed class ConfirmedUpdate(DateTimeOffset expiresAt)
+    {
+        public DateTimeOffset ExpiresAt { get; } = expiresAt;
+        public HashSet<string> Noticed { get; } = new(StringComparer.Ordinal);
     }
 
     /// <summary>

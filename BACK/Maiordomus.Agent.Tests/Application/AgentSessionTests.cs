@@ -34,6 +34,34 @@ public class AgentSessionTests
     }
 
     [Fact]
+    public async Task A_prompt_requeued_for_a_missing_session_runs_again_when_the_server_resends_it_at_once()
+    {
+        var runner = new FakeClaudeRunner()
+            .Returns(ClaudeRunResult.SessionNotFound("missing"))
+            .Returns(ClaudeRunResult.Success("fresh answer", "s-new"));
+        var connection = new ScriptedConnection(keepOpen: true, new PromptFrame("p-1", "c-1", "hi", "s-gone", RequeueOnMissingSession: true))
+        {
+            // The server requeues on the error and sends the same prompt again, fresh with context, before the agent moves on.
+            Answer = frame => frame is ErrorFrame { Message: ErrorFrame.ClaudeSessionNotFound }
+                ? new PromptFrame("p-1", "c-1", "hi", null, Context: "<maiordomus_context>ctx</maiordomus_context>")
+                : null,
+        };
+        var session = new AgentSession(new PromptProcessor(runner, TimeProvider.System, TimeSpan.FromMinutes(1)));
+
+        var running = session.RunAsync(connection, new HelloFrame("0.7.0", "2"), CancellationToken.None);
+        await connection.WaitForSentAsync(f => f is ReplyFrame);
+        connection.Close();
+        await running;
+
+        Assert.Equal(2, runner.Requests.Count);
+        Assert.Null(runner.Requests[1].ResumeSessionId);
+        Assert.StartsWith("<maiordomus_context>ctx", runner.Requests[1].Prompt);
+        Assert.Equal(
+            [new HelloFrame("0.7.0", "2"), new ErrorFrame("p-1", ErrorFrame.ClaudeSessionNotFound), new ReplyFrame("p-1", "fresh answer", "s-new")],
+            connection.Sent);
+    }
+
+    [Fact]
     public async Task Clone_commands_go_to_the_workspace_and_get_a_result_without_one()
     {
         var clone = new WorkspaceCommandFrame("w-1", WorkspaceCommandKind.Clone, "https://github.com/acme/rocket");
@@ -440,8 +468,16 @@ public class AgentSessionTests
                 Sent.Add(frame);
             }
 
+            // A server that answers a frame at once, before the agent has done anything else.
+            if (Answer?.Invoke(frame) is { } answer)
+            {
+                Push(answer);
+            }
+
             return Task.CompletedTask;
         }
+
+        public Func<AgentFrame, ServerFrame?>? Answer { get; init; }
 
         public async Task<ServerFrame?> ReceiveAsync(CancellationToken ct)
         {

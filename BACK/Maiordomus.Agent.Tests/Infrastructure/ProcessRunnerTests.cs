@@ -39,6 +39,31 @@ public class ProcessRunnerTests
     }
 
     [Fact]
+    public async Task A_process_that_exits_without_reading_its_input_is_still_reported_normally()
+    {
+        // Far more than a pipe buffer: the write hits a closed pipe once dotnet has printed its version and exited.
+        var input = new string('x', 32 * 1024 * 1024);
+
+        var result = await ProcessRunner.RunAsync(
+            "dotnet", ["--version"], null, TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken, standardInput: input);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.False(result.TimedOut);
+        Assert.Matches(@"^\d+\.\d+", result.StandardOutput);
+    }
+
+    [Fact]
+    public async Task Cancelling_while_the_input_is_being_written_throws_and_does_not_hang()
+    {
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ProcessRunner.RunAsync(
+            "dotnet", ["--help"], null, TimeSpan.FromSeconds(60), cancelled.Token, standardInput: new string('x', 32 * 1024 * 1024)))
+            .WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
     public async Task Output_within_the_stdout_limit_is_captured_whole()
     {
         var result = await ProcessRunner.RunAsync("dotnet", ["--version"], null, TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken, maxStdoutChars: 1024);

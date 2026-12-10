@@ -17,7 +17,7 @@ public class FrameSerializerTests
     {
         var json = FrameSerializer.Serialize(new HelloFrame("0.1.0", "2.1.0", "desk", HelloFrame.AgentCapabilities));
 
-        Assert.Equal("""{"type":"hello","agentVersion":"0.1.0","claudeVersion":"2.1.0","machine":"desk","capabilities":["cancel","progress"]}""", json);
+        Assert.Equal("""{"type":"hello","agentVersion":"0.1.0","claudeVersion":"2.1.0","machine":"desk","capabilities":["cancel","progress","context","terminal_update"]}""", json);
     }
 
     [Fact]

@@ -49,6 +49,7 @@ internal static class FrameSerializer
             },
             BridgeSendDroppedFrame dropped => SendDropped(dropped),
             BridgeResultFrame result => Result(result),
+            BridgeTerminalUpdateFrame update => TerminalUpdate(update),
             ReplyFrame reply => WithTaint(new JsonObject
             {
                 ["type"] = "reply",
@@ -102,6 +103,12 @@ internal static class FrameSerializer
             "bridge_answer" => ReadBridgeCommand(root, BridgeCommandKind.Answer),
             "bridge_focus" => ReadBridgeCommand(root, BridgeCommandKind.Focus),
             "bridge_last_reply" => ReadBridgeCommand(root, BridgeCommandKind.LastReply),
+            "bridge_install_update" => ReadString(root, "id") is { } updateId
+                ? new BridgeCommandFrame(updateId, BridgeCommandKind.InstallUpdate, string.Empty, null, null, Instance: ReadString(root, "instance"))
+                : null,
+            "bridge_update_target" => ReadString(root, "id") is { } targetId
+                ? new BridgeCommandFrame(targetId, BridgeCommandKind.UpdateTarget, string.Empty, null, null)
+                : null,
             "bridge_open_tab" => ReadString(root, "id") is { } openId && ReadString(root, "cwd") is { } cwd
                 ? new BridgeCommandFrame(openId, BridgeCommandKind.OpenTab, string.Empty, ReadString(root, "prompt"), null, cwd, ReadString(root, "title"),
                     root["claude"] is JsonValue claude && claude.TryGetValue<bool>(out var start) && start)
@@ -192,9 +199,27 @@ internal static class FrameSerializer
             node["error"] = result.Error;
         }
 
-        if (result.Path is not null || result.TabId is not null || result.Exists is not null || result.Text is not null)
+        if (result.Path is not null || result.TabId is not null || result.Exists is not null || result.Text is not null || result.Update is not null
+            || result.Target is not null)
         {
             var details = new JsonObject();
+            if (result.Target is { } target)
+            {
+                details["instance"] = target.Instance;
+                details["app"] = target.App;
+                AddIfSet(details, "version", target.Version);
+                details["focused"] = target.Focused;
+            }
+
+            if (result.Update is { } update)
+            {
+                details["status"] = update.Status;
+                AddIfSet(details, "from", update.From);
+                AddIfSet(details, "to", update.To);
+                AddIfSet(details, "version", update.Version);
+                AddIfSet(details, "restart", update.Restart);
+            }
+
             if (result.Path is not null)
             {
                 details["path"] = result.Path;
@@ -221,6 +246,27 @@ internal static class FrameSerializer
         return node;
     }
 
+    private static JsonObject TerminalUpdate(BridgeTerminalUpdateFrame update)
+    {
+        var node = new JsonObject
+        {
+            ["type"] = "bridge_terminal_update",
+            ["machine"] = update.Machine,
+            ["instance"] = update.Instance,
+            ["status"] = update.Status,
+        };
+        AddIfSet(node, "version", update.Version);
+        return node;
+    }
+
+    private static void AddIfSet(JsonObject node, string name, string? value)
+    {
+        if (value is not null)
+        {
+            node[name] = value;
+        }
+    }
+
     private static BridgeCommandFrame? ReadBridgeCommand(JsonObject root, BridgeCommandKind kind) =>
         ReadString(root, "id") is { } id && ReadString(root, "tabId") is { } tabId
             ? new BridgeCommandFrame(id, kind, tabId, ReadString(root, "text"), ReadString(root, "choice"),
@@ -241,9 +287,21 @@ internal static class FrameSerializer
         }
 
         var sessionId = ReadString(root, "sessionId");
-        var tainted = root["sessionTainted"] is JsonValue value && value.TryGetValue<bool>(out var flag) && flag;
-        return new PromptFrame(id, conversationId, text, string.IsNullOrWhiteSpace(sessionId) ? null : sessionId, tainted);
+        // Absent from servers before 0.7.0 agents existed: the prompt then runs exactly as before.
+        return new PromptFrame(
+            id,
+            conversationId,
+            text,
+            string.IsNullOrWhiteSpace(sessionId) ? null : sessionId,
+            IsTrue(root, "sessionTainted"),
+            ReadString(root, "context") is { Length: > 0 } context ? context : null,
+            ReadString(root, "catchUp") is { Length: > 0 } catchUp ? catchUp : null,
+            IsTrue(root, "summaryDue"),
+            IsTrue(root, "requeueOnMissingSession"));
     }
+
+    private static bool IsTrue(JsonObject root, string name) =>
+        root[name] is JsonValue value && value.TryGetValue<bool>(out var flag) && flag;
 
     /// <summary>Adds <c>"tainted": true</c> only when set, so frames of clean runs stay byte-identical to older agents'.</summary>
     private static JsonObject WithTaint(JsonObject frame, bool tainted)

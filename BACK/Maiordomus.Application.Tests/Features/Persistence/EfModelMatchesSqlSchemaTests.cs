@@ -41,6 +41,11 @@ public class EfModelMatchesSqlSchemaTests
         Assert.Contains(new SqlForeignKey("invitations", ["used_by_user_id"], "users", ["id"], "SET NULL"), keys);
         Assert.Contains(new SqlForeignKey("login_codes", ["invitation_id"], "invitations", ["id"], "CASCADE"), keys);
         Assert.Contains(new SqlForeignKey("finance_transactions", ["account_id", "user_id"], "finance_accounts", ["id", "user_id"], "CASCADE"), keys);
+        // Retention: sessions and summaries go with their conversation and their user.
+        Assert.Contains(new SqlForeignKey("conversation_sessions", ["conversation_id"], "conversations", ["id"], "CASCADE"), keys);
+        Assert.Contains(new SqlForeignKey("conversation_sessions", ["user_id"], "users", ["id"], "CASCADE"), keys);
+        Assert.Contains(new SqlForeignKey("conversation_summaries", ["conversation_id"], "conversations", ["id"], "CASCADE"), keys);
+        Assert.Contains(new SqlForeignKey("conversation_summaries", ["user_id"], "users", ["id"], "CASCADE"), keys);
     }
 
     [Fact]

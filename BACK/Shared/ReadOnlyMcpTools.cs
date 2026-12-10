@@ -22,5 +22,7 @@ internal static class ReadOnlyMcpTools
         "finance_transaction_query",
         "finance_budget_status",
         "terminal_tabs",
+        "conversation_history",
+        "conversation_search",
     ];
 }

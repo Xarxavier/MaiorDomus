@@ -26,6 +26,8 @@ public sealed record BridgeTab(
 /// <summary>
 /// One of the user's machines as the relay sees it. <see cref="BridgeAvailable"/> is true once the
 /// agent reported terminal tabs on its current connection: only then can Work mode drive it.
+/// <see cref="CanUpdateTerminal"/> is true when the connected agent announced the <c>terminal_update</c> capability
+/// (agent 0.7.0): only then does it answer the terminal update commands.
 /// </summary>
 public sealed record MachinePresence(
     string Name,
@@ -33,7 +35,8 @@ public sealed record MachinePresence(
     DateTimeOffset LastSeenAt,
     string? AgentVersion,
     bool BridgeAvailable,
-    IReadOnlyList<BridgeTab> Tabs);
+    IReadOnlyList<BridgeTab> Tabs,
+    bool CanUpdateTerminal = false);
 
 public enum BridgeCommandKind
 {
@@ -53,6 +56,16 @@ public enum BridgeCommandKind
 
     /// <summary>Ask a tab for the last assistant text of its Claude session (<see cref="BridgeCommandResult.Text"/>); changes nothing.</summary>
     LastReply,
+
+    /// <summary>
+    /// Ask the terminal instance <see cref="BridgeCommand.Instance"/> to install its latest version (<c>install_update</c>); answered
+    /// with <see cref="BridgeCommandResult.Update"/>, or <c>target_changed</c> when that instance is gone. It restarts the user's
+    /// terminal, so it only runs after the user confirmed it in chat.
+    /// </summary>
+    InstallUpdate,
+
+    /// <summary>Ask the agent which terminal an update would go to (<see cref="BridgeCommandResult.Target"/>); changes nothing.</summary>
+    UpdateTarget,
 }
 
 /// <summary>
@@ -68,7 +81,8 @@ public sealed record BridgeCommand(
     string? Cwd = null,
     string? Title = null,
     string? Url = null,
-    string? DeliveryId = null)
+    string? DeliveryId = null,
+    string? Instance = null)
 {
     /// <param name="deliveryId">The outbox delivery id, so a terminal that supports it types the text at most once.</param>
     public static BridgeCommand SendText(string tabId, string text, string? deliveryId = null) =>
@@ -88,6 +102,11 @@ public sealed record BridgeCommand(
     public static BridgeCommand CloneRepository(string url) => new(BridgeCommandKind.Clone, string.Empty, Url: url);
 
     public static BridgeCommand LastReply(string tabId) => new(BridgeCommandKind.LastReply, tabId);
+
+    /// <param name="instance">The terminal instance the user confirmed (<see cref="BridgeUpdateTarget.Instance"/>).</param>
+    public static BridgeCommand InstallUpdate(string instance) => new(BridgeCommandKind.InstallUpdate, string.Empty, Instance: instance);
+
+    public static BridgeCommand UpdateTarget() => new(BridgeCommandKind.UpdateTarget, string.Empty);
 
     /// <summary>True for commands a terminal carries out (so the machine needs one); clones are the agent's own work.</summary>
     public bool NeedsTerminal => Kind is not (BridgeCommandKind.ResolveClone or BridgeCommandKind.Clone);
@@ -115,7 +134,8 @@ public enum BridgeCommandOutcome
 /// <see cref="Error"/> (one of <see cref="BridgeRules.ErrorCodes"/>) are the agent's answer, or <c>timeout</c>
 /// / <c>bridge_unavailable</c> when none came. <see cref="Path"/> is a clone's folder (also with
 /// <c>repo_exists</c>), <see cref="Exists"/> whether that folder is already taken, <see cref="TabId"/> a new tab,
-/// <see cref="Text"/> a tab's last assistant text (<see cref="BridgeCommandKind.LastReply"/>).
+/// <see cref="Text"/> a tab's last assistant text (<see cref="BridgeCommandKind.LastReply"/>), <see cref="Update"/> what a
+/// terminal said to <see cref="BridgeCommandKind.InstallUpdate"/>.
 /// </summary>
 public sealed record BridgeCommandResult(
     BridgeCommandOutcome Outcome,
@@ -124,11 +144,56 @@ public sealed record BridgeCommandResult(
     string? Path = null,
     string? TabId = null,
     bool Exists = false,
-    string? Text = null)
+    string? Text = null,
+    BridgeUpdate? Update = null,
+    BridgeUpdateTarget? Target = null)
 {
     public static BridgeCommandResult NotSent(BridgeCommandOutcome outcome) => new(outcome, false);
 
     public static BridgeCommandResult Failed(string error) => new(BridgeCommandOutcome.Sent, false, error);
+}
+
+/// <summary>
+/// A terminal's answer to <c>install_update</c> (docs/TERMINAL-BRIDGE.md). <see cref="Status"/> is one of
+/// <see cref="Installing"/>, <see cref="UpToDate"/> or <see cref="InProgress"/>. Versions come from the user's machine:
+/// each is null unless it passed <see cref="BridgeRules.IsValidVersion"/>. <see cref="From"/> and <see cref="To"/> are the
+/// versions of an install (<see cref="To"/> also of one in progress), <see cref="Version"/> the current one when up to date.
+/// <see cref="AutoRestart"/> is true only when the terminal said it restarts on its own (<c>restart: "auto"</c>); otherwise
+/// it installed and waits for the user to confirm the restart on that machine.
+/// </summary>
+public sealed record BridgeUpdate(string Status, string? From = null, string? To = null, string? Version = null, bool AutoRestart = false)
+{
+    public const string Installing = "installing";
+    public const string UpToDate = "up_to_date";
+    public const string InProgress = "in_progress";
+
+    public static bool IsKnownStatus(string? status) => status is Installing or UpToDate or InProgress;
+}
+
+/// <summary>
+/// The terminal an update would go to, as the agent reports it: <see cref="Instance"/> (its process id, see
+/// <see cref="BridgeRules.IsValidInstance"/>), <see cref="App"/> (checked by <see cref="BridgeRules.IsValidApp"/>, else
+/// <c>terminal</c>), <see cref="Version"/> (null unless valid) and whether it is the window with the focused tab (else the most recent).
+/// </summary>
+public sealed record BridgeUpdateTarget(string Instance, string App, string? Version, bool Focused);
+
+/// <summary>
+/// What the agent reports about an update it asked terminal <see cref="Instance"/> for. Final: <see cref="Updated"/> (a terminal of
+/// that app is back on <see cref="Version"/>) or <see cref="SameVersion"/> (back but still on <see cref="Version"/>). Gentle:
+/// <see cref="NotRestarted"/> (it was to restart by itself and kept its connection) and <see cref="NotReturned"/> (it closed for the
+/// update and has not come back). <see cref="Version"/> is checked by <see cref="BridgeRules.IsValidVersion"/>.
+/// </summary>
+public sealed record BridgeTerminalUpdated(string Machine, string Instance, string Status, string? Version)
+{
+    public const string Updated = "updated";
+    public const string SameVersion = "same_version";
+    public const string NotRestarted = "not_restarted";
+    public const string NotReturned = "not_returned";
+
+    public static bool IsKnownStatus(string? status) => status is Updated or SameVersion or NotRestarted or NotReturned;
+
+    /// <summary>The update is over: no further notice about it is shown.</summary>
+    public bool IsFinal => Status is Updated or SameVersion;
 }
 
 /// <summary>A Claude turn ended in a tab (<c>working</c> → <c>idle</c>); <see cref="Text"/> is its last assistant text.</summary>

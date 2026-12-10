@@ -34,7 +34,7 @@ public class TerminalToolsTests
     private static readonly Guid Bob = Guid.NewGuid();
 
     private static readonly MachinePresence Desk = new("desk", true, TestClock.DefaultStart, "0.3.0", true,
-        [new BridgeTab("12-1", "api", BridgeTabState.Idle, true, true, null, "/srv/dev/api")]);
+        [new BridgeTab("12-1", "api", BridgeTabState.Idle, true, true, null, "/srv/dev/api")], CanUpdateTerminal: true);
     private static readonly MachinePresence Laptop = new("laptop", true, TestClock.DefaultStart, "0.3.0", true, [new BridgeTab("7-1", "web", BridgeTabState.Working, false, true, null)]);
     private static readonly MachinePresence Server = new("server", true, TestClock.DefaultStart, "0.3.0", false, []);
 
@@ -543,5 +543,335 @@ public class TerminalToolsTests
         Assert.Empty(_relay.Requests);
         Assert.Equal(0, _actions.PendingCount);
         Assert.Empty(_telegram.Sent);
+    }
+
+    private static readonly BridgeCommandResult DeskTarget =
+        new(BridgeCommandOutcome.Sent, true, Target: new BridgeUpdateTarget("4242", "term", "1.11.1", Focused: true));
+
+    private static readonly BridgeCommandResult Installing =
+        new(BridgeCommandOutcome.Sent, true, Update: new BridgeUpdate(BridgeUpdate.Installing, "1.11.1", "1.12.0", AutoRestart: true));
+
+    /// <summary>Asks for an update of desk's terminal and confirms it; returns once its result is in the chat.</summary>
+    private async Task<string> ConfirmUpdateAsync(BridgeCommandResult answer)
+    {
+        await LinkAsync();
+        _relay.Results[BridgeCommandKind.UpdateTarget] = DeskTarget;
+        _relay.Results[BridgeCommandKind.InstallUpdate] = answer;
+        var result = await Tools(Ana).UpdateAsync(ct: Ct);
+        await Press($"ok:{result.Id}");
+        return await WaitForChatAsync(AnaChat, t => t.Contains(" on desk", StringComparison.Ordinal));
+    }
+
+    private static BridgeTerminalUpdated News(string status, string? version = null, string instance = "4242", string machine = "desk") =>
+        new(machine, instance, status, version);
+
+    private int ChatCount(long chat)
+    {
+        lock (_telegram.Sent)
+        {
+            return _telegram.Sent.Count(m => m.ChatId == chat);
+        }
+    }
+
+    [Fact]
+    public async Task Updating_the_terminal_names_the_terminal_and_window_and_waits_for_a_confirmation()
+    {
+        await LinkAsync();
+        _relay.Results[BridgeCommandKind.UpdateTarget] = DeskTarget;
+
+        var result = await Tools(Ana).UpdateAsync(ct: Ct);
+
+        Assert.Equal(TerminalActionResponse.AwaitingConfirmation, result.Status);
+        Assert.Equal("desk", result.Machine);
+        var (_, machine, command, timeout) = Assert.Single(_relay.Requests);
+        Assert.Equal(("desk", BridgeCommand.UpdateTarget(), TerminalActions.ResolveTimeout), (machine, command, timeout));
+        var (_, _, text, keyboard) = Assert.Single(_telegram.WithKeyboard);
+        Assert.Contains("update the terminal", text);
+        Assert.Contains("PC: desk", text);
+        Assert.Contains("Terminal: term 1.11.1", text);
+        Assert.Contains("Window: the one with the focused tab", text);
+        Assert.Contains(TerminalActions.Footer, text);
+        Assert.Equal(new TelegramButton("✅ Hacer", $"ok:{result.Id}"), Assert.Single(keyboard.Rows)[0]);
+    }
+
+    [Fact]
+    public async Task The_most_recent_window_and_an_unknown_version_are_said_so()
+    {
+        await LinkAsync();
+        _relay.Results[BridgeCommandKind.UpdateTarget] = new(BridgeCommandOutcome.Sent, true, Target: new BridgeUpdateTarget("4242", "terminal", null, Focused: false));
+
+        await Tools(Ana).UpdateAsync(ct: Ct);
+
+        var text = Assert.Single(_telegram.WithKeyboard).Text;
+        Assert.Contains("Terminal: terminal (version unknown)", text);
+        Assert.Contains("Window: the most recently started one", text);
+    }
+
+    [Fact]
+    public async Task A_terminal_too_old_to_update_is_refused_before_any_confirmation()
+    {
+        await LinkAsync();
+        _relay.Results[BridgeCommandKind.UpdateTarget] = BridgeCommandResult.Failed("update_unsupported");
+
+        var error = await Assert.ThrowsAsync<McpException>(() => Tools(Ana).UpdateAsync(ct: Ct));
+
+        Assert.Equal(ErrorCodes.TerminalUpdateUnsupported, error.Message);
+        Assert.Empty(_telegram.WithKeyboard);
+    }
+
+    [Fact]
+    public async Task An_agent_too_old_to_update_the_terminal_is_refused_at_once_without_asking_it_anything()
+    {
+        await LinkAsync();
+        _relay.Machines[Ana] = [Desk with { CanUpdateTerminal = false }];
+        _relay.Results[BridgeCommandKind.UpdateTarget] = DeskTarget;
+
+        var error = await Assert.ThrowsAsync<McpException>(() => Tools(Ana).UpdateAsync(ct: Ct));
+
+        Assert.Equal(ErrorCodes.TerminalUpdateAgentTooOld, error.Message);
+        Assert.NotEqual(ErrorCodes.TerminalUpdateUnsupported, error.Message);
+        Assert.Empty(_relay.Requests);
+        Assert.Empty(_telegram.WithKeyboard);
+        Assert.Equal(0, _actions.PendingCount);
+    }
+
+    [Fact]
+    public async Task An_agent_that_does_not_say_the_target_leaves_nothing_pending()
+    {
+        await LinkAsync();
+        _relay.Results[BridgeCommandKind.UpdateTarget] = BridgeCommandResult.Failed("timeout");
+
+        var error = await Assert.ThrowsAsync<McpException>(() => Tools(Ana).UpdateAsync(ct: Ct));
+
+        Assert.Equal(ErrorCodes.TerminalAgentUnavailable, error.Message);
+        Assert.Equal(0, _actions.PendingCount);
+    }
+
+    [Fact]
+    public async Task Cancelling_an_update_runs_nothing_and_accepts_no_news()
+    {
+        await LinkAsync();
+        _relay.Results[BridgeCommandKind.UpdateTarget] = DeskTarget;
+        var result = await Tools(Ana).UpdateAsync(ct: Ct);
+
+        await Press($"no:{result.Id}");
+        await _actions.TerminalUpdatedAsync(Ana, News(BridgeTerminalUpdated.Updated, "1.12.0"), Ct);
+
+        Assert.DoesNotContain(_relay.Requests, r => r.Command.Kind == BridgeCommandKind.InstallUpdate);
+        Assert.Equal(0, _actions.FollowedUpdateCount);
+        Assert.DoesNotContain(_telegram.Sent, m => m.Text.Contains("updated", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Updating_needs_a_machine_with_a_terminal()
+    {
+        await LinkAsync();
+        _relay.Machines[Ana] = [Server];
+
+        var error = await Assert.ThrowsAsync<McpException>(() => Tools(Ana).UpdateAsync(machine: "server", ct: Ct));
+
+        Assert.Equal(ErrorCodes.TerminalNoTerminal, error.Message);
+        Assert.Empty(_telegram.WithKeyboard);
+    }
+
+    public static TheoryData<BridgeCommandResult, string> UpdateOutcomes => new()
+    {
+        {
+            Installing,
+            "🔄 Updating the terminal on desk from 1.11.1 to 1.12.0; it restarts and resumes its sessions. I'll tell you when it is back."
+        },
+        {
+            new BridgeCommandResult(BridgeCommandOutcome.Sent, true, Update: new BridgeUpdate(BridgeUpdate.Installing, "1.11.1", "1.12.0")),
+            "📦 Installed the terminal update on desk from 1.11.1 to 1.12.0. The terminal waits for you to confirm its restart on that PC, "
+                + "because processes are running in it."
+        },
+        {
+            new BridgeCommandResult(BridgeCommandOutcome.Sent, true, Update: new BridgeUpdate(BridgeUpdate.UpToDate, Version: "1.11.1")),
+            "✅ The terminal on desk is already up to date (1.11.1)."
+        },
+        {
+            new BridgeCommandResult(BridgeCommandOutcome.Sent, true, Update: new BridgeUpdate(BridgeUpdate.InProgress, To: "1.12.0")),
+            "⏳ An update of the terminal on desk to 1.12.0 is already under way (installing, or waiting for its restart on that PC)."
+        },
+        {
+            new BridgeCommandResult(BridgeCommandOutcome.Sent, true, Update: new BridgeUpdate(BridgeUpdate.Installing, AutoRestart: true)),
+            "🔄 Updating the terminal on desk; it restarts and resumes its sessions. I'll tell you when it is back."
+        },
+        { BridgeCommandResult.Failed("update_check_failed"), "❌ The terminal on desk could not check for updates; its window shows why." },
+        { BridgeCommandResult.Failed("install_unavailable"), "❌ The terminal on desk could not start the install; its window shows why." },
+        { BridgeCommandResult.Failed("internal"), "❌ The terminal on desk did not start the update; nothing changed. It is safe to try again later." },
+        {
+            BridgeCommandResult.Failed("update_unsupported"),
+            "❌ The terminal on desk is too old to be updated from chat: update it once by hand on that PC."
+        },
+        {
+            BridgeCommandResult.Failed("timeout"),
+            "⏳ The terminal on desk did not answer in time; it may be updating. I'll tell you if it comes back on a new version."
+        },
+        {
+            BridgeCommandResult.Failed("bridge_unavailable"),
+            "⏳ The terminal on desk did not answer in time; it may be updating. I'll tell you if it comes back on a new version."
+        },
+        { BridgeCommandResult.NotSent(BridgeCommandOutcome.MachineOffline), "❌ Could not update the terminal on desk: desk is offline." },
+        { new BridgeCommandResult(BridgeCommandOutcome.Sent, true), "❌ Could not update the terminal on desk: the terminal gave an answer I do not understand." },
+    };
+
+    [Theory]
+    [MemberData(nameof(UpdateOutcomes))]
+    public async Task Confirming_an_update_asks_the_confirmed_terminal_and_posts_its_answer(BridgeCommandResult answer, string expected)
+    {
+        var text = await ConfirmUpdateAsync(answer);
+
+        Assert.Equal(expected, text);
+        var (user, machine, command, timeout) = _relay.Requests[^1];
+        Assert.Equal((Ana, "desk", BridgeCommand.InstallUpdate("4242"), TerminalActions.UpdateTimeout), (user, machine, command, timeout));
+    }
+
+    [Theory]
+    [InlineData(true, 1)]
+    [InlineData(false, 0)]
+    public async Task Only_an_install_under_way_or_an_unanswered_one_keeps_accepting_news(bool installing, int followed)
+    {
+        await ConfirmUpdateAsync(installing ? Installing : new BridgeCommandResult(BridgeCommandOutcome.Sent, true, Update: new BridgeUpdate(BridgeUpdate.UpToDate)));
+
+        Assert.Equal(followed, _actions.FollowedUpdateCount);
+    }
+
+    [Fact]
+    public async Task A_confirmed_update_shows_each_gentle_notice_once_and_one_final_notice()
+    {
+        await ConfirmUpdateAsync(Installing);
+        var before = ChatCount(AnaChat);
+
+        await _actions.TerminalUpdatedAsync(Ana, News(BridgeTerminalUpdated.NotRestarted), Ct);
+        await _actions.TerminalUpdatedAsync(Ana, News(BridgeTerminalUpdated.NotRestarted), Ct);
+        await _actions.TerminalUpdatedAsync(Ana, News(BridgeTerminalUpdated.NotReturned), Ct);
+        await _actions.TerminalUpdatedAsync(Ana, News(BridgeTerminalUpdated.Updated, "1.12.0"), Ct);
+        await _actions.TerminalUpdatedAsync(Ana, News(BridgeTerminalUpdated.SameVersion, "1.11.1"), Ct);
+        await _actions.TerminalUpdatedAsync(Ana, News(BridgeTerminalUpdated.Updated, "1.12.0"), Ct);
+
+        List<string> shown;
+        lock (_telegram.Sent)
+        {
+            shown = [.. _telegram.Sent.Where(m => m.ChatId == AnaChat).Skip(before).Select(m => m.Text)];
+        }
+
+        Assert.Equal(
+            [
+                "⚠️ The terminal on desk has not restarted since its update started: it may be waiting for your confirmation on that PC, "
+                    + "or the install failed. The terminal window shows which.",
+                "⚠️ The terminal on desk closed for its update and has not come back yet: it may still be installing, or the install failed. "
+                    + "The terminal window shows which.",
+                "✅ The terminal on desk was updated to 1.12.0.",
+            ],
+            shown);
+        Assert.Equal(0, _actions.FollowedUpdateCount);
+    }
+
+    [Fact]
+    public async Task A_return_on_the_old_version_is_one_final_notice()
+    {
+        await ConfirmUpdateAsync(Installing);
+
+        await _actions.TerminalUpdatedAsync(Ana, News(BridgeTerminalUpdated.SameVersion, "1.11.1"), Ct);
+
+        Assert.Contains(_telegram.Sent, m => m.Text == "⚠️ The terminal on desk restarted but is still on 1.11.1; the update may have failed "
+            + "(the terminal window shows why).");
+        Assert.Equal(0, _actions.FollowedUpdateCount);
+    }
+
+    [Fact]
+    public async Task An_unanswered_install_still_reports_a_later_return_on_a_new_version()
+    {
+        await ConfirmUpdateAsync(BridgeCommandResult.Failed("timeout"));
+
+        await _actions.TerminalUpdatedAsync(Ana, News(BridgeTerminalUpdated.Updated, "1.12.0"), Ct);
+
+        Assert.Contains(_telegram.Sent, m => m.Text == "✅ The terminal on desk was updated to 1.12.0.");
+    }
+
+    [Fact]
+    public async Task News_of_an_update_that_was_not_confirmed_is_dropped()
+    {
+        await ConfirmUpdateAsync(Installing);
+        var before = ChatCount(AnaChat);
+
+        await _actions.TerminalUpdatedAsync(Ana, News(BridgeTerminalUpdated.Updated, "1.12.0", instance: "9999"), Ct);
+        await _actions.TerminalUpdatedAsync(Ana, News(BridgeTerminalUpdated.Updated, "1.12.0", machine: "laptop"), Ct);
+        await _actions.TerminalUpdatedAsync(Bob, News(BridgeTerminalUpdated.Updated, "1.12.0"), Ct);
+
+        Assert.Equal(before, ChatCount(AnaChat));
+        Assert.DoesNotContain(_telegram.Sent, m => m.ChatId == BobChat);
+        Assert.Equal(1, _actions.FollowedUpdateCount);
+    }
+
+    [Fact]
+    public async Task News_after_the_notice_window_is_dropped()
+    {
+        await ConfirmUpdateAsync(Installing);
+        var before = ChatCount(AnaChat);
+
+        _clock.Advance(TerminalActions.UpdateNoticeWindow);
+        await _actions.TerminalUpdatedAsync(Ana, News(BridgeTerminalUpdated.Updated, "1.12.0"), Ct);
+
+        Assert.Equal(before, ChatCount(AnaChat));
+        Assert.Equal(0, _actions.FollowedUpdateCount);
+    }
+
+    [Fact]
+    public async Task An_expired_update_whose_final_news_never_came_is_forgotten_on_the_next_news_of_any_update()
+    {
+        // E.g. Work was off when the final notice arrived, so the hub dropped it and nothing ended the update.
+        await ConfirmUpdateAsync(Installing);
+        _clock.Advance(TerminalActions.UpdateNoticeWindow);
+
+        await _actions.TerminalUpdatedAsync(Bob, News(BridgeTerminalUpdated.Updated, "1.12.0"), Ct);
+
+        Assert.Equal(0, _actions.FollowedUpdateCount);
+    }
+
+    [Fact]
+    public async Task An_earlier_update_that_ends_late_does_not_forget_a_newer_confirmation_of_the_same_terminal()
+    {
+        var release = new TaskCompletionSource();
+        var installs = 0;
+        _relay.Hold = command => command.Kind == BridgeCommandKind.InstallUpdate && Interlocked.Increment(ref installs) == 1
+            ? release.Task
+            : Task.CompletedTask;
+        await LinkAsync();
+        _relay.Results[BridgeCommandKind.UpdateTarget] = DeskTarget;
+        _relay.Results[BridgeCommandKind.InstallUpdate] = Installing;
+
+        var first = await Tools(Ana).UpdateAsync(ct: Ct);
+        await Press($"ok:{first.Id}");
+        for (var i = 0; i < 500 && Volatile.Read(ref installs) == 0; i++)
+        {
+            await Task.Delay(10, Ct);
+        }
+
+        var second = await Tools(Ana).UpdateAsync(ct: Ct);
+        await Press($"ok:{second.Id}");
+        await WaitForChatAsync(AnaChat, t => t.StartsWith("🔄 Updating the terminal on desk", StringComparison.Ordinal));
+        _relay.Results[BridgeCommandKind.InstallUpdate] = new BridgeCommandResult(BridgeCommandOutcome.Sent, true, Update: new BridgeUpdate(BridgeUpdate.UpToDate, Version: "1.11.1"));
+        release.SetResult();
+        await WaitForChatAsync(AnaChat, t => t.Contains("already up to date", StringComparison.Ordinal));
+
+        Assert.Equal(1, _actions.FollowedUpdateCount);
+        await _actions.TerminalUpdatedAsync(Ana, News(BridgeTerminalUpdated.Updated, "1.12.0"), Ct);
+        Assert.Contains(_telegram.Sent, m => m.Text == "✅ The terminal on desk was updated to 1.12.0.");
+    }
+
+    [Fact]
+    public async Task When_the_confirmed_terminal_changed_nothing_is_updated_and_the_user_is_asked_again()
+    {
+        var text = await ConfirmUpdateAsync(BridgeCommandResult.Failed("target_changed"));
+
+        Assert.Equal(
+            "🔁 The terminal on desk changed since you confirmed (another window, or it restarted), so nothing was done. "
+                + "I sent you a new confirmation for the one you are on now.",
+            text);
+        Assert.Equal(2, _telegram.WithKeyboard.Count);
+        Assert.Equal(1, _actions.PendingCount);
+        Assert.Equal(0, _actions.FollowedUpdateCount);
     }
 }

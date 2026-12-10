@@ -131,4 +131,37 @@ public class BridgeFrameSerializerTests
             "\"cwd\":\"/work/api\"",
             FrameSerializer.Serialize(new BridgeTabsFrame("desk", 1, [new TerminalTab("1-1", "api", "idle", false, true, null, "/work/api")])));
     }
+
+    [Fact]
+    public void Install_update_and_update_target_deserialize_without_a_tab()
+    {
+        Assert.Equal(
+            new BridgeCommandFrame("c-5", BridgeCommandKind.InstallUpdate, string.Empty, null, null, Instance: "4242"),
+            FrameSerializer.Deserialize("""{"type":"bridge_install_update","id":"c-5","instance":"4242"}"""));
+        Assert.Equal(
+            new BridgeCommandFrame("c-6", BridgeCommandKind.UpdateTarget, string.Empty, null, null),
+            FrameSerializer.Deserialize("""{"type":"bridge_update_target","id":"c-6"}"""));
+        Assert.Null(FrameSerializer.Deserialize("""{"type":"bridge_install_update"}"""));
+        Assert.Null(FrameSerializer.Deserialize("""{"type":"bridge_update_target"}"""));
+    }
+
+    [Fact]
+    public void Update_results_and_notices_serialize_as_the_contract()
+    {
+        Assert.Equal(
+            """{"type":"bridge_result","id":"c-5","ok":true,"result":{"status":"installing","from":"1.11.1","to":"1.12.0","restart":"auto"}}""",
+            FrameSerializer.Serialize(new BridgeResultFrame("c-5", true, null, Update: new TerminalUpdateResult("installing", "1.11.1", "1.12.0", null, "auto"))));
+        Assert.Equal(
+            """{"type":"bridge_result","id":"c-5","ok":true,"result":{"status":"up_to_date","version":"1.11.1"}}""",
+            FrameSerializer.Serialize(new BridgeResultFrame("c-5", true, null, Update: new TerminalUpdateResult("up_to_date", Version: "1.11.1"))));
+        Assert.Equal(
+            """{"type":"bridge_result","id":"c-6","ok":true,"result":{"instance":"4242","app":"term","version":"1.11.1","focused":true}}""",
+            FrameSerializer.Serialize(new BridgeResultFrame("c-6", true, null, Target: new TerminalUpdateTarget("4242", "term", "1.11.1", true))));
+        Assert.Equal(
+            """{"type":"bridge_terminal_update","machine":"desk","instance":"4242","status":"updated","version":"1.12.0"}""",
+            FrameSerializer.Serialize(new BridgeTerminalUpdateFrame("desk", "4242", BridgeTerminalUpdateFrame.Updated, "1.12.0")));
+        Assert.Equal(
+            """{"type":"bridge_terminal_update","machine":"desk","instance":"4242","status":"not_returned"}""",
+            FrameSerializer.Serialize(new BridgeTerminalUpdateFrame("desk", "4242", BridgeTerminalUpdateFrame.NotReturned, null)));
+    }
 }
