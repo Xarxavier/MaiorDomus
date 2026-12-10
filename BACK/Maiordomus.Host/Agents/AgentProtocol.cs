@@ -30,7 +30,9 @@ public sealed record AgentProgressFrame(Guid Id, string Tool) : AgentFrame;
 /// <param name="Available">False when the agent reports <c>bridges: 0</c>: no terminal is reachable any more.</param>
 public sealed record AgentBridgeTabsFrame(IReadOnlyList<BridgeTab> Tabs, bool Available = true) : AgentFrame;
 
-public sealed record AgentBridgeTurnFinishedFrame(string TabId, string Title, long DurationMs, string Text) : AgentFrame;
+/// <param name="Prompt">The user message that started the turn (<c>prompt</c>, <c>promptTruncated</c>, <c>promptSource</c>,
+/// <c>deliveryId</c>), checked; null when absent or not valid, and from agents or terminals that predate it.</param>
+public sealed record AgentBridgeTurnFinishedFrame(string TabId, string Title, long DurationMs, string Text, BridgeTurnPrompt? Prompt = null) : AgentFrame;
 
 public sealed record AgentBridgeNeedsYouFrame(string TabId, string Title, string Reason, IReadOnlyList<BridgeOption> Options) : AgentFrame;
 
@@ -396,7 +398,24 @@ public static class AgentProtocol
             tabId,
             BridgeRules.Clean(ReadString(root, "title"), BridgeRules.MaxTitleLength),
             duration,
-            BridgeRules.Clean(ReadString(root, "text"), BridgeRules.MaxTextLength, singleLine: false));
+            BridgeRules.Clean(ReadString(root, "text"), BridgeRules.MaxTextLength, singleLine: false),
+            ReadTurnPrompt(root));
+    }
+
+    /// <summary>
+    /// The prompt of a finished turn, or null when there is none worth showing: missing, over
+    /// <see cref="BridgeRules.MaxPromptLength"/>, blank once cleaned, or of an unknown source.
+    /// </summary>
+    private static BridgeTurnPrompt? ReadTurnPrompt(JsonObject root)
+    {
+        var source = ReadString(root, "promptSource");
+        if (!BridgeTurnPrompt.IsKnownSource(source) || BridgeRules.CleanPrompt(ReadString(root, "prompt")) is not { } prompt)
+        {
+            return null;
+        }
+
+        var deliveryId = ReadString(root, "deliveryId");
+        return new BridgeTurnPrompt(prompt, IsTrue(root, "promptTruncated"), source!, BridgeRules.IsValidTabId(deliveryId) ? deliveryId : null);
     }
 
     private static AgentBridgeNeedsYouFrame? ReadNeedsYou(JsonObject root)

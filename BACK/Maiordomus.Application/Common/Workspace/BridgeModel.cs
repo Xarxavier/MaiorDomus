@@ -196,8 +196,27 @@ public sealed record BridgeTerminalUpdated(string Machine, string Instance, stri
     public bool IsFinal => Status is Updated or SameVersion;
 }
 
-/// <summary>A Claude turn ended in a tab (<c>working</c> → <c>idle</c>); <see cref="Text"/> is its last assistant text.</summary>
-public sealed record BridgeTurnFinished(string Machine, string TabId, string Title, long DurationMs, string Text);
+/// <summary>
+/// A Claude turn ended in a tab (<c>working</c> → <c>idle</c>); <see cref="Text"/> is its last assistant text.
+/// <see cref="Prompt"/> is the user message that started the turn, when the terminal reported it (<c>turn_prompt</c>).
+/// </summary>
+public sealed record BridgeTurnFinished(string Machine, string TabId, string Title, long DurationMs, string Text, BridgeTurnPrompt? Prompt = null);
+
+/// <summary>
+/// The user message that started a finished turn, as the terminal reported it: plain text (cleaned, at most
+/// <see cref="BridgeRules.MaxPromptLength"/> characters), whether the terminal cut it, where it was typed
+/// (<see cref="Terminal"/> or <see cref="Bridge"/>, a <c>send_text</c> from chat) and the delivery id when known.
+/// </summary>
+public sealed record BridgeTurnPrompt(string Text, bool Truncated, string Source, string? DeliveryId = null)
+{
+    /// <summary>Typed by the user in the terminal itself.</summary>
+    public const string Terminal = "terminal";
+
+    /// <summary>Came from a <c>send_text</c> request: the user wrote it in chat.</summary>
+    public const string Bridge = "bridge";
+
+    public static bool IsKnownSource(string? source) => source is Terminal or Bridge;
+}
 
 public sealed record BridgeOption(string Choice, string Label);
 

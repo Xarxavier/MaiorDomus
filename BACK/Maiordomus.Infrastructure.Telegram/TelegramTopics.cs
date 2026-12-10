@@ -175,19 +175,27 @@ public sealed class TelegramTopics(ITelegramApi telegram, ITelegramBotInfo botIn
     /// the send is retried; the last chunk carries the buttons. Without a topic the text goes to the chat itself, so
     /// nothing is lost. Returns the id of the last message.
     /// </summary>
-    public async Task<int> SendAsync(Guid userId, long chatId, string key, string title, string text, TelegramKeyboard? keyboard, CancellationToken ct)
+    public Task<int> SendAsync(Guid userId, long chatId, string key, string title, string text, TelegramKeyboard? keyboard, CancellationToken ct) =>
+        SendToTopicAsync(userId, chatId, key, title, thread => SendChunksAsync(chatId, thread, text, keyboard, ct), ct);
+
+    /// <summary>As <see cref="SendAsync"/>, for one message with a quoted part (<see cref="ITelegramApi.SendQuotedMessageAsync"/>).</summary>
+    public Task<int> SendQuotedAsync(Guid userId, long chatId, string key, string title, TelegramQuotedText message, CancellationToken ct) =>
+        SendToTopicAsync(userId, chatId, key, title, thread => telegram.SendQuotedMessageAsync(chatId, thread, message, ct), ct);
+
+    /// <summary>Sends into the topic of this key, created when needed, and once more into a new one when it turns out deleted.</summary>
+    private async Task<int> SendToTopicAsync(Guid userId, long chatId, string key, string title, Func<int?, Task<int>> send, CancellationToken ct)
     {
         var topic = await EnsureAsync(userId, chatId, key, title, ct);
         try
         {
-            return await SendChunksAsync(chatId, topic?.ThreadId, text, keyboard, ct);
+            return await send(topic?.ThreadId);
         }
         catch (TelegramTopicGoneException) when (topic is not null)
         {
             logger.LogInformation("A topic of chat {ChatId} is gone; forgetting it and creating it again.", chatId);
             await ForgetAsync(userId, topic, ct);
             var again = (await CreateAsync(userId, chatId, key, title, topic, ct)).Topic;
-            return await SendChunksAsync(chatId, again?.ThreadId, text, keyboard, ct);
+            return await send(again?.ThreadId);
         }
     }
 

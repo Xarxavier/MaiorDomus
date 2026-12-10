@@ -29,15 +29,7 @@ internal static class FrameSerializer
                 ["bridges"] = tabs.Bridges,
                 ["tabs"] = new JsonArray([.. tabs.Tabs.Select(Tab)]),
             },
-            BridgeTurnFinishedFrame turn => new JsonObject
-            {
-                ["type"] = "bridge_turn_finished",
-                ["machine"] = turn.Machine,
-                ["tabId"] = turn.TabId,
-                ["title"] = turn.Title,
-                ["durationMs"] = turn.DurationMs,
-                ["text"] = turn.Text,
-            },
+            BridgeTurnFinishedFrame turn => TurnFinished(turn),
             BridgeNeedsYouFrame needs => new JsonObject
             {
                 ["type"] = "bridge_needs_you",
@@ -135,6 +127,36 @@ internal static class FrameSerializer
         if (hello.Capabilities is not null)
         {
             node["capabilities"] = new JsonArray([.. hello.Capabilities.Select(c => (JsonNode)JsonValue.Create(c))]);
+        }
+
+        return node;
+    }
+
+    /// <summary>The prompt fields go only with a prompt; <c>promptTruncated</c> only when true, <c>deliveryId</c> only when known.</summary>
+    private static JsonObject TurnFinished(BridgeTurnFinishedFrame turn)
+    {
+        var node = new JsonObject
+        {
+            ["type"] = "bridge_turn_finished",
+            ["machine"] = turn.Machine,
+            ["tabId"] = turn.TabId,
+            ["title"] = turn.Title,
+            ["durationMs"] = turn.DurationMs,
+            ["text"] = turn.Text,
+        };
+        if (turn.Prompt is { } prompt)
+        {
+            node["prompt"] = prompt.Text;
+            node["promptSource"] = prompt.Source;
+            if (prompt.Truncated)
+            {
+                node["promptTruncated"] = true;
+            }
+
+            if (prompt.DeliveryId is not null)
+            {
+                node["deliveryId"] = prompt.DeliveryId;
+            }
         }
 
         return node;

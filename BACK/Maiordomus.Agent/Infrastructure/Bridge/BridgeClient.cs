@@ -19,6 +19,12 @@ internal sealed class BridgeClient : IAsyncDisposable
     public const int MaxLineBytes = 1024 * 1024;
     public static readonly TimeSpan HelloTimeout = TimeSpan.FromSeconds(5);
 
+    /// <summary>
+    /// The optional behaviors the agent asks for in its own hello: <c>turn_prompt</c> (send the user's prompt with
+    /// <c>turn_finished</c>). A terminal that does not know the field ignores it.
+    /// </summary>
+    public static readonly IReadOnlyList<string> ClientFeatures = ["turn_prompt"];
+
     private static readonly JsonSerializerOptions Json = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     private readonly TcpClient _socket;
@@ -52,6 +58,9 @@ internal sealed class BridgeClient : IAsyncDisposable
     /// <summary>The terminal's hello listed <c>install_update</c> in <c>features</c>: it can update itself on request.</summary>
     public bool SupportsInstallUpdate { get; private set; }
 
+    /// <summary>The terminal's hello listed <c>turn_prompt</c> in <c>features</c>: its <c>turn_finished</c> may carry the user's prompt.</summary>
+    public bool SupportsTurnPrompt { get; private set; }
+
     /// <summary>The version the terminal's hello reported, when it passed <see cref="BridgeRules.IsValidVersion"/>.</summary>
     public string? Version { get; private set; }
 
@@ -70,7 +79,11 @@ internal sealed class BridgeClient : IAsyncDisposable
             timeout.CancelAfter(HelloTimeout);
             await socket.ConnectAsync(IPAddress.Loopback, endpoint.Port, timeout.Token);
             client = new BridgeClient(endpoint, socket, onEvent);
-            await client.WriteAsync(new JsonObject { ["type"] = "hello", ["token"] = endpoint.Token, ["client"] = "maiordomus-agent", ["protocol"] = 1 }, timeout.Token);
+            await client.WriteAsync(new JsonObject
+            {
+                ["type"] = "hello", ["token"] = endpoint.Token, ["client"] = "maiordomus-agent", ["protocol"] = 1,
+                ["features"] = new JsonArray([.. ClientFeatures.Select(f => (JsonNode)f)]),
+            }, timeout.Token);
             var hello = await client.ReadObjectAsync(timeout.Token);
             if (hello is null || hello["type"]?.GetValue<string>() != "hello")
             {
@@ -79,6 +92,7 @@ internal sealed class BridgeClient : IAsyncDisposable
 
             client.SupportsDeliveryIds = HasFeature(hello, "delivery_id");
             client.SupportsInstallUpdate = HasFeature(hello, "install_update");
+            client.SupportsTurnPrompt = HasFeature(hello, "turn_prompt");
             client.Version = BridgeRules.VersionOrNull(Str(hello, "version"));
             client._reader = client.ReadLoopAsync();
             var list = await client.RequestAsync(new JsonObject { ["type"] = "list" }, HelloTimeout, ct);
@@ -226,9 +240,10 @@ internal sealed class BridgeClient : IAsyncDisposable
         }
     }
 
+    /// <summary>Only the first 16 entries of <c>features</c> count, each at most 64 characters (the protocol's limits).</summary>
     private static bool HasFeature(JsonObject hello, string feature) =>
         hello["features"] is JsonArray features
-        && features.Any(f => f is JsonValue value && value.TryGetValue<string>(out var name) && name == feature);
+        && features.Take(16).Any(f => f is JsonValue value && value.TryGetValue<string>(out var name) && name is { Length: <= 64 } && name == feature);
 
     private static bool Bool(JsonObject root, string name) =>
         root[name] is JsonValue value && value.TryGetValue<bool>(out var flag) && flag;

@@ -72,6 +72,21 @@ public sealed class TelegramBotApi(ITelegramBotClient client, TimeProvider time,
         }
     }
 
+    public async Task<int> SendQuotedMessageAsync(long chatId, int? threadId, TelegramQuotedText message, CancellationToken ct)
+    {
+        // Entities instead of a parse mode: the quoted text is sent as is and can never be read as markup.
+        MessageEntity[] quote = [new() { Type = MessageEntityType.Blockquote, Offset = message.QuoteOffset, Length = message.QuoteLength }];
+        try
+        {
+            return (await client.SendMessage(chatId, message.Text, entities: quote, messageThreadId: threadId,
+                linkPreviewOptions: NoPreview, cancellationToken: ct)).Id;
+        }
+        catch (ApiRequestException ex) when (threadId is not null && IsTopicGone(ex))
+        {
+            throw new TelegramTopicGoneException("The topic of this message no longer exists.", ex);
+        }
+    }
+
     public async Task<int> CreateTopicAsync(long chatId, string name, CancellationToken ct) =>
         (await client.CreateForumTopic(chatId, name, cancellationToken: ct)).MessageThreadId;
 

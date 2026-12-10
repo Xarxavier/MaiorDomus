@@ -30,15 +30,38 @@ internal sealed class FakeClaudeRunner : IClaudeRunner
     }
 }
 
+/// <summary>
+/// Records what the agent sends. Frames arrive from bridge and timer threads while a test reads them, so <see cref="Sent"/> is
+/// always a snapshot taken under the lock: a test can never enumerate the list while a send changes it.
+/// </summary>
 internal sealed class FakeAgentConnection : IAgentConnection
 {
-    public List<AgentFrame> Sent { get; } = [];
+    private readonly List<AgentFrame> _sent = [];
+
+    public IReadOnlyList<AgentFrame> Sent
+    {
+        get
+        {
+            lock (_sent)
+            {
+                return [.. _sent];
+            }
+        }
+    }
+
+    public void Clear()
+    {
+        lock (_sent)
+        {
+            _sent.Clear();
+        }
+    }
 
     public Task SendAsync(AgentFrame frame, CancellationToken ct)
     {
-        lock (Sent)
+        lock (_sent)
         {
-            Sent.Add(frame);
+            _sent.Add(frame);
         }
 
         return Task.CompletedTask;

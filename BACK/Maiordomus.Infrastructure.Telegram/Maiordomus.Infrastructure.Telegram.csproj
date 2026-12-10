@@ -19,6 +19,7 @@
     <ItemGroup>
         <!-- Shared source, see the header of each file. -->
         <Compile Include="..\Shared\TextSafety.cs" Link="Shared\TextSafety.cs" />
+        <Compile Include="..\Shared\SecretMasker.cs" Link="Shared\SecretMasker.cs" />
     </ItemGroup>
 
 </Project>

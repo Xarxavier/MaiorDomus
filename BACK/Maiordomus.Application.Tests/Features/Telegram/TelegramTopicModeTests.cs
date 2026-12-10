@@ -263,6 +263,260 @@ public class TelegramTopicModeTests
         Assert.Null(message.Keyboard);
     }
 
+    private static BridgeTurnFinished TurnWith(BridgeTurnPrompt? prompt, string text = "Done.") => new("desk", "12-1", "api", 3000, text, prompt);
+
+    [Fact]
+    public async Task A_prompt_typed_at_the_computer_is_quoted_in_the_projects_topic_before_the_reply()
+    {
+        await LinkAsync();
+
+        // A delivery id the outbox does not know is no reason to hide what the terminal says was typed there.
+        await _workspace.TurnFinishedAsync(Ana, TurnWith(new BridgeTurnPrompt("add a login page\nwith tests", false, BridgeTurnPrompt.Terminal, "unknown-1")), Ct);
+
+        var thread = Assert.Single(await _db.AllAsync<TelegramTopic>()).ThreadId;
+        Assert.Equal(
+            [(thread, "🗣 You · from desk · api\nadd a login page\nwith tests"), (thread, "✅ desk · api (3s)\n\nDone.")],
+            _telegram.InTopics.Select(m => (m.ThreadId!.Value, m.Text)));
+        var echo = Assert.Single(_telegram.Quoted).Message;
+        Assert.Equal("add a login page\nwith tests", echo.Text.Substring(echo.QuoteOffset, echo.QuoteLength));
+    }
+
+    [Fact]
+    public async Task An_echo_into_a_deleted_topic_lands_in_the_recreated_one_and_the_reply_follows_it()
+    {
+        await LinkAsync();
+        var gone = (await _topics.EnsureAsync(Ana, AnaChat, Repo, "repo", Ct))!.ThreadId;
+        _telegram.GoneTopics.Add(gone);
+
+        await _workspace.TurnFinishedAsync(Ana, TurnWith(new BridgeTurnPrompt("hello", false, BridgeTurnPrompt.Terminal)), Ct);
+
+        var recreated = Assert.Single(await _db.AllAsync<TelegramTopic>()).ThreadId;
+        Assert.NotEqual(gone, recreated);
+        Assert.Equal(
+            [(recreated, "🗣 You · from desk · api\nhello"), (recreated, "✅ desk · api (3s)\n\nDone.")],
+            _telegram.InTopics.Select(m => (m.ThreadId!.Value, m.Text)));
+    }
+
+    [Fact]
+    public void A_quote_has_no_footer_unless_cut_and_never_ends_in_whitespace_telegram_would_trim()
+    {
+        var echo = TelegramDashboard.PromptEcho(TurnWith(null), new BridgeTurnPrompt("hello\n", false, BridgeTurnPrompt.Terminal));
+
+        Assert.Equal("🗣 You · from desk · api\nhello", echo.Text);
+        Assert.Equal(echo.Text.Length, echo.QuoteOffset + echo.QuoteLength);
+    }
+
+    [Fact]
+    public void The_echo_label_names_the_tab_cleaned_and_capped()
+    {
+        var turn = new BridgeTurnFinished("desk", "12-1", "a‮b" + new string('t', 100), 1, "x");
+
+        var echo = TelegramDashboard.PromptEcho(turn, new BridgeTurnPrompt("hi", false, BridgeTurnPrompt.Terminal));
+
+        Assert.Equal("🗣 You · from desk · ab" + new string('t', TelegramDashboard.MaxEchoTabTitle - 2) + "\nhi", echo.Text);
+        Assert.Equal("🗣 You · from desk · 12-1\nhi", TelegramDashboard.PromptEcho(new BridgeTurnFinished("desk", "12-1", " ", 1, "x"), new BridgeTurnPrompt("hi", false, BridgeTurnPrompt.Terminal)).Text);
+    }
+
+    [Fact]
+    public async Task Secret_shaped_values_in_the_prompt_are_hidden_and_the_footer_says_so()
+    {
+        await LinkAsync();
+        var key = "sk-" + new string('k', 40);
+
+        await _workspace.TurnFinishedAsync(Ana, TurnWith(new BridgeTurnPrompt($"deploy with password=hunter2 and {key}", false, BridgeTurnPrompt.Terminal)), Ct);
+
+        var echo = Assert.Single(_telegram.Quoted).Message;
+        Assert.Equal("🗣 You · from desk · api\ndeploy with password=••• and •••\n" + TelegramBotTexts.SomeValuesHidden, echo.Text);
+        Assert.DoesNotContain("hunter2", echo.Text);
+        Assert.DoesNotContain(key, echo.Text);
+        Assert.Equal("deploy with password=••• and •••", echo.Text.Substring(echo.QuoteOffset, echo.QuoteLength));
+    }
+
+    [Fact]
+    public void A_prompt_the_agent_already_masked_still_says_values_were_hidden_also_when_cut()
+    {
+        var echo = TelegramDashboard.PromptEcho(TurnWith(null), new BridgeTurnPrompt("token: •••", true, BridgeTurnPrompt.Terminal));
+
+        Assert.Equal("🗣 You · from desk · api\ntoken: •••\n" + TelegramBotTexts.Truncated + " " + TelegramBotTexts.SomeValuesHidden, echo.Text);
+    }
+
+    [Fact]
+    public async Task Echo_off_posts_only_the_reply_until_echo_on_and_is_kept_per_user()
+    {
+        await LinkAsync();
+
+        await Send("/echo off");
+        Assert.Equal(TelegramBotTexts.EchoOff, _telegram.Sent[^1].Text);
+        Assert.False(Assert.Single(await _db.AllAsync<WorkspaceSelection>()).EchoPrompts);
+        await Send("/echo");
+        Assert.Equal(TelegramBotTexts.EchoOff, _telegram.Sent[^1].Text);
+        await Send("/echo maybe");
+        Assert.Equal(TelegramBotTexts.EchoUsage, _telegram.Sent[^1].Text);
+
+        await _workspace.TurnFinishedAsync(Ana, TurnWith(new BridgeTurnPrompt("quiet", false, BridgeTurnPrompt.Terminal)), Ct);
+        Assert.Empty(_telegram.Quoted);
+        Assert.Equal("✅ desk · api (3s)\n\nDone.", _telegram.InTopics[^1].Text);
+
+        await Send("/echo on");
+        Assert.Equal(TelegramBotTexts.EchoOn, _telegram.Sent[^1].Text);
+        await _workspace.TurnFinishedAsync(Ana, TurnWith(new BridgeTurnPrompt("loud", false, BridgeTurnPrompt.Terminal)), Ct);
+        Assert.Equal("🗣 You · from desk · api\nloud", Assert.Single(_telegram.Quoted).Message.Text);
+    }
+
+    [Fact]
+    public async Task Echo_in_a_project_topic_is_a_bot_command_never_typed_into_the_tab()
+    {
+        await LinkAsync();
+        var thread = await OpenRepoAsync();
+
+        await Send("/echo off", thread);
+
+        Assert.Empty(TypedInto("desk"));
+        Assert.Equal(TelegramBotTexts.EchoOff, _telegram.Sent[^1].Text);
+        Assert.False(Assert.Single(await _db.AllAsync<WorkspaceSelection>()).EchoPrompts);
+    }
+
+    [Fact]
+    public void A_token_cut_at_the_end_of_a_truncated_prompt_is_hidden_on_the_server_too()
+    {
+        var echo = TelegramDashboard.PromptEcho(TurnWith(null), new BridgeTurnPrompt("here it is: ghp_" + "ab", true, BridgeTurnPrompt.Terminal));
+
+        Assert.Equal("🗣 You · from desk · api\nhere it is: •••\n" + TelegramBotTexts.Truncated + " " + TelegramBotTexts.SomeValuesHidden, echo.Text);
+    }
+
+    [Fact]
+    public async Task Echo_counts_of_quiet_tabs_are_forgotten()
+    {
+        await LinkAsync();
+        await _workspace.TurnFinishedAsync(Ana, TurnWith(new BridgeTurnPrompt("one", false, BridgeTurnPrompt.Terminal)), Ct);
+        Assert.Equal(1, _workspace.TrackedEchoTabs);
+
+        _clock.Advance(TelegramWorkspace.EchoWindow);
+        await _workspace.TurnFinishedAsync(Ana, new BridgeTurnFinished("desk", "12-2", "notes", 1000, "ok", new BridgeTurnPrompt("two", false, BridgeTurnPrompt.Terminal)), Ct);
+
+        Assert.Equal(1, _workspace.TrackedEchoTabs);
+        Assert.Equal(2, _telegram.Quoted.Count);
+    }
+
+    [Fact]
+    public async Task At_most_six_echoes_per_tab_a_minute_the_replies_all_go_out()
+    {
+        await LinkAsync();
+
+        for (var i = 0; i < TelegramWorkspace.MaxEchoesPerTab + 1; i++)
+        {
+            await _workspace.TurnFinishedAsync(Ana, TurnWith(new BridgeTurnPrompt($"step {i}", false, BridgeTurnPrompt.Terminal), $"r{i}"), Ct);
+        }
+
+        Assert.Equal(TelegramWorkspace.MaxEchoesPerTab, _telegram.Quoted.Count);
+        Assert.Equal(TelegramWorkspace.MaxEchoesPerTab + 1, _telegram.InTopics.Count(m => m.Text.StartsWith("✅", StringComparison.Ordinal)));
+
+        _clock.Advance(TelegramWorkspace.EchoWindow);
+        await _workspace.TurnFinishedAsync(Ana, TurnWith(new BridgeTurnPrompt("later", false, BridgeTurnPrompt.Terminal)), Ct);
+        Assert.EndsWith("\nlater", _telegram.Quoted[^1].Message.Text);
+    }
+
+    [Fact]
+    public async Task A_failing_delivery_lookup_costs_the_echo_never_the_reply()
+    {
+        await LinkAsync();
+        var outbox = new Maiordomus.Application.Features.Terminal.TerminalOutbox(_relay, new FailingScopes(), _clock, NullLogger<Maiordomus.Application.Features.Terminal.TerminalOutbox>.Instance);
+        var workspace = new TelegramWorkspace(_telegram, _relay, Scopes(_db, _clock), _clock, NullLogger<TelegramWorkspace>.Instance, _background, _topics, outbox);
+
+        await workspace.TurnFinishedAsync(Ana, TurnWith(new BridgeTurnPrompt("hi", false, BridgeTurnPrompt.Terminal, Guid.NewGuid().ToString())), Ct);
+
+        Assert.Empty(_telegram.Quoted);
+        Assert.Equal("✅ desk · api (3s)\n\nDone.", Assert.Single(_telegram.InTopics).Text);
+    }
+
+    /// <summary>A database that cannot be reached: every scope fails to open.</summary>
+    private sealed class FailingScopes : Microsoft.Extensions.DependencyInjection.IServiceScopeFactory
+    {
+        public Microsoft.Extensions.DependencyInjection.IServiceScope CreateScope() => throw new InvalidOperationException("database down");
+    }
+
+    [Fact]
+    public async Task Markup_and_links_in_the_prompt_are_quoted_as_typed_never_parsed()
+    {
+        await LinkAsync();
+        const string typed = "<b>bold</b> *star* _u_ [site](https://example.com) &amp; `code`";
+
+        await _workspace.TurnFinishedAsync(Ana, TurnWith(new BridgeTurnPrompt(typed, false, BridgeTurnPrompt.Terminal)), Ct);
+
+        var echo = Assert.Single(_telegram.Quoted).Message;
+        Assert.Equal("🗣 You · from desk · api\n" + typed, echo.Text);
+        Assert.Equal((echo.Text.Length - typed.Length, typed.Length), (echo.QuoteOffset, echo.QuoteLength));
+    }
+
+    [Fact]
+    public async Task A_prompt_the_terminal_cut_says_so_after_the_quote_and_always_fits_one_message()
+    {
+        await LinkAsync();
+        var prompt = new string('a', BridgeRules.MaxPromptLength);
+
+        await _workspace.TurnFinishedAsync(Ana, TurnWith(new BridgeTurnPrompt(prompt, true, BridgeTurnPrompt.Terminal)), Ct);
+
+        var echo = Assert.Single(_telegram.Quoted).Message;
+        Assert.EndsWith(prompt + "\n" + TelegramBotTexts.Truncated, echo.Text);
+        Assert.True(echo.Text.Length <= TelegramText.MaxLength);
+        Assert.Equal(prompt, echo.Text.Substring(echo.QuoteOffset, echo.QuoteLength));
+
+        var huge = TelegramDashboard.PromptEcho(TurnWith(null), new BridgeTurnPrompt(new string('b', 5000), true, BridgeTurnPrompt.Terminal));
+        Assert.Equal(TelegramText.MaxLength, huge.Text.Length);
+        Assert.EndsWith("b\n" + TelegramBotTexts.Truncated, huge.Text);
+
+        // 4 000 code points the terminal did not cut can still be 8 000 UTF-16 units: cut to fit, and said so.
+        var emoji = TelegramDashboard.PromptEcho(TurnWith(null), new BridgeTurnPrompt(string.Concat(Enumerable.Repeat("😀", BridgeRules.MaxPromptLength)), false, BridgeTurnPrompt.Terminal));
+        Assert.True(emoji.Text.Length <= TelegramText.MaxLength);
+        Assert.EndsWith("😀\n" + TelegramBotTexts.Truncated, emoji.Text);
+        Assert.False(char.IsHighSurrogate(emoji.Text[emoji.QuoteOffset + emoji.QuoteLength - 1]));
+    }
+
+    [Fact]
+    public async Task Prompts_from_chat_or_without_a_prompt_get_no_echo()
+    {
+        await LinkAsync();
+        var delivery = Guid.NewGuid();
+        await _db.AddAsync(new TerminalDelivery
+        {
+            Id = delivery, UserId = Ana, Machine = "desk", TabId = "12-1", Text = "from chat", Status = TerminalDeliveryStatus.Delivered,
+            CreatedAt = TestClock.DefaultStart, UpdatedAt = TestClock.DefaultStart, DeliveredAt = TestClock.DefaultStart, NextAttemptAt = TestClock.DefaultStart,
+        });
+
+        await _workspace.TurnFinishedAsync(Ana, TurnWith(new BridgeTurnPrompt("from chat", false, BridgeTurnPrompt.Bridge), "1"), Ct);
+        await _workspace.TurnFinishedAsync(Ana, TurnWith(new BridgeTurnPrompt("from chat", false, BridgeTurnPrompt.Terminal, delivery.ToString()), "2"), Ct);
+        await _workspace.TurnFinishedAsync(Ana, TurnWith(null, "3"), Ct);
+        await _workspace.Outbox.WhenIdleAsync();
+
+        Assert.Empty(_telegram.Quoted);
+        Assert.Equal(["✅ desk · api (3s)\n\n1", "✅ desk · api (3s)\n\n2", "✅ desk · api (3s)\n\n3"], _telegram.InTopics.Select(m => m.Text));
+    }
+
+    [Fact]
+    public async Task A_tab_with_remote_control_off_gets_its_reply_but_no_echo()
+    {
+        await LinkAsync();
+        _relay.Machines[Ana] = [Desk with { Tabs = [Desk.Tabs[0] with { Remote = false }] }];
+
+        await _workspace.TurnFinishedAsync(Ana, TurnWith(new BridgeTurnPrompt("secret", false, BridgeTurnPrompt.Terminal)), Ct);
+
+        Assert.Empty(_telegram.Quoted);
+        Assert.Equal("✅ desk · api (3s)\n\nDone.", Assert.Single(_telegram.InTopics).Text);
+    }
+
+    [Fact]
+    public async Task A_failed_echo_never_holds_back_the_reply()
+    {
+        await LinkAsync();
+        await _topics.EnsureAsync(Ana, AnaChat, Repo, "repo", Ct);
+        _telegram.SendFailures.Enqueue(new HttpRequestException("down"));
+
+        await _workspace.TurnFinishedAsync(Ana, TurnWith(new BridgeTurnPrompt("hi", false, BridgeTurnPrompt.Terminal)), Ct);
+
+        Assert.Empty(_telegram.Quoted);
+        Assert.Equal("✅ desk · api (3s)\n\nDone.", Assert.Single(_telegram.InTopics).Text);
+    }
+
     [Fact]
     public async Task A_waiting_tab_asks_in_its_projects_topic_with_answer_buttons_only()
     {

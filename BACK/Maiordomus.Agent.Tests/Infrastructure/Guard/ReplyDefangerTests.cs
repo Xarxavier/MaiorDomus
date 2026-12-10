@@ -66,15 +66,34 @@ public class ReplyDefangerTests
         Assert.Equal(ReplyDefanger.Warning + "\n\nsee example[.]com", prepared);
     }
 
+    /// <remarks>
+    /// Compared with a plain text of the same length timed in the same process (best of three each), not with a fixed wall-clock
+    /// budget: a loaded machine slows both alike, so the check no longer fails when other tests run in parallel. A quadratic
+    /// scan of these 1.6 million characters would take hours, far beyond the generous factor.
+    /// </remarks>
     [Fact]
     public void Defanging_is_linear_on_hostile_input()
     {
         var hostile = string.Concat(Enumerable.Repeat("1.", 500_000)) + string.Concat(Enumerable.Repeat("http:", 200_000));
+        var plain = new string('a', hostile.Length);
 
-        var watch = Stopwatch.StartNew();
-        ReplyDefanger.Defang(hostile);
+        var hostileTime = BestOfThree(hostile);
+        var plainTime = BestOfThree(plain);
 
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(5), $"took {watch.Elapsed}");
+        Assert.True(hostileTime < plainTime * 50 + TimeSpan.FromSeconds(2), $"hostile {hostileTime}, plain {plainTime}");
+    }
+
+    private static TimeSpan BestOfThree(string text)
+    {
+        var best = TimeSpan.MaxValue;
+        for (var i = 0; i < 3; i++)
+        {
+            var watch = Stopwatch.StartNew();
+            ReplyDefanger.Defang(text);
+            best = watch.Elapsed < best ? watch.Elapsed : best;
+        }
+
+        return best;
     }
 
     [Theory]

@@ -229,6 +229,9 @@ public sealed class TelegramUpdateHandler(
             case "/workon":
                 await ReplyAsync(message.ChatId, await workspace.SetWorkEnabledAsync(user, enabled: true, ct), ct);
                 return;
+            case "/echo":
+                await ReplyAsync(message.ChatId, await EchoAsync(user, argument, ct), ct);
+                return;
             case "/sleep":
                 await ReplyAsync(message.ChatId, await workspace.SleepAsync(user, ct), ct);
                 return;
@@ -695,6 +698,9 @@ public sealed class TelegramUpdateHandler(
             case "/workon":
                 await ReplyAsync(chatId, await workspace.SetWorkEnabledAsync(user, enabled: true, ct), ct);
                 return;
+            case "/echo":
+                await ReplyAsync(chatId, await EchoAsync(user, argument, ct), ct);
+                return;
             case "/sleep":
                 await ReplyAsync(chatId, await workspace.SleepAsync(user, ct), ct);
                 return;
@@ -878,6 +884,15 @@ public sealed class TelegramUpdateHandler(
             }
         }
     }
+
+    /// <summary><c>/echo on</c>, <c>/echo off</c>, or <c>/echo</c> alone to see the setting.</summary>
+    private Task<string> EchoAsync(Guid user, string? argument, CancellationToken ct) => argument?.ToLowerInvariant() switch
+    {
+        "on" => workspace.SetEchoPromptsAsync(user, enabled: true, ct),
+        "off" => workspace.SetEchoPromptsAsync(user, enabled: false, ct),
+        null => workspace.EchoStatusAsync(user, ct),
+        _ => Task.FromResult(TelegramBotTexts.EchoUsage),
+    };
 
     /// <summary>
     /// "/cmd@BotName arg" → ("/cmd", "arg"). Plain text yields no command. The argument is null when empty.

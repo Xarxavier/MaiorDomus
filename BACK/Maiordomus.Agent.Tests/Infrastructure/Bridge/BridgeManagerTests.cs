@@ -1,6 +1,7 @@
 using Maiordomus.Agent.Infrastructure.Bridge;
 using Maiordomus.Agent.Protocol;
 using Maiordomus.Agent.Tests.Support;
+using Maiordomus.Shared;
 
 namespace Maiordomus.Agent.Tests.Infrastructure.Bridge;
 
@@ -32,12 +33,9 @@ public sealed class BridgeManagerTests : IAsyncDisposable
         var deadline = DateTime.UtcNow.AddSeconds(10);
         while (DateTime.UtcNow < deadline)
         {
-            lock (_server.Sent)
+            if (_server.Sent.OfType<T>().LastOrDefault(f => predicate?.Invoke(f) ?? true) is { } frame)
             {
-                if (_server.Sent.OfType<T>().LastOrDefault(f => predicate?.Invoke(f) ?? true) is { } frame)
-                {
-                    return frame;
-                }
+                return frame;
             }
 
             await Task.Delay(10, Ct);
@@ -121,6 +119,137 @@ public sealed class BridgeManagerTests : IAsyncDisposable
         Assert.Equal(new BridgeTurnFinishedFrame("desk", "1-1", "api", 1200, "done"), turn);
         Assert.Equal("desk", needs.Machine);
         Assert.Equal([new BridgeOptionItem("1", "Yes")], needs.Options);
+    }
+
+    [Fact]
+    public async Task The_agents_hello_asks_the_terminal_for_turn_prompts()
+    {
+        var bridge = Bridge(FakeBridgeServer.Tab("1-1"));
+        bridge.WriteDiscoveryFile(_dir, AlivePid);
+
+        await _manager.ScanAsync(Ct);
+
+        var hello = Assert.Single(bridge.ClientHellos);
+        Assert.Equal(["turn_prompt"], hello.GetProperty("features").EnumerateArray().Select(f => f.GetString()));
+    }
+
+    [Fact]
+    public async Task A_turn_prompt_from_a_terminal_with_the_feature_is_cleaned_and_relayed()
+    {
+        var bridge = Bridge(FakeBridgeServer.Tab("1-1"));
+        bridge.Features = ["turn_prompt"];
+        bridge.WriteDiscoveryFile(_dir, AlivePid);
+        await _manager.AttachAsync(_server, Ct);
+        await _manager.ScanAsync(Ct);
+
+        await bridge.PushAsync(new
+        {
+            type = "turn_finished", tabId = "1-1", title = "api", durationMs = 5, text = "r1",
+            prompt = "fix\u202E the\u0007 bug\r\n\tnow", promptTruncated = true, promptSource = "terminal", deliveryId = "bad id!",
+        });
+        await bridge.PushAsync(new
+        {
+            type = "turn_finished", tabId = "1-1", title = "api", durationMs = 5, text = "r2",
+            prompt = "from chat", promptSource = "bridge", deliveryId = "0190a1b2-0000-7000-8000-000000000001",
+        });
+
+        var typed = await WaitForSentAsync<BridgeTurnFinishedFrame>(f => f.Text == "r1");
+        var fromChat = await WaitForSentAsync<BridgeTurnFinishedFrame>(f => f.Text == "r2");
+        Assert.Equal(new TurnPrompt("fix the bug\n now", true, "terminal", null), typed.Prompt);
+        Assert.Equal(new TurnPrompt("from chat", false, "bridge", "0190a1b2-0000-7000-8000-000000000001"), fromChat.Prompt);
+    }
+
+    [Fact]
+    public async Task A_turn_prompt_that_is_too_long_blank_or_of_an_unknown_source_is_dropped_but_the_turn_still_goes()
+    {
+        var bridge = Bridge(FakeBridgeServer.Tab("1-1"));
+        bridge.Features = ["turn_prompt"];
+        bridge.WriteDiscoveryFile(_dir, AlivePid);
+        await _manager.AttachAsync(_server, Ct);
+        await _manager.ScanAsync(Ct);
+
+        await bridge.PushAsync(new { type = "turn_finished", tabId = "1-1", title = "api", durationMs = 5, text = "long", prompt = new string('a', BridgeRules.MaxPromptLength + 1), promptSource = "terminal" });
+        await bridge.PushAsync(new { type = "turn_finished", tabId = "1-1", title = "api", durationMs = 5, text = "blank", prompt = " \u200B\n", promptSource = "terminal" });
+        await bridge.PushAsync(new { type = "turn_finished", tabId = "1-1", title = "api", durationMs = 5, text = "odd", prompt = "hi", promptSource = "ide" });
+        await bridge.PushAsync(new { type = "turn_finished", tabId = "1-1", title = "api", durationMs = 5, text = "number", prompt = 42, promptSource = "terminal" });
+        await bridge.PushAsync(new { type = "turn_finished", tabId = "1-1", title = "api", durationMs = 5, text = "max", prompt = new string('a', BridgeRules.MaxPromptLength), promptSource = "terminal" });
+
+        await WaitForSentAsync<BridgeTurnFinishedFrame>(f => f.Text == "max");
+        var turns = _server.Sent.OfType<BridgeTurnFinishedFrame>().ToList();
+        Assert.Equal(["long", "blank", "odd", "number", "max"], turns.Select(t => t.Text));
+        Assert.All(turns.Take(4), t => Assert.Null(t.Prompt));
+        Assert.Equal(BridgeRules.MaxPromptLength, turns[^1].Prompt!.Text.Length);
+    }
+
+    [Fact]
+    public async Task A_turn_prompt_from_a_terminal_without_the_feature_is_not_forwarded()
+    {
+        var bridge = Bridge(FakeBridgeServer.Tab("1-1"));
+        bridge.WriteDiscoveryFile(_dir, AlivePid);
+        await _manager.AttachAsync(_server, Ct);
+        await _manager.ScanAsync(Ct);
+
+        await bridge.PushAsync(new { type = "turn_finished", tabId = "1-1", title = "api", durationMs = 5, text = "done", prompt = "hi", promptSource = "terminal" });
+
+        Assert.Null((await WaitForSentAsync<BridgeTurnFinishedFrame>()).Prompt);
+    }
+
+    [Fact]
+    public async Task A_terminal_prompt_equal_to_a_text_sent_from_chat_is_relabelled_bridge()
+    {
+        var bridge = Bridge(FakeBridgeServer.Tab("1-1"));
+        bridge.Features = ["turn_prompt"];
+        bridge.WriteDiscoveryFile(_dir, AlivePid);
+        await _manager.AttachAsync(_server, Ct);
+        await _manager.ScanAsync(Ct);
+        await _manager.HandleAsync(new BridgeCommandFrame("c-1", BridgeCommandKind.SendText, "1-1", "run   the\ntests", null), _server, Ct);
+
+        await bridge.PushAsync(new { type = "turn_finished", tabId = "1-1", title = "api", durationMs = 5, text = "sent", prompt = "run the tests", promptSource = "terminal", deliveryId = "d-9" });
+        await bridge.PushAsync(new { type = "turn_finished", tabId = "1-1", title = "api", durationMs = 5, text = "typed", prompt = "something else", promptSource = "terminal" });
+        await bridge.PushAsync(new { type = "turn_finished", tabId = "1-1", title = "api", durationMs = 5, text = "again", prompt = "run the tests", promptSource = "terminal" });
+
+        Assert.Equal(new TurnPrompt("run the tests", false, "bridge", "d-9"), (await WaitForSentAsync<BridgeTurnFinishedFrame>(f => f.Text == "sent")).Prompt);
+        Assert.Equal(new TurnPrompt("something else", false, "terminal", null), (await WaitForSentAsync<BridgeTurnFinishedFrame>(f => f.Text == "typed")).Prompt);
+
+        // The chat text was matched once; the same words typed later at the terminal are the user's own.
+        Assert.Equal(new TurnPrompt("run the tests", false, "terminal", null), (await WaitForSentAsync<BridgeTurnFinishedFrame>(f => f.Text == "again")).Prompt);
+    }
+
+    [Fact]
+    public async Task Secrets_in_a_turn_prompt_are_masked_before_it_leaves_the_machine_after_matching_chat_sends()
+    {
+        var bridge = Bridge(FakeBridgeServer.Tab("1-1"));
+        bridge.Features = ["turn_prompt"];
+        bridge.WriteDiscoveryFile(_dir, AlivePid);
+        await _manager.AttachAsync(_server, Ct);
+        await _manager.ScanAsync(Ct);
+        await _manager.HandleAsync(new BridgeCommandFrame("c-1", BridgeCommandKind.SendText, "1-1", "login with password=hunter2", null), _server, Ct);
+
+        await bridge.PushAsync(new { type = "turn_finished", tabId = "1-1", title = "api", durationMs = 5, text = "chat", prompt = "login with password=hunter2", promptSource = "terminal" });
+        await bridge.PushAsync(new { type = "turn_finished", tabId = "1-1", title = "api", durationMs = 5, text = "typed", prompt = "use token: abc123 here", promptSource = "terminal" });
+
+        Assert.Equal(new TurnPrompt("login with password=" + SecretMasker.Mask, false, "bridge", null), (await WaitForSentAsync<BridgeTurnFinishedFrame>(f => f.Text == "chat")).Prompt);
+        Assert.Equal(new TurnPrompt("use token: " + SecretMasker.Mask + " here", false, "terminal", null), (await WaitForSentAsync<BridgeTurnFinishedFrame>(f => f.Text == "typed")).Prompt);
+    }
+
+    [Fact]
+    public async Task A_text_sent_from_chat_is_recognised_after_a_turn_longer_than_the_window()
+    {
+        var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        await using var manager = new BridgeManager(_dir, "desk", pid => _alive.Contains(pid), time: time);
+        var bridge = Bridge(FakeBridgeServer.Tab("1-1"));
+        bridge.Features = ["turn_prompt"];
+        bridge.WriteDiscoveryFile(_dir, AlivePid);
+        await manager.AttachAsync(_server, Ct);
+        await manager.ScanAsync(Ct);
+        await manager.HandleAsync(new BridgeCommandFrame("c-1", BridgeCommandKind.SendText, "1-1", "refactor the whole module", null), _server, Ct);
+
+        await bridge.PushAsync(new { type = "tabs", tabs = new[] { FakeBridgeServer.Tab("1-1", "api", "working") } });
+        await WaitForSentAsync<BridgeTabsFrame>(f => f.Tabs is [{ State: "working" }]);
+        time.Advance(RecentSends.Window * 3);
+        await bridge.PushAsync(new { type = "turn_finished", tabId = "1-1", title = "api", durationMs = 2_700_000, text = "long", prompt = "refactor the whole module", promptSource = "terminal" });
+
+        Assert.Equal("bridge", (await WaitForSentAsync<BridgeTurnFinishedFrame>(f => f.Text == "long")).Prompt!.Source);
     }
 
     [Fact]
@@ -444,10 +573,7 @@ public sealed class BridgeManagerTests : IAsyncDisposable
         Assert.Equal(1, bridge.Hellos);
         Assert.Equal(0, _manager.ConnectedBridges);
 
-        lock (_server.Sent)
-        {
-            _server.Sent.Clear();
-        }
+        _server.Clear();
 
         await _manager.StartAsync();
         await WaitUntilAsync(() => _manager.ConnectedBridges == 1 && bridge.OpenClients == 1, "reconnected");

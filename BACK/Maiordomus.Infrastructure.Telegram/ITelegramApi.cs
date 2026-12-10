@@ -33,6 +33,13 @@ public interface ITelegramApi
     /// </summary>
     Task<int> SendMessageAsync(long chatId, int? threadId, string text, TelegramKeyboard? keyboard, CancellationToken ct);
 
+    /// <summary>
+    /// Sends one plain-text message (no parse mode, no link preview) into a topic of the chat (<paramref name="threadId"/>;
+    /// null for the chat itself) with one part shown as a quote (a <c>blockquote</c> entity), so quoted text is never parsed
+    /// as formatting. Throws <see cref="TelegramTopicGoneException"/> when the topic was deleted.
+    /// </summary>
+    Task<int> SendQuotedMessageAsync(long chatId, int? threadId, TelegramQuotedText message, CancellationToken ct);
+
     /// <summary>Creates a topic in the user's private chat with the bot (<c>createForumTopic</c>); returns its thread id.</summary>
     Task<int> CreateTopicAsync(long chatId, string name, CancellationToken ct);
 
@@ -69,6 +76,12 @@ public interface ITelegramApi
     /// </summary>
     Task DownloadFileAsync(string fileId, Stream destination, CancellationToken ct);
 }
+
+/// <summary>
+/// Plain text of at most <see cref="TelegramText.MaxLength"/> characters whose part from <see cref="QuoteOffset"/>, of
+/// <see cref="QuoteLength"/> characters (UTF-16 code units, as Telegram counts them), is shown as a quote.
+/// </summary>
+public sealed record TelegramQuotedText(string Text, int QuoteOffset, int QuoteLength);
 
 /// <summary>The topic a message was sent to no longer exists (the user deleted it).</summary>
 public sealed class TelegramTopicGoneException(string message, Exception? inner = null) : Exception(message, inner);

@@ -340,6 +340,30 @@ public class AgentHubMachinesTests
     }
 
     [Fact]
+    public async Task A_turns_prompt_is_read_checked_and_cleaned()
+    {
+        var desk = await ConnectAsync(Ana, "desk");
+
+        await FrameAsync(Ana, desk, new
+        {
+            type = "bridge_turn_finished", tabId = "12-1", title = "api", durationMs = 1, text = "a",
+            prompt = "fix\u202E it\u0007\r\nnow", promptTruncated = true, promptSource = "terminal", deliveryId = "bad id!",
+        });
+        await FrameAsync(Ana, desk, new { type = "bridge_turn_finished", tabId = "12-1", title = "api", durationMs = 1, text = "b", prompt = "hi", promptSource = "bridge", deliveryId = "d-1" });
+        await FrameAsync(Ana, desk, new { type = "bridge_turn_finished", tabId = "12-1", title = "api", durationMs = 1, text = "c", prompt = new string('a', 4001), promptSource = "terminal" });
+        await FrameAsync(Ana, desk, new { type = "bridge_turn_finished", tabId = "12-1", title = "api", durationMs = 1, text = "d", prompt = "hi", promptSource = "ide" });
+        await FrameAsync(Ana, desk, new { type = "bridge_turn_finished", tabId = "12-1", title = "api", durationMs = 1, text = "e", prompt = "hi" });
+
+        Assert.Equal(
+            [
+                new BridgeTurnPrompt("fix it\nnow", true, BridgeTurnPrompt.Terminal),
+                new BridgeTurnPrompt("hi", false, BridgeTurnPrompt.Bridge, "d-1"),
+                null, null, null,
+            ],
+            _events.Turns.Select(t => t.Turn.Prompt));
+    }
+
+    [Fact]
     public async Task Turn_finished_and_needs_you_are_attributed_to_the_sockets_machine_and_validated()
     {
         var desk = await ConnectAsync(Ana, "desk");

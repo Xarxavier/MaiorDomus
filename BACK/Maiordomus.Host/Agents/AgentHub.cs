@@ -295,7 +295,7 @@ public sealed class AgentHub(
                 await RaiseAsync(e => e.MachinesChangedAsync(userId, ct));
                 break;
             case AgentBridgeTurnFinishedFrame turn:
-                await RaiseAsync(e => e.TurnFinishedAsync(userId, new BridgeTurnFinished(connection.Machine, turn.TabId, turn.Title, turn.DurationMs, turn.Text), ct));
+                await RaiseAsync(e => e.TurnFinishedAsync(userId, new BridgeTurnFinished(connection.Machine, turn.TabId, turn.Title, turn.DurationMs, turn.Text, turn.Prompt), ct));
                 break;
             case AgentBridgeNeedsYouFrame needs:
                 await RaiseAsync(e => e.NeedsYouAsync(userId, new BridgeNeedsYou(connection.Machine, needs.TabId, needs.Title, needs.Reason, needs.Options), ct));

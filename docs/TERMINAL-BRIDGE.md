@@ -27,7 +27,7 @@ Each running terminal window that implements the bridge:
 ## Framing and authentication
 
 - One JSON object per line (UTF-8, `\n`). Maximum line length 1 MiB; longer lines close the connection.
-- The first line from the client must be `{"type":"hello","token":"<token>","client":"maiordomus-agent","protocol":1}`. A wrong token closes the connection without a reply. The server answers `{"type":"hello","app":"<name>","version":"<x.y.z>","protocol":1,"machine":"<host name>","features":["delivery_id","send_dropped","install_update"]}`. `features` is optional and lists the optional behaviors the terminal implements: `delivery_id` (see "Delivery ids"), `send_dropped` (it sends the `send_dropped` event) and `install_update` (see "Self-update"). `version` is the terminal's own version (e.g. `1.12.0`). Both sides ignore fields, features and event types they do not know.
+- The first line from the client must be `{"type":"hello","token":"<token>","client":"maiordomus-agent","protocol":1,"features":["turn_prompt"]}`; the client's `features` (optional) lists the optional behaviors it asks for: `turn_prompt` (see "Turn prompts"). A terminal that does not know the field ignores it. A wrong token closes the connection without a reply. The server answers `{"type":"hello","app":"<name>","version":"<x.y.z>","protocol":1,"machine":"<host name>","features":["delivery_id","send_dropped","install_update"]}`. `features` is optional and lists the optional behaviors the terminal implements: `delivery_id` (see "Delivery ids"), `send_dropped` (it sends the `send_dropped` event), `install_update` (see "Self-update") and `turn_prompt` (see "Turn prompts"). `version` is the terminal's own version (e.g. `1.12.0`). Both sides ignore fields, features and event types they do not know.
 - Terminals must process bridge requests and send events whether or not the window is focused, visible, minimized or repainting: the user is usually away from the computer when Maiordomus drives it.
 - After hello, requests carry an `id` (integer) and get exactly one response with the same `id`: `{"id":7,"ok":true,"result":{...}}` or `{"id":7,"ok":false,"error":"<code>"}`. Events have no `id` and may arrive at any time.
 
@@ -114,10 +114,37 @@ These notices are best effort: they live in the agent's memory, so an agent rest
 |---|---|---|
 | `tabs` | `tabs`: [Tab] | Any change to the tab list or a tab's `title`, `focused`, `claude`, `remote` (coalesced, at most every 250 ms) |
 | `turn_finished` | `tabId`, `title`, `durationMs`, `text` (last assistant text, ≤ 16 000 chars) | A Claude turn ends (`working` → `idle`), for every tab, focused or not |
+| `turn_finished` (with `turn_prompt`) | adds, for a turn started by a user message: `prompt`, `promptTruncated`, `promptSource`, `deliveryId` | See "Turn prompts" |
 | `needs_you` | `tabId`, `title`, `reason`, `options` (optional list of `{ "choice":"1", "label":"Yes" }`) | A permission or selection prompt opens (the tab turns `waiting`) |
 | `send_dropped` | `tabId`, `title`, `deliveryId` (when the `send_text` carried one) | Optional. The terminal typed a `send_text` but did not press its delayed Enter because a prompt opened meanwhile (pressing it would have answered the prompt): the text sits unsubmitted in the input box |
 
 Clients ignore events whose `type` they do not know.
+
+### Turn prompts
+
+Additive to protocol 1. The client opts in by listing `turn_prompt` in the `features` of its own hello (at most 16 entries of at most 64 characters). The client speaks first, so it cannot know the terminal's features yet: it always lists it, and a terminal without the feature ignores the field. A terminal whose hello lists `turn_prompt` sends the fields below only to clients that opted in; the Maiordomus agent also forwards them only from terminals whose hello lists `turn_prompt`. Otherwise `turn_finished` is exactly as above. With both, a `turn_finished` whose turn was started by a user message also carries:
+
+| Field | Meaning |
+|---|---|
+| `prompt` | The user message that preceded the reply, plain text, at most 4 000 Unicode code points (not UTF-16 units); IDE and context blocks are stripped by the terminal |
+| `promptTruncated` | `true` only when the terminal cut the message; omitted otherwise |
+| `promptSource` | Present whenever `prompt` is. `"terminal"`: typed by the user in the terminal; `"bridge"`: the text came from a `send_text` request (written in chat) |
+| `deliveryId` | Only with `"bridge"`, when the `send_text` carried one |
+
+```json
+{"type":"turn_finished","tabId":"77-1","title":"api","durationMs":4210,"text":"Done.","prompt":"fix the login bug","promptSource":"bridge","deliveryId":"d-7"}
+```
+
+All four are omitted for turns not started by a user message. Clients treat them as untrusted. The Maiordomus agent:
+
+- treats a `prompt` without `promptSource`, or with any other value, as no prompt;
+- drops a `prompt` over 4 000 code points (it never trusts a terminal to have cut it) or blank once cleaned; removes control characters except line breaks (tabs become spaces) and invisible format characters (U+200D kept for emoji);
+- keeps `deliveryId` only with `"bridge"` and only when it matches `[A-Za-z0-9-]{1,64}`;
+- relabels as `"bridge"` a `"terminal"` prompt equal to a text it typed into that tab from chat (a very long paste can come back as `"terminal"` without a delivery id). It remembers, in memory only and as hashes only, the last 10 texts per tab (`send_text`, and an `open_tab` prompt under the new tab's id; at most 50 tabs, the least recently used going first), and compares after normalizing whitespace and line endings. A text is kept for the whole turn it starts: nothing of a tab expires while the tab is `working` or `waiting`, and the 15-minute window starts over when it turns idle or a turn finishes there. A cut prompt (`promptTruncated`) matches a sent text longer than 4 000 code points only at the cuts a terminal makes: its first 4 000 code points, or 3 999 plus `…`, or 3 997 plus `...`. A matched text is consumed (whatever the reported source), so the same words typed later at the terminal are shown as typed there;
+- replaces anything shaped like a secret with `•••` before forwarding (after the match above, which uses the text as typed; the server masks again, see docs/ARCHITECTURE.md "Terminal events");
+- never logs the text.
+
+The server shows the user's own message in the chat, quoted, before Claude's reply, only for `promptSource: "terminal"` in a tab with `remote` on, and never for a `deliveryId` that names a text sent from chat (that text is already in the chat).
 
 ## Agent behavior
 
@@ -129,6 +156,7 @@ Clients ignore events whose `type` they do not know.
 - `last_reply` is asked when the user switches to a tab from chat, to show where its conversation stands; a terminal that does not implement it answers an error (or nothing) and the chat simply shows nothing more.
 - When the user turns Work off (or puts the assistant to sleep) the agent closes every bridge connection and stops scanning the bridges directory until Work is turned back on; terminals need not do anything (they keep their discovery file and accept the agent again later).
 - `turn_finished` already reaches the user's chat; a terminal should not also call `maiordomus-agent notify` for the same turn.
+- It asks for `turn_prompt` in its hello and forwards the prompt fields of `turn_finished` (checked, see "Turn prompts") only from terminals whose hello lists `turn_prompt`, relabelling a prompt that matches a text it recently typed into that tab from chat.
 - It forwards `deliveryIds: true` on each tab whose terminal advertised `delivery_id`, passes the server's `deliveryId` with `send_text` only to such terminals, and forwards `send_dropped` (with its `deliveryId` when valid). Other unknown events are ignored.
 - Chat text for a tab is never lost on the way: the server keeps it in a delivery outbox until the tab takes it (docs/ARCHITECTURE.md, "Terminal delivery outbox"), so a closed or restarting terminal, an offline agent or an open prompt only delays it.
 

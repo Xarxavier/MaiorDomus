@@ -86,18 +86,12 @@ public sealed class BridgeManagerUpdateTests : IAsyncDisposable
 
     private BridgeResultFrame Result(string id = "c-1")
     {
-        lock (_server.Sent)
-        {
-            return Assert.Single(_server.Sent.OfType<BridgeResultFrame>(), r => r.Id == id);
-        }
+        return Assert.Single(_server.Sent.OfType<BridgeResultFrame>(), r => r.Id == id);
     }
 
     private List<BridgeTerminalUpdateFrame> Notices()
     {
-        lock (_server.Sent)
-        {
-            return [.. _server.Sent.OfType<BridgeTerminalUpdateFrame>()];
-        }
+        return [.. _server.Sent.OfType<BridgeTerminalUpdateFrame>()];
     }
 
     private static BridgeTerminalUpdateFrame Notice(string status, string? version = null, int pid = AlivePid) =>

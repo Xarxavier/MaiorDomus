@@ -129,6 +129,21 @@ public class TelegramWorkspaceTests
     }
 
     [Fact]
+    public async Task Without_topics_a_prompt_typed_at_the_computer_is_quoted_in_the_chat_before_the_reply()
+    {
+        await LinkAsync();
+        await SelectAsync(WorkspaceMode.Work, "desk", "12-1");
+
+        await _workspace.TurnFinishedAsync(Ana, new BridgeTurnFinished("desk", "12-2", "web", 1_000, "Done.",
+            new BridgeTurnPrompt("run the tests", false, BridgeTurnPrompt.Terminal)), Ct);
+
+        Assert.Equal(["🗣 You · from desk · web\nrun the tests", "✅ desk · web (1s)\n\nDone."], _telegram.Sent.Select(s => s.Text));
+        var (chat, thread, echo) = Assert.Single(_telegram.Quoted);
+        Assert.Equal((AnaChat, (int?)null), (chat, thread));
+        Assert.Equal("run the tests", echo.Text.Substring(echo.QuoteOffset, echo.QuoteLength));
+    }
+
+    [Fact]
     public async Task The_selected_tabs_answer_is_split_to_telegrams_size_without_a_button()
     {
         await LinkAsync();

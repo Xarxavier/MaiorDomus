@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json.Nodes;
 using Maiordomus.Agent.Application;
 using Maiordomus.Agent.Protocol;
+using Maiordomus.Shared;
 
 namespace Maiordomus.Agent.Infrastructure.Bridge;
 
@@ -42,6 +43,9 @@ internal sealed class BridgeManager(
         LazyInitializer.EnsureInitialized(ref _updates, () => new TerminalUpdateWatches(machine, time ?? TimeProvider.System, SendQuietlyAsync, TryLog));
 
     private readonly Func<string, string?>? _projectOf = projectOf;
+
+    /// <summary>Texts recently typed from chat, per tab, to tell them from prompts typed at the terminal.</summary>
+    private readonly RecentSends _recent = new(time ?? TimeProvider.System);
     private readonly TimeSpan _requestTimeout = requestTimeout ?? DefaultRequestTimeout;
     private readonly TimeSpan _rescanInterval = rescanInterval ?? DefaultRescanInterval;
     private readonly Lock _gate = new();
@@ -397,6 +401,9 @@ internal sealed class BridgeManager(
                     request["deliveryId"] = command.DeliveryId;
                 }
 
+                // Before the request: even one that times out may have been typed.
+                _recent.Remember(command.TabId, command.Text!);
+
                 break;
             case BridgeCommandKind.Clear:
                 request["type"] = "clear";
@@ -489,7 +496,16 @@ internal sealed class BridgeManager(
             }
 
             var tabId = response["result"] is JsonObject result ? BridgeClient.Str(result, "tabId") : null;
-            return new BridgeResultFrame(command.Id, true, null, TabId: BridgeRules.IsValidTabId(tabId) ? tabId : null);
+            if (!BridgeRules.IsValidTabId(tabId))
+            {
+                tabId = null;
+            }
+            else if (command.Text is not null)
+            {
+                _recent.Remember(tabId!, command.Text);
+            }
+
+            return new BridgeResultFrame(command.Id, true, null, TabId: tabId);
         }
         catch (TimeoutException)
         {
@@ -635,6 +651,7 @@ internal sealed class BridgeManager(
 
         log?.Invoke($"Connected to the {endpoint.App} terminal bridge (pid {endpoint.Pid}, {client.Tabs.Count} tab(s)).");
         _ = client.Completion.ContinueWith(_ => OnClosedAsync(client), TaskScheduler.Default).Unwrap();
+        TrackBusy(client.Tabs);
         Updates.Connected(client);
     }
 
@@ -674,6 +691,7 @@ internal sealed class BridgeManager(
             if (message["tabs"] is JsonArray tabs)
             {
                 client.Tabs = BridgeClient.ParseTabs(tabs);
+                TrackBusy(client.Tabs);
                 await PublishQuietlyAsync();
             }
 
@@ -693,7 +711,8 @@ internal sealed class BridgeManager(
                 tabId,
                 title,
                 message["durationMs"] is JsonValue ms && ms.TryGetValue<long>(out var duration) && duration >= 0 ? duration : 0,
-                BridgeRules.Clean(BridgeClient.Str(message, "text"), BridgeRules.MaxTextLength, singleLine: false)),
+                BridgeRules.Clean(BridgeClient.Str(message, "text"), BridgeRules.MaxTextLength, singleLine: false),
+                client.SupportsTurnPrompt ? ReadTurnPrompt(tabId, message) : null),
             "needs_you" => new BridgeNeedsYouFrame(
                 machine,
                 tabId,
@@ -707,10 +726,53 @@ internal sealed class BridgeManager(
                 BridgeClient.Str(message, "deliveryId") is { } deliveryId && BridgeRules.IsValidDeliveryId(deliveryId) ? deliveryId : null),
             _ => null,
         };
+        if (type == "turn_finished")
+        {
+            // After its prompt was matched: the texts still kept for the tab now age from here.
+            _recent.SetBusy(tabId, busy: false);
+        }
+
         if (frame is not null)
         {
             await SendQuietlyAsync(frame);
         }
+    }
+
+    /// <summary>Tells <see cref="RecentSends"/> which tabs are busy, so a text sent from chat is kept for the whole turn it starts.</summary>
+    private void TrackBusy(IReadOnlyList<TerminalTab> tabs)
+    {
+        foreach (var tab in tabs)
+        {
+            _recent.SetBusy(tab.TabId, tab.State is "working" or "waiting");
+        }
+    }
+
+    /// <summary>
+    /// The user message that started a finished turn, or null: missing, not a string, over <see cref="BridgeRules.MaxPromptLength"/>
+    /// (dropped, never trusted to be cut), blank once cleaned, or with a <c>promptSource</c> other than <c>terminal</c> or
+    /// <c>bridge</c>. A <c>terminal</c> prompt that matches a text this agent typed into the tab from chat (<see cref="RecentSends"/>)
+    /// is relabelled <c>bridge</c>; a match is consumed either way, so the same text typed later at the terminal is shown. The
+    /// delivery id goes only with <c>bridge</c>. Secret-shaped parts are masked (<see cref="SecretMasker"/>). Never logged.
+    /// </summary>
+    private TurnPrompt? ReadTurnPrompt(string tabId, JsonObject message)
+    {
+        var source = BridgeClient.Str(message, "promptSource");
+        if (source is not ("terminal" or "bridge") || BridgeRules.CleanPrompt(BridgeClient.Str(message, "prompt")) is not { } prompt)
+        {
+            return null;
+        }
+
+        var truncated = message["promptTruncated"] is JsonValue flag && flag.TryGetValue<bool>(out var cut) && cut;
+        if (_recent.TryConsume(tabId, prompt, truncated))
+        {
+            source = "bridge";
+        }
+
+        var deliveryId = BridgeClient.Str(message, "deliveryId");
+
+        // Matched above on the text as typed; what leaves the machine has its secret-shaped parts hidden (the server masks again).
+        return new TurnPrompt(
+            SecretMasker.MaskSecrets(prompt, truncated).Text, truncated, source, source == "bridge" && BridgeRules.IsValidDeliveryId(deliveryId) ? deliveryId : null);
     }
 
     /// <summary>The <c>last_reply</c> text, cleaned like <c>turn_finished</c> but keeping its end when too long; null when empty.</summary>

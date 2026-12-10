@@ -413,6 +413,20 @@ public class TelegramUpdateHandlerTests
     }
 
     [Fact]
+    public async Task Echo_on_and_off_are_bot_commands_stored_for_the_user()
+    {
+        await LinkAnaAsync();
+
+        await Send(AnaChat, 8, "/echo off");
+        await Send(AnaChat, 9, "/ECHO On");
+
+        Assert.Equal([TelegramBotTexts.EchoOff, TelegramBotTexts.EchoOn], _telegram.Sent.Select(s => s.Text));
+        Assert.True(Assert.Single(await _db.AllAsync<WorkspaceSelection>()).EchoPrompts);
+        Assert.Empty(_relay.Queued);
+        Assert.Contains(TelegramCommandMenuService.Commands, c => c.Command == "echo");
+    }
+
+    [Fact]
     public async Task A_non_text_message_from_a_linked_chat_is_not_relayed()
     {
         await LinkAnaAsync();
@@ -609,6 +623,31 @@ public class TelegramUpdateHandlerTests
                     WithKeyboard.Add((chatId, id, text, keyboard));
                 }
 
+                return Task.FromResult(id);
+            }
+        }
+
+        /// <summary>Every message sent with a quoted part, with its topic (its text is also listed in <see cref="Sent"/> and <see cref="InTopics"/>).</summary>
+        public List<(long ChatId, int? ThreadId, TelegramQuotedText Message)> Quoted { get; } = [];
+
+        public Task<int> SendQuotedMessageAsync(long chatId, int? threadId, TelegramQuotedText message, CancellationToken ct)
+        {
+            if (NextSendFailure() is { } sendFailure)
+            {
+                return Task.FromException<int>(sendFailure);
+            }
+
+            lock (Sent)
+            {
+                if (threadId is { } thread && GoneTopics.Contains(thread))
+                {
+                    throw new TelegramTopicGoneException("gone");
+                }
+
+                var id = ++_nextMessageId;
+                Sent.Add((chatId, message.Text));
+                InTopics.Add((chatId, threadId, message.Text, null));
+                Quoted.Add((chatId, threadId, message));
                 return Task.FromResult(id);
             }
         }

@@ -58,6 +58,17 @@ public class BridgeFrameSerializerTests
     }
 
     [Fact]
+    public void A_turn_prompt_serializes_only_its_present_fields()
+    {
+        Assert.Equal(
+            """{"type":"bridge_turn_finished","machine":"desk","tabId":"1-1","title":"api","durationMs":5,"text":"done","prompt":"<b>hi</b>","promptSource":"terminal","promptTruncated":true,"deliveryId":"d-1"}""",
+            FrameSerializer.Serialize(new BridgeTurnFinishedFrame("desk", "1-1", "api", 5, "done", new TurnPrompt("<b>hi</b>", true, "terminal", "d-1"))));
+        Assert.Equal(
+            """{"type":"bridge_turn_finished","machine":"desk","tabId":"1-1","title":"api","durationMs":5,"text":"done","prompt":"hi","promptSource":"bridge"}""",
+            FrameSerializer.Serialize(new BridgeTurnFinishedFrame("desk", "1-1", "api", 5, "done", new TurnPrompt("hi", false, "bridge", null))));
+    }
+
+    [Fact]
     public void Send_dropped_and_a_delivery_id_tab_serialize_as_the_contract()
     {
         Assert.Equal(

@@ -4,7 +4,7 @@
         <OutputType>Exe</OutputType>
         <AssemblyName>maiordomus-agent</AssemblyName>
         <RootNamespace>Maiordomus.Agent</RootNamespace>
-        <Version>0.7.0</Version>
+        <Version>0.7.1</Version>
         <IsPackable>false</IsPackable>
         <InvariantGlobalization>true</InvariantGlobalization>
     </PropertyGroup>
@@ -47,6 +47,7 @@
     <ItemGroup>
         <!-- Shared source, see the header of each file. -->
         <Compile Include="..\Shared\TextSafety.cs" Link="Shared\TextSafety.cs" />
+        <Compile Include="..\Shared\SecretMasker.cs" Link="Shared\SecretMasker.cs" />
         <Compile Include="..\Shared\ReadOnlyMcpTools.cs" Link="Shared\ReadOnlyMcpTools.cs" />
         <Compile Include="..\Shared\TaintedReplyWarning.cs" Link="Shared\TaintedReplyWarning.cs" />
         <Compile Include="..\Shared\PromptPreamble.cs" Link="Shared\PromptPreamble.cs" />

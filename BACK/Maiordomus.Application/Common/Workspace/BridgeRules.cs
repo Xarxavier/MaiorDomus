@@ -19,6 +19,9 @@ public static partial class BridgeRules
     public const int MaxTextLength = 16_000;
     public const int MaxTitleLength = 100;
     public const int MaxReasonLength = 300;
+
+    /// <summary>The user message a terminal reports with a finished turn (<c>turn_finished.prompt</c>); a longer one is dropped.</summary>
+    public const int MaxPromptLength = 4000;
     public const int MaxLabelLength = 64;
     public const int MaxOptions = 9;
     public const int MaxTabs = 50;
@@ -295,6 +298,60 @@ public static partial class BridgeRules
 
     /// <summary>A known error code, else <c>internal</c>: whatever else the agent says is not shown or logged.</summary>
     public static string ErrorCodeOf(string? error) => error is not null && ErrorCodes.Contains(error) ? error : "internal";
+
+    /// <summary>
+    /// The prompt of a finished turn as the server shows it, or null: a missing, oversized (over
+    /// <see cref="MaxPromptLength"/> Unicode code points, never trusted to be cut here) or blank one is dropped. Control
+    /// characters except <c>\n</c> and invisible format characters (<see cref="HasFormatCharacter"/>) are removed, tabs become spaces.
+    /// </summary>
+    public static string? CleanPrompt(string? prompt)
+    {
+        if (string.IsNullOrEmpty(prompt) || CodePoints(prompt) > MaxPromptLength)
+        {
+            return null;
+        }
+
+        var normalized = NormalizeText(prompt);
+        var cleaned = Clean(WithoutFormatCharacters(normalized), normalized.Length, singleLine: false);
+        return string.IsNullOrWhiteSpace(cleaned) ? null : cleaned;
+    }
+
+    /// <summary>Unicode code points in the text (a lone surrogate counts as one).</summary>
+    public static int CodePoints(string text)
+    {
+        var count = 0;
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (char.IsHighSurrogate(text[i]) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]))
+            {
+                i++;
+            }
+
+            count++;
+        }
+
+        return count;
+    }
+
+    /// <summary>The text without its format characters (category Cf) except U+200D, which emoji sequences need.</summary>
+    public static string WithoutFormatCharacters(string text)
+    {
+        if (!HasFormatCharacter(text))
+        {
+            return text;
+        }
+
+        var builder = new StringBuilder(text.Length);
+        foreach (var rune in text.EnumerateRunes())
+        {
+            if (rune.Value == 0x200D || Rune.GetUnicodeCategory(rune) != UnicodeCategory.Format)
+            {
+                builder.Append(rune.ToString());
+            }
+        }
+
+        return builder.ToString();
+    }
 
     /// <summary>
     /// Cuts reported text to <paramref name="max"/> characters without splitting an emoji, and drops

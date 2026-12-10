@@ -30,6 +30,9 @@ internal sealed class FakeBridgeServer : IAsyncDisposable
     public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
     public List<JsonElement> Requests { get; } = [];
     public int Hellos { get; private set; }
+
+    /// <summary>Every accepted hello the client sent, as received.</summary>
+    public List<JsonElement> ClientHellos { get; } = [];
     public int RejectedHellos { get; private set; }
 
     /// <summary>Error code to answer write requests with; null answers ok.</summary>
@@ -155,6 +158,11 @@ internal sealed class FakeBridgeServer : IAsyncDisposable
             }
 
             Hellos++;
+            lock (ClientHellos)
+            {
+                ClientHellos.Add(hello.Clone());
+            }
+
             Interlocked.Increment(ref _openClients);
             counted = true;
             await writer.WriteLineAsync(Features is { } features

@@ -169,7 +169,17 @@ internal sealed record TerminalTab(
 /// <summary>All tabs of every connected terminal; <see cref="Bridges"/> 0 means no terminal is reachable any more.</summary>
 internal sealed record BridgeTabsFrame(string Machine, int Bridges, IReadOnlyList<TerminalTab> Tabs) : AgentFrame;
 
-internal sealed record BridgeTurnFinishedFrame(string Machine, string TabId, string Title, long DurationMs, string Text) : AgentFrame;
+/// <summary>
+/// A Claude turn ended in a tab. <see cref="Prompt"/> is the user message that started it, forwarded only from terminals that
+/// advertised <c>turn_prompt</c> and only when valid.
+/// </summary>
+internal sealed record BridgeTurnFinishedFrame(string Machine, string TabId, string Title, long DurationMs, string Text, TurnPrompt? Prompt = null) : AgentFrame;
+
+/// <summary>
+/// The user message that started a turn: cleaned text (at most 4 000 characters), whether the terminal cut it, its
+/// <see cref="Source"/> (<c>terminal</c>, typed there, or <c>bridge</c>, a <c>send_text</c> from chat) and the delivery id when valid.
+/// </summary>
+internal sealed record TurnPrompt(string Text, bool Truncated, string Source, string? DeliveryId);
 
 internal sealed record BridgeOptionItem(string Choice, string Label);
 

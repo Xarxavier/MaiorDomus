@@ -3,6 +3,7 @@ using System.Text;
 using Maiordomus.Application.Common.Entities;
 using Maiordomus.Application.Common.Workspace;
 using Maiordomus.Application.Features.Workspace;
+using Maiordomus.Shared;
 
 namespace Maiordomus.Infrastructure.Telegram;
 
@@ -251,12 +252,55 @@ public static class TelegramDashboard
         : project.Tabs.Any(t => t.State == BridgeTabState.Idle) ? BridgeTabState.Idle
         : BridgeTabState.None;
 
+    /// <summary>The longest tab title in the label of an echoed prompt.</summary>
+    public const int MaxEchoTabTitle = 64;
+
     /// <summary>Header of a finished turn; the assistant text follows it.</summary>
     public static string TurnFinished(BridgeTurnFinished turn)
     {
         var header = $"✅ {turn.Machine} · {TitleOr(turn.Title, turn.TabId)} ({Duration(turn.DurationMs)})";
         return string.IsNullOrWhiteSpace(turn.Text) ? header : $"{header}\n\n{turn.Text}";
     }
+
+    /// <summary>
+    /// The user's own message that started a turn, typed at the computer: a label naming the machine and the tab (its title,
+    /// cleaned of control and format characters, cut to <see cref="MaxEchoTabTitle"/>; the same in topic and single-chat mode),
+    /// then the message as a quote (never parsed as formatting), then <see cref="TelegramBotTexts.Truncated"/> when the terminal
+    /// cut it. Secret-shaped parts are replaced by <see cref="SecretMasker.Mask"/> first (the agent already masks; this is the
+    /// second net), and <see cref="TelegramBotTexts.SomeValuesHidden"/> says so. Always one message: a prompt of 4 000 code points
+    /// can exceed Telegram's 4 096 UTF-16 units (emoji, other astral characters), so the quote is then cut further, keeping its
+    /// start, and marked truncated too.
+    /// </summary>
+    public static TelegramQuotedText PromptEcho(BridgeTurnFinished turn, BridgeTurnPrompt prompt)
+    {
+        var tab = BridgeRules.Clean(BridgeRules.WithoutFormatCharacters(TitleOr(turn.Title, turn.TabId)), MaxEchoTabTitle);
+        var header = TelegramBotTexts.YouFrom(turn.Machine, tab) + "\n";
+
+        // A mask already in the text is the agent's (agent 0.7.1 masks before forwarding): it hid something too.
+        var (quote, masked) = SecretMasker.MaskSecrets(prompt.Text, prompt.Truncated);
+        masked |= quote.Contains(SecretMasker.Mask, StringComparison.Ordinal);
+
+        // Telegram trims trailing whitespace from a message, which would leave the quote running past the text's end.
+        quote = quote.TrimEnd();
+        var truncated = prompt.Truncated;
+        if (header.Length + quote.Length + Footer(truncated, masked).Length > TelegramText.MaxLength)
+        {
+            var room = TelegramText.MaxLength - header.Length - Footer(truncated: true, masked).Length;
+            quote = quote[..(char.IsHighSurrogate(quote[room - 1]) ? room - 1 : room)];
+            truncated = true;
+        }
+
+        return new TelegramQuotedText(header + quote + Footer(truncated, masked), header.Length, quote.Length);
+    }
+
+    /// <summary>What follows the quote: nothing, or one line saying it was cut and/or had values hidden.</summary>
+    private static string Footer(bool truncated, bool masked) => (truncated, masked) switch
+    {
+        (true, true) => "\n" + TelegramBotTexts.Truncated + " " + TelegramBotTexts.SomeValuesHidden,
+        (true, false) => "\n" + TelegramBotTexts.Truncated,
+        (false, true) => "\n" + TelegramBotTexts.SomeValuesHidden,
+        _ => string.Empty,
+    };
 
     public static string NeedsYou(BridgeNeedsYou request) =>
         $"❗ {request.Machine} · {TitleOr(request.Title, request.TabId)} needs you" +

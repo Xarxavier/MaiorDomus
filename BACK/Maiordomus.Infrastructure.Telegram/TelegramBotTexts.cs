@@ -19,6 +19,21 @@ public static class TelegramBotTexts
     /// <summary>The working indicator's text until the agent reports a tool (Telegram's own placeholder says the same).</summary>
     public const string Thinking = "Thinking…";
 
+    /// <summary>Labels the user's own message, typed at the computer in that tab, shown in chat before Claude's reply to it.</summary>
+    public static string YouFrom(string machine, string tab) => $"🗣 You · from {machine} · {tab}";
+
+    /// <summary>Follows a quoted message the terminal had to cut.</summary>
+    public const string Truncated = "(truncated)";
+
+    /// <summary>Follows a quoted message in which something shaped like a secret was replaced by a mask.</summary>
+    public const string SomeValuesHidden = "(some values hidden)";
+
+    public const string EchoOn = "🗣 Echo is on: what you type in a terminal tab shows here, quoted, before Claude's reply. /echo off stops it.";
+
+    public const string EchoOff = "🔇 Echo is off: only Claude's replies from your terminal tabs show here. /echo on turns it back on.";
+
+    public const string EchoUsage = "Use /echo on or /echo off.";
+
     public const string NewConversation = "Started a new conversation. Your next message opens a fresh Claude session.";
 
     public const string PrivateChatOnly = "Maiordomus only works in a private chat with this bot. Open a direct chat with me to use it.";
@@ -97,6 +112,7 @@ public static class TelegramBotTexts
         "/clear - clear the selected tab (Work) or start a fresh conversation (Assistant)\n" +
         "/new - start a fresh conversation\n" +
         "/workoff - turn Work off on all your PCs (only the assistant runs), /workon - turn it back on\n" +
+        "/echo on, /echo off - show what you type in a terminal tab here before Claude's reply (on by default)\n" +
         "/sleep - put the assistant to sleep (your PCs disconnect), /wake - wake it up\n" +
         "/status - are your agents online?\n" +
         "/queue - texts waiting for your terminals (offline PC, open prompt...), with buttons to cancel them\n" +
@@ -113,6 +129,7 @@ public static class TelegramBotTexts
         "In 🏠 Asistente: /clear or /new - start a fresh conversation.\n" +
         "/asistente - a link to 🏠 Asistente, from any topic\n" +
         "/workoff - turn Work off on all your PCs (only the assistant runs), /workon - turn it back on\n" +
+        "/echo on, /echo off - show what you type in a terminal tab here before Claude's reply (on by default)\n" +
         "/sleep - put the assistant to sleep (your PCs disconnect), /wake - wake it up\n" +
         "/status - are your agents online?\n" +
         "/queue - texts waiting for your terminals (offline PC, open prompt...), with buttons to cancel them\n" +

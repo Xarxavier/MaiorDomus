@@ -124,6 +124,7 @@ public class AgentHubSwitchesTests
 
         await FrameAsync(Ana, desk, new { type = "bridge_tabs", bridges = 1, tabs = new[] { new { tabId = "12-1", title = "api", claude = new { state = "idle" } } } });
         await FrameAsync(Ana, desk, new { type = "bridge_turn_finished", tabId = "12-1", title = "api", durationMs = 10, text = "done" });
+        await FrameAsync(Ana, desk, new { type = "bridge_turn_finished", tabId = "12-1", title = "api", durationMs = 10, text = "done", prompt = "typed", promptSource = "terminal" });
         await FrameAsync(Ana, desk, new { type = "bridge_needs_you", tabId = "12-1", title = "api", reason = "Permission" });
 
         Assert.False(Assert.Single(_hub.GetMachines(Ana)).BridgeAvailable);

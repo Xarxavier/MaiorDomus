@@ -192,6 +192,21 @@ public sealed class TerminalOutbox(IAgentRelay relay, IServiceScopeFactory scope
     }
 
     /// <summary>
+    /// Whether <paramref name="deliveryId"/> names one of the user's texts from chat still kept by the outbox (waiting, or
+    /// finished within <see cref="Retention"/>): a turn that text started is not shown back to the chat as typed at the computer.
+    /// </summary>
+    public async Task<bool> IsChatDeliveryAsync(Guid userId, string? deliveryId, CancellationToken ct)
+    {
+        if (!Guid.TryParse(deliveryId, out var id))
+        {
+            return false;
+        }
+
+        await using var scope = scopes.CreateAsyncScope();
+        return await Db(scope).Set<TerminalDelivery>().AnyAsync(d => d.UserId == userId && d.Id == id, ct);
+    }
+
+    /// <summary>
     /// The terminal typed a text but skipped its Enter because a prompt opened. The delivery (by its id, else the one
     /// delivered to that tab within <see cref="DroppedWindow"/>) now needs the user: it blocks the tab's queue until they
     /// resend or cancel it. Nothing is typed again on its own. Taken under the tab's lock, so no next text is sent meanwhile.

@@ -26,5 +26,11 @@ public class WorkspaceSelection
 
     /// <summary>True after <c>/sleep</c>: the agents disconnect and only poll until <c>/wake</c>; chat messages are not queued.</summary>
     public bool Asleep { get; set; }
+
+    /// <summary>
+    /// Whether the user's own prompts, typed at the computer in a terminal tab, are shown in chat before Claude's reply
+    /// (<c>/echo on</c>, <c>/echo off</c>; on by default).
+    /// </summary>
+    public bool EchoPrompts { get; set; } = true;
     public DateTimeOffset UpdatedAt { get; set; }
 }

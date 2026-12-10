@@ -13,6 +13,7 @@ using Maiordomus.Application.Features.Workspace;
 using Maiordomus.Application.Features.Workspace.GetSelection;
 using Maiordomus.Application.Features.Workspace.SaveSelection;
 using Maiordomus.Application.Features.Workspace.SetAsleep;
+using Maiordomus.Application.Features.Workspace.SetEchoPrompts;
 using Maiordomus.Application.Features.Workspace.SetWorkEnabled;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -42,6 +43,11 @@ public sealed class TelegramWorkspace(
     /// <summary>Telegram allows about one edit per second per chat; faster changes are folded into the next edit.</summary>
     public static readonly TimeSpan MinEditInterval = TimeSpan.FromSeconds(1);
 
+    /// <summary>At most this many prompts typed at the computer are echoed per tab within <see cref="EchoWindow"/>; the rest only get their reply.</summary>
+    public const int MaxEchoesPerTab = 6;
+
+    public static readonly TimeSpan EchoWindow = TimeSpan.FromMinutes(1);
+
     /// <summary>The agent gives the terminal 10 seconds to answer <c>last_reply</c>; this leaves room for its answer.</summary>
     public static readonly TimeSpan LastReplyTimeout = TimeSpan.FromSeconds(15);
 
@@ -53,6 +59,9 @@ public sealed class TelegramWorkspace(
 
     /// <summary>The prompt each waiting tab last reported (<c>needs_you</c>), so a busy text can show its answer buttons.</summary>
     private readonly ConcurrentDictionary<(Guid UserId, string Machine, string TabId), BridgeNeedsYou> _prompts = new();
+
+    /// <summary>When each tab's recent prompts were echoed, for <see cref="MaxEchoesPerTab"/>.</summary>
+    private readonly ConcurrentDictionary<(Guid UserId, string Machine, string TabId), EchoTimes> _echoes = new();
 
     private TerminalOutbox? _outbox = outbox;
 
@@ -461,6 +470,10 @@ public sealed class TelegramWorkspace(
         return Task.CompletedTask;
     }
 
+    /// <summary>
+    /// Shows a finished turn. When the user typed the message that started it at the computer (<see cref="EchoOf"/>),
+    /// that message is shown first, quoted, then the reply as always.
+    /// </summary>
     public async Task TurnFinishedAsync(Guid userId, BridgeTurnFinished turn, CancellationToken ct)
     {
         await Outbox.TurnFinishedAsync(userId, turn.Machine, turn.TabId);
@@ -469,7 +482,27 @@ public sealed class TelegramWorkspace(
             return;
         }
 
-        if (await TopicModeAsync(ct))
+        var topicMode = await TopicModeAsync(ct);
+        if (turn.Prompt is not null)
+        {
+            // Deciding and sending the echo both stay in here: nothing on its side may cost the user the reply.
+            try
+            {
+                if (await EchoOf(userId, turn, ct) is { } echo)
+                {
+                    _ = topicMode
+                        ? await SendToTabTopicAsync(userId, chatId, turn.Machine, turn.TabId, echo, ct)
+                        : await telegram.SendQuotedMessageAsync(chatId, null, echo, ct);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // The user's text is never logged.
+                logger.LogWarning(ex, "Showing the prompt of a finished turn of user {UserId} failed.", userId);
+            }
+        }
+
+        if (topicMode)
         {
             // In its project's topic the message needs no "go to" button: the topic is the way there.
             await SendToTabTopicAsync(userId, chatId, turn.Machine, turn.TabId, TelegramDashboard.TurnFinished(turn), null, ct);
@@ -490,6 +523,118 @@ public sealed class TelegramWorkspace(
             }
         }
     }
+
+    /// <summary>
+    /// The quoted message showing what the user typed at the computer to start this turn, or null: only for a prompt the
+    /// terminal says was typed there (not one from chat, <see cref="BridgeTurnPrompt.Bridge"/>, nor one whose delivery id
+    /// names a text from chat), in a tab the user's tab list shows with remote control on, while the user has echo on
+    /// (<c>/echo</c>), and at most <see cref="MaxEchoesPerTab"/> per tab within <see cref="EchoWindow"/>.
+    /// </summary>
+    private async Task<TelegramQuotedText?> EchoOf(Guid userId, BridgeTurnFinished turn, CancellationToken ct)
+    {
+        if (turn.Prompt is not { Source: BridgeTurnPrompt.Terminal } prompt)
+        {
+            return null;
+        }
+
+        var tab = relay.GetMachines(userId).FirstOrDefault(m => m.Name == turn.Machine)?.Tabs.FirstOrDefault(t => t.TabId == turn.TabId);
+        if (tab is not { Remote: true })
+        {
+            return null;
+        }
+
+        if (prompt.DeliveryId is { } deliveryId && await Outbox.IsChatDeliveryAsync(userId, deliveryId, ct))
+        {
+            return null;
+        }
+
+        if (!(await SelectionAsync(userId, ct)).EchoPrompts || !TakeEchoSlot(userId, turn.Machine, turn.TabId))
+        {
+            return null;
+        }
+
+        return TelegramDashboard.PromptEcho(turn, prompt);
+    }
+
+    /// <summary>
+    /// Counts an echo against its tab's cap: false (skip it) when the tab already had <see cref="MaxEchoesPerTab"/> within the
+    /// last <see cref="EchoWindow"/>. In memory; a runaway script typing into a tab cannot flood the chat.
+    /// </summary>
+    private bool TakeEchoSlot(Guid userId, string machine, string tabId)
+    {
+        var now = time.GetUtcNow();
+        PruneEchoes(now);
+        while (true)
+        {
+            var recent = _echoes.GetOrAdd((userId, machine, tabId), _ => new EchoTimes());
+            lock (recent)
+            {
+                if (recent.Retired)
+                {
+                    // Pruned between the lookup and the lock: count in the tab's new entry instead.
+                    continue;
+                }
+
+                while (recent.Times.TryPeek(out var oldest) && now - oldest >= EchoWindow)
+                {
+                    recent.Times.Dequeue();
+                }
+
+                if (recent.Times.Count >= MaxEchoesPerTab)
+                {
+                    return false;
+                }
+
+                recent.Times.Enqueue(now);
+                return true;
+            }
+        }
+    }
+
+    /// <summary>Forgets the tabs with no echo within <see cref="EchoWindow"/>, so closed tabs never pile up in memory.</summary>
+    private void PruneEchoes(DateTimeOffset now)
+    {
+        foreach (var entry in _echoes)
+        {
+            lock (entry.Value)
+            {
+                // An entry still empty was just added and is about to count its first echo: never pruned.
+                if (entry.Value.Times.Count == 0 || now - entry.Value.Times.Last() < EchoWindow)
+                {
+                    continue;
+                }
+
+                entry.Value.Retired = true;
+                ((ICollection<KeyValuePair<(Guid, string, string), EchoTimes>>)_echoes).Remove(entry);
+            }
+        }
+    }
+
+    /// <summary>How many tabs have echoes counted right now; exposed for tests.</summary>
+    public int TrackedEchoTabs => _echoes.Count;
+
+    private sealed class EchoTimes
+    {
+        public Queue<DateTimeOffset> Times { get; } = new();
+
+        /// <summary>Removed from the map by <see cref="PruneEchoes"/>: a caller holding it looks it up again.</summary>
+        public bool Retired { get; set; }
+    }
+
+    /// <summary><c>/echo on</c>, <c>/echo off</c>: stores whether prompts typed at the computer are shown here.</summary>
+    public async Task<string> SetEchoPromptsAsync(Guid userId, bool enabled, CancellationToken ct)
+    {
+        await using (var scope = scopes.CreateAsyncScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<ISetEchoPromptsHandler>().ExecuteAsync(ct, new SetEchoPromptsRequest(userId, enabled));
+        }
+
+        return enabled ? TelegramBotTexts.EchoOn : TelegramBotTexts.EchoOff;
+    }
+
+    /// <summary><c>/echo</c> without an argument: the current setting and how to change it.</summary>
+    public async Task<string> EchoStatusAsync(Guid userId, CancellationToken ct) =>
+        (await SelectionAsync(userId, ct)).EchoPrompts ? TelegramBotTexts.EchoOn : TelegramBotTexts.EchoOff;
 
     public async Task NeedsYouAsync(Guid userId, BridgeNeedsYou request, CancellationToken ct)
     {
@@ -720,6 +865,15 @@ public sealed class TelegramWorkspace(
         }
 
         return await topics!.SendAsync(userId, chatId, WorkspaceProjects.KeyOf(machine, tab), WorkspaceProjects.TitleOf(tab), text, keyboard, ct);
+    }
+
+    /// <summary>As the text overload, for a message with a quoted part; routed the same way, so it lands next to the event it goes with.</summary>
+    private async Task<int> SendToTabTopicAsync(Guid userId, long chatId, string machine, string tabId, TelegramQuotedText message, CancellationToken ct)
+    {
+        var tab = relay.GetMachines(userId).FirstOrDefault(m => m.Name == machine)?.Tabs.FirstOrDefault(t => t.TabId == tabId);
+        return tab is null
+            ? await topics!.SendQuotedAsync(userId, chatId, WorkspaceProjects.AssistantKey, TelegramTopics.AssistantTitle, message, ct)
+            : await topics!.SendQuotedAsync(userId, chatId, WorkspaceProjects.KeyOf(machine, tab), WorkspaceProjects.TitleOf(tab), message, ct);
     }
 
     private async Task<(string Text, TelegramKeyboard Keyboard)> RenderAsync(Guid userId, CancellationToken ct)
